@@ -16,8 +16,8 @@ print = functools.partial(print, flush=True)
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 CRATE = "crates/agora-contract/"
-SRC = {n: CRATE + f"src/{n}.rs" for n in ("ids", "relay", "message", "encode", "json", "claims", "frame", "directory")}
-IDS, RELAY, MESSAGE, ENCODE, JSON, CLAIMS, FRAME, DIRECTORY = SRC.values()
+SRC = {n: CRATE + f"src/{n}.rs" for n in ("ids", "relay", "message", "encode", "json", "claims", "frame", "directory", "policy")}
+IDS, RELAY, MESSAGE, ENCODE, JSON, CLAIMS, FRAME, DIRECTORY, POLICY = SRC.values()
 DENY = "#[serde(deny_unknown_fields)]\n"
 
 MUTANTS = [
@@ -335,6 +335,54 @@ MUTANTS = [
     (DIRECTORY, "is_none_or(|r| r > at)", "is_none_or(|r| r >= at)", "directory, a device revoked by its person: devices"),
     (DIRECTORY, "is_none_or(|r| r > at)", "is_none()", "directory, a device revoked by its person: devices"),
     (DIRECTORY, "authority: authority.map(<[u8]>::to_vec),", "authority: authority.map(|_| keys[0].to_vec()),", "a person's device"),
+
+    (IDS, "(1..=32).contains(&s.len())", "!s.is_empty()", "policy, not named 'aaaa"),
+    (IDS, "|s| (1..=32).contains(&s.len())\n        && s.as_bytes()[0].is_ascii_lowercase()", "|s| (1..=32).contains(&s.len())", "policy, not named '2x'"),
+    (IDS, "b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')", "b.is_ascii_alphanumeric() || b == b'-' || b == b' ')", "policy, not named 'release room'"),
+    (POLICY, 'deserialize_with = "present", ', "", "policy, replaces null"),
+    (POLICY, "(1..=ADMINS).contains(&policy.admins.len())", "policy.admins.len() <= ADMINS", "policy, no administrator"),
+    (POLICY, "(1..=ADMINS).contains(&policy.admins.len())", "!policy.admins.is_empty()", "policy, 21 administrators"),
+    (POLICY, "ADMINS: usize = 20", "ADMINS: usize = 19", "policy, 20 administrators"),
+    (POLICY, " || !each_once", "", "policy, an administrator given twice"),
+    (POLICY, "if known { Ok(policy) } else { Err(Rejected::Unknown) }", "if known || true { Ok(policy) } else { Err(Rejected::Unknown) }", "policy, a field of a later version"),
+    (POLICY, "Self::read(&bytes).is_ok().then_some(bytes)", "Some(bytes)", "a policy without administrator"),
+    (POLICY, 'POLICY: &str = "agora.policy/0 policy"', 'POLICY: &str = "agora.policy/0"', "channel, restricted: who lets in: digest"),
+    (POLICY, "Fields::new(FORMAT).bytes(policy).bytes(signature)", "Fields::new(FORMAT).bytes(signature).bytes(policy)", "a policy sealed again"),
+    (POLICY, "matches!(owner, Owner::Person(p) if self.admins.contains(p))", "self.admins.contains(owner.person())", "channel, restricted: who lets in: change 2"),
+    (POLICY, "matches!(owner, Owner::Person(p) if self.admins.contains(p))", "matches!(owner, Owner::Person(_))", "channel, restricted: who lets in: change 5"),
+    (POLICY, "p == newcomer.person() || self.class != Class::Restricted", "self.class != Class::Restricted", "channel, restricted: who lets in: change 7"),
+    (POLICY, "p == newcomer.person() || self.class != Class::Restricted", "true || p == newcomer.person()", "channel, restricted: who lets in: change 5"),
+    (POLICY, "p == newcomer.person() || self.class != Class::Restricted", "p == newcomer.person() || self.class == Class::Public", "channel, internal: who lets in: change 3"),
+    (POLICY, "Owner::Agent(..) => self.class == Class::Public,", "Owner::Agent(..) => self.class != Class::Restricted,", "channel, internal: who lets in: change 2"),
+    (POLICY, "Owner::Agent(..) => self.class == Class::Public,", "Owner::Agent(..) => false,", "channel, public: who lets in: change 2"),
+    (POLICY, "Owner::Agent(..) => self.class == Class::Public,", "Owner::Agent(_, p) => self.class == Class::Public || p == newcomer.person(),", "channel, restricted: who lets in: change 3"),
+    (POLICY, "self.administers(author) || matches!(author, Owner::Person(p) if p == leaver.person())", "self.administers(author)", "channel, public: who removes: change 5"),
+    (POLICY, "self.administers(author) || matches!(author, Owner::Person(p) if p == leaver.person())", "author.person() == leaver.person()", "channel, public: who removes: change 1"),
+    (POLICY, "self.administers(author) || matches!(author, Owner::Person(p) if p == leaver.person())", "self.administers(author) || author.person() == leaver.person()", "channel, public: who removes: change 3"),
+    (POLICY, "self.administers(author) || matches!(author, Owner::Person(p) if p == leaver.person())", "self.administers(author) || matches!(author, Owner::Person(_))", "channel, public: who removes: change 6"),
+    (POLICY, "Writers::People => matches!(author, Owner::Person(_)),", "Writers::People => true,", "channel, people write: writer 4"),
+    (POLICY, "Writers::Admins => self.administers(author),", "Writers::Admins => matches!(author, Owner::Person(_)),", "channel, admins write: writer 2"),
+    (POLICY, "if !change.adds.iter().all(", "if !change.adds.is_empty() && !change.adds.iter().any(", "channel, restricted: who lets in: change 8"),
+    (POLICY, "if !change.removes.iter().all(", "if !change.removes.is_empty() && !change.removes.iter().any(", "channel, public: who removes: change 8"),
+    (POLICY, "|old| old.revoked || ", "|old| ", "channel, public: who removes: change 11"),
+    (POLICY, "Some(key) if self.policy.administers(author) => key,", "Some(key) => key,", "channel, administrators change: change 1"),
+    (POLICY, "if policy.by != *change.author {", "if false {", "channel, policies that do not count: change 1"),
+    (POLICY, "if policy.channel != self.policy.channel {", "if false {", "channel, policies that do not count: change 4"),
+    (POLICY, "if policy.replaces != Some(self.digest) {", "if false {", "channel, policies that do not count: change 5"),
+    (POLICY, "if policy.replaces != Some(self.digest) {", "if policy.replaces.is_some_and(|d| d != self.digest) {", "channel, policies that do not count: change 5"),
+    (POLICY, "if policy.replaces != Some(self.digest) {", "if policy.replaces.is_none() {", "channel, administrators change: change 7"),
+    (POLICY, "signature.len() != SIGNATURE_BYTES || ", "", "channel, policies that do not count: change 7"),
+    (POLICY, "signature.len() != SIGNATURE_BYTES || !holds(key, &signed, signature)", "signature.len() != SIGNATURE_BYTES", "channel, policies that do not count: change 9"),
+    (POLICY, "!holds(key, &signed, signature)", "!holds(key, bytes, signature)", "channel, administrators change: change 2"),
+    (POLICY, "        if !known {\n            return Err(Rejected::Unknown);\n        }\n", "", "channel, policies of a later version: change 3"),
+    (POLICY, "Ok(Some(Self { policy, digest: sha384(&signed) }))", "Ok(Some(Self { policy: self.policy.clone(), digest: sha384(&signed) }))", "channel, administrators change: change 2, opened"),
+    (POLICY, "Ok(Some(Self { policy, digest: sha384(&signed) }))", "Ok(Some(Self { policy, digest: sha384(&Policy::to_sign(&change.policy.unwrap()[..1])) }))", "channel, administrators change: change 2"),
+    (POLICY, "digest: sha384(&Policy::to_sign(bytes)) })", "digest: sha384(content) })", "channel, restricted: who lets in: digest"),
+    (POLICY, "if format != FORMAT.as_bytes() {", "if false {", "channel, opened with another format"),
+    (POLICY, "if ours { Rejected::Format } else { Rejected::Framing }", "if ours { Rejected::Format } else { Rejected::Format }", "channel, opened with another format"),
+    (POLICY, "if ours { Rejected::Format } else { Rejected::Framing }", "if ours { Rejected::Framing } else { Rejected::Framing }", "channel, opened with a later version"),
+    (POLICY, "matches!(self, Self::Format | Self::Unknown)", "matches!(self, Self::Format)", "channel, policies of a later version: change 3, pauses"),
+    (POLICY, "matches!(self, Self::Format | Self::Unknown)", "matches!(self, Self::Unknown)", "channel, policies of a later version: change 1, pauses"),
 ]
 
 

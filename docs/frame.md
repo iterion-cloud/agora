@@ -119,8 +119,8 @@ yet: whoever learns of it posts it. What the device wrote before stays.
 
 **A change** counts when all of this holds, and the first that counts for an epoch wins:
 
-1. Its author is a member of the group, and the policy **in force before the change** lets it
-   make this change.
+1. Its author is a member of the group, and [the policy](policy.md) **in force before the
+   change** lets it make this change.
 2. It holds only the proposals [listed below](#the-group). The devices let in and removed are
    the ones that those name, even when the same one leaves and comes back at once.
 3. Its `directory` is not lower than the one of the last change that counted. Otherwise, an

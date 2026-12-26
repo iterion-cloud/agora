@@ -11,6 +11,7 @@ use agora_contract::{
         PersonId, Session,
     },
     message::{Content, Identity, Introduction, Language, Message, Reference, Rejected, tidy},
+    policy::{self, Change, InForce, Leaver, Policy},
     relay::{self, BadPage, Chain, Cursor, Entry, Kind, Progress},
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -204,6 +205,11 @@ fn every_rule_counts_in_the_frame_schema() {
 #[test]
 fn every_rule_counts_in_the_directory_schema() {
     every_rule_counts("agora.directory.0.json", "directory-lines.json");
+}
+
+#[test]
+fn every_rule_counts_in_the_policy_schema() {
+    every_rule_counts("agora.policy.0.json", "policies.json");
 }
 
 /// Whether the types and one part of a schema agree on a text.
@@ -992,4 +998,156 @@ fn the_prose_is_complete() {
     };
     ordered("../../docs/frame.md", &frame::Rejected::ALL.map(frame::Rejected::as_str));
     ordered("../../docs/directory.md", &directory::Rejected::ALL.map(directory::Rejected::as_str));
+    ordered("../../docs/policy.md", &policy::Rejected::ALL.map(policy::Rejected::as_str));
+}
+
+#[test]
+fn policies() {
+    let validator = jsonschema::draft202012::new(&schema("agora.policy.0.json")).unwrap();
+    let mut failures = Failures::default();
+    for case in vectors::<Vec<Case>>("policies.json") {
+        case.check_schema(&validator, &mut failures);
+        match Policy::read(&case.bytes()) {
+            Ok(policy) => {
+                failures.same(&case.name, "types", "ok", &case.verdict);
+                let back = serde_json::from_slice(&policy.write().unwrap()).unwrap();
+                case.check_meaning(&back, &mut failures);
+            }
+            Err(e) => failures.same(&case.name, "types", e.as_str(), &case.verdict),
+        }
+    }
+    failures.done();
+}
+
+/// A device of the directory, without what a policy does not look at.
+#[derive(Clone, Deserialize)]
+struct Someone {
+    person: PersonId,
+    agent: Option<AgentId>,
+}
+
+impl Someone {
+    fn owner(self) -> directory::Owner {
+        match self.agent {
+            Some(agent) => directory::Owner::Agent(agent, self.person),
+            None => directory::Owner::Person(self.person),
+        }
+    }
+}
+
+#[test]
+fn channels() {
+    #[derive(Deserialize)]
+    struct Removed {
+        owner: Someone,
+        revoked: bool,
+    }
+    #[derive(Deserialize)]
+    struct Step {
+        author: DeviceId,
+        owner: Someone,
+        authority: Option<Vec<Piece>>,
+        adds: Vec<Someone>,
+        removes: Vec<Removed>,
+        policy: Option<Vec<Piece>>,
+        verdict: String,
+        pauses: bool,
+        digest: Digest,
+    }
+    #[derive(Deserialize)]
+    struct Writer {
+        owner: Someone,
+        may: bool,
+    }
+    #[derive(Deserialize)]
+    struct Channel {
+        name: String,
+        policy: Vec<Piece>,
+        opens: String,
+        digest: Digest,
+        writes: Vec<Writer>,
+        steps: Vec<Step>,
+    }
+    let mut failures = Failures::default();
+    let mut reasons = BTreeSet::new();
+    for channel in vectors::<Vec<Channel>>("channels.json") {
+        let name = &channel.name;
+        let opened = InForce::open(&joined(channel.policy));
+        let verdict = opened.as_ref().map_or_else(|e| e.as_str(), |_| "ok");
+        failures.same(name, "opens", verdict, &channel.opens);
+        let Ok(mut now) = opened else { continue };
+        failures.same(name, "digest", now.digest, channel.digest);
+        for (i, w) in channel.writes.into_iter().enumerate() {
+            let may = now.policy.lets_write(&w.owner.owner());
+            failures.same(name, &format!("writer {}", i + 1), may, w.may);
+        }
+        for (i, step) in channel.steps.into_iter().enumerate() {
+            let what = format!("change {}", i + 1);
+            let number = EntryNumber::try_from(1).unwrap();
+            let device = directory::Device {
+                owner: step.owner.owner(),
+                key: vec![],
+                authority: step.authority.map(joined),
+                level: None,
+                enrolled: number,
+                revoked: None,
+            };
+            let adds: Vec<_> = step.adds.into_iter().map(Someone::owner).collect();
+            let removes: Vec<_> =
+                step.removes.into_iter().map(|r| (r.owner.owner(), r.revoked)).collect();
+            let content = step.policy.map(joined);
+            let change = Change {
+                author: &step.author,
+                device: &device,
+                adds: adds.iter().collect(),
+                removes: removes
+                    .iter()
+                    .map(|(owner, revoked)| Leaver { owner, revoked: *revoked })
+                    .collect(),
+                policy: content.as_deref(),
+            };
+            let (verdict, pauses) = match now.judge(&change, toy) {
+                Ok(new) => {
+                    failures.same(
+                        name,
+                        &format!("{what}, brings"),
+                        new.is_some(),
+                        content.is_some(),
+                    );
+                    if let Some(new) = new {
+                        // A newcomer reads in the group what this change put there.
+                        let opened = InForce::open(content.as_deref().unwrap());
+                        failures.same(name, &format!("{what}, opened"), opened, Ok(new.clone()));
+                        now = new;
+                    }
+                    ("ok", false)
+                }
+                Err(e) => (e.as_str(), e.pauses()),
+            };
+            failures.same(name, &what, verdict, &step.verdict);
+            failures.same(name, &format!("{what}, pauses"), pauses, step.pauses);
+            failures.same(name, &format!("{what}, digest"), now.digest, step.digest);
+            reasons.insert(step.verdict);
+        }
+    }
+    for r in policy::Rejected::ALL {
+        assert!(reasons.contains(r.as_str()), "no change is refused as {}", r.as_str());
+    }
+    failures.done();
+}
+
+/// What a client writes is what the next one reads, and it writes nothing that
+/// nobody would read.
+#[test]
+fn a_policy_is_written_whole() {
+    let channel = &vectors::<Vec<Value>>("channels.json")[0];
+    let content = joined(serde_json::from_value(channel["policy"].clone()).unwrap());
+    let read = InForce::open(&content).unwrap();
+    let mut failures = Failures::default();
+    let bytes = read.policy.write().unwrap();
+    let signature = &content[content.len() - frame::SIGNATURE_BYTES..];
+    failures.same("a policy sealed again", "content", &Policy::seal(&bytes, signature), &content);
+    let nobody = Policy { admins: vec![], ..read.policy };
+    failures.same("a policy without administrator", "written", nobody.write(), None);
+    failures.done();
 }
