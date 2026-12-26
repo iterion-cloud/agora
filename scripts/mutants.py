@@ -14,13 +14,15 @@ print = functools.partial(print, flush=True)
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 CRATE = "crates/agora-contract/"
-SRC = {n: CRATE + f"src/{n}.rs" for n in ("ids", "relay", "message", "encode", "json", "claims")}
-IDS, RELAY, MESSAGE, ENCODE, JSON, CLAIMS = SRC.values()
+SRC = {n: CRATE + f"src/{n}.rs" for n in ("ids", "relay", "message", "encode", "json", "claims", "frame")}
+IDS, RELAY, MESSAGE, ENCODE, JSON, CLAIMS, FRAME = SRC.values()
 DENY = "#[serde(deny_unknown_fields)]\n"
 
 MUTANTS = [
     # file, what is there, what replaces it, the vector that notices
     (ENCODE, "self.0.extend_from_slice(&(field.len() as u64).to_be_bytes());", "", "chain, entry"),
+    (ENCODE, "bytes.is_empty().then_some(out)", "Some(out)", "frame, a byte after the signature"),
+    (ENCODE, "rest.split_at_checked(usize::try_from(u64::from_be_bytes(*len)).ok()?)", "Some(rest.split_at(usize::try_from(u64::from_be_bytes(*len)).ok()?.min(rest.len())))", "frame, a signature one byte short"),
 
     (JSON, "std::str::from_utf8(bytes).map_err(|e| Malformed(e.to_string()))?", "&String::from_utf8_lossy(bytes)", "appended, invalid UTF-8 in an ignored field"),
     (JSON, "if out.contains_key(&key) {", "if false {", "wait, a log given twice"),
@@ -160,6 +162,50 @@ MUTANTS = [
     (CLAIMS, "Content::Introduction(_) => (None,", "Content::Introduction(_) => (Some(Work::default()),", "claims, an introduction cannot be claimed"),
     (CLAIMS, "                (None, effect)\n            }\n            Content::Introduction", "                (Some(Work::default()), effect)\n            }\n            Content::Introduction", "claims, a receipt cannot be claimed"),
     (CLAIMS, "                (None, effect)\n            }\n            Content::Receipt", "                (Some(Work::default()), effect)\n            }\n            Content::Receipt", "claims, a claim cannot be claimed"),
+
+    (FRAME, DENY + "pub struct Point", "pub struct Point", "header of a note, unknown field in the position"),
+    (FRAME, "to.is_empty() || ", "", "header of a welcome, for nobody"),
+    (FRAME, " || !each_once", "", "header of a welcome, for a device given twice"),
+    (FRAME, "statement > directory.number", "false", "header of a revocation, a statement not read yet"),
+    (FRAME, "statement > directory.number", "statement >= directory.number", "header of a revocation, the last statement read"),
+    (FRAME, "change.digest == cites.digest", "true", "frame, welcome after another change"),
+    (FRAME, "if change.number.get() == cites.number.get() =>", "if false =>", "frame, welcome after the change it cites"),
+    (FRAME, "change.number.get() < cites.number.get()", "true", "frame, welcome after a change its author had not read"),
+    (FRAME, "content.starts_with(&PRIVATE_MESSAGE)", "content.starts_with(&PRIVATE_MESSAGE[..3])", "frame, change that is a public message"),
+    (FRAME, "content.starts_with(&PRIVATE_MESSAGE)", "content.starts_with(&PRIVATE_MESSAGE[..1]) && content[2..4] == [0, 2]", "frame, change of another MLS version"),
+    (FRAME, "content.starts_with(&WELCOME)", "content.starts_with(&WELCOME[..3])", "frame, welcome that is a change"),
+    *[(FRAME, "Detail::Revocation { .. } | Detail::Checkpoint => content.is_empty()", f"{lax} => true, {kept} => content.is_empty()", f"frame, {k} with content") for k, lax, kept in (
+        ("revocation", "Detail::Revocation { .. }", "Detail::Checkpoint"), ("checkpoint", "Detail::Checkpoint", "Detail::Revocation { .. }"))],
+    *[(FRAME, f"            .{f}\n", "", "frame, change: signed") for f in (
+        "bytes(self.log.as_str().as_bytes())", "bytes(self.device.as_str().as_bytes())", "bytes(self.request.as_str().as_bytes())",
+        "bytes(kind.as_str().as_bytes())", "number(self.cites.number.get())")],
+    (FRAME, "            .bytes(self.cites.digest.as_bytes())\n", "", "frame, change: signed"),
+    (FRAME, 'ENTRY: &str = "agora.frame/0 entry"', 'ENTRY: &str = "agora.frame/0"', "frame, change: signed"),
+    (FRAME, ".bind(entry.kind).bytes(bytes).bytes(content)", ".bind(entry.kind).bytes(content)", "frame, change: signed"),
+    (FRAME, ".bind(entry.kind).bytes(bytes).bytes(content)", ".bind(entry.kind).bytes(bytes)", "frame, change: signed"),
+    (FRAME, ".bind(entry.kind).bytes(bytes).bytes(content)", ".bind(entry.kind).bytes(&header.write()).bytes(content)", "frame, change, header with spaces and a later field: signed"),
+    (FRAME, "self.bind(kind).bytes(&bytes).bytes(&content)", "self.bind(kind).bytes(&bytes)", "frame, change: to sign"),
+    (FRAME, "self.bind(Kind::Note).bytes(&header.write())", "self.bind(Kind::Note)", "frame, note: bound"),
+    (FRAME, "if kind == Kind::Note {", "if false {", "draft, a note"),
+    (FRAME, "let header = Header::read(kind, &bytes)?;", "let header = header.clone();", "draft, a welcome for nobody"),
+    (FRAME, "if !header.agrees(self.cites) {", "if false {", "draft, a welcome before its change"),
+    (FRAME, "if !header.holds(&content) {", "if false {", "draft, a change that holds a welcome"),
+    (FRAME, "Result<Append, Rejected> {\n        if signature.len() != SIGNATURE_BYTES {", "Result<Append, Rejected> {\n        if false {", "draft, a short signature"),
+    (FRAME, "Kind::Note | Kind::Statement)", "Kind::Statement)", "frame reader, given a note"),
+    (FRAME, "Kind::Note | Kind::Statement)", "Kind::Note)", "frame, statement that cites itself"),
+    (FRAME, "        cites_the_past(entry)?;\n        let (format", "        let (format", "frame, checkpoint that cites itself"),
+    (FRAME, "    cites_the_past(entry)?;\n    if !entry", "    if !entry", "frame, note that cites itself"),
+    (FRAME, "e.cites.number.get() < e.number.get()", "e.cites.number.get() <= e.number.get()", "frame, checkpoint that cites itself"),
+    (FRAME, "if format != FORMAT.as_bytes() {", "if false {", "frame, another version"),
+    (FRAME, "if ours { Rejected::Format } else { Rejected::Framing }", "if ours { Rejected::Format } else { Rejected::Format }", "frame, another format"),
+    (FRAME, "if ours { Rejected::Format } else { Rejected::Framing }", "if ours { Rejected::Framing } else { Rejected::Framing }", "frame, another version"),
+    (FRAME, "if !header.agrees(entry.cites) {", "if false {", "frame, welcome after a change its author had not read"),
+    (FRAME, "if !header.holds(content) {", "if false {", "frame, change that is a public message"),
+    (FRAME, "Err(Rejected::Content);\n        }\n        if signature.len() != SIGNATURE_BYTES {", "Err(Rejected::Content);\n        }\n        if false {", "frame, signature of 4626 bytes"),
+    (FRAME, "Err(Rejected::Content);\n        }\n        if signature.len() != SIGNATURE_BYTES {", "Err(Rejected::Content);\n        }\n        if signature.len() < SIGNATURE_BYTES {", "frame, signature of 4628 bytes"),
+    (FRAME, "if entry.kind != Kind::Note {", "if false {", "note reader, given a change"),
+    (FRAME, "if !entry.payload.as_bytes().starts_with(&PRIVATE_MESSAGE) {", "if false {", "frame, note that is a public message"),
+    (FRAME, "data.strip_prefix(&bound[..])", "data.get(bound.len()..)", "frame, note encrypted for another log"),
 ]
 
 

@@ -23,3 +23,19 @@ impl Fields {
         self.0
     }
 }
+
+/// The first field of a list, and what follows it. Nothing when its length
+/// goes past the end.
+pub(crate) fn first(bytes: &[u8]) -> Option<(&[u8], &[u8])> {
+    let (len, rest) = bytes.split_first_chunk::<8>()?;
+    rest.split_at_checked(usize::try_from(u64::from_be_bytes(*len)).ok()?)
+}
+
+/// A list of exactly this many fields, with nothing after them.
+pub(crate) fn split<const N: usize>(mut bytes: &[u8]) -> Option<[&[u8]; N]> {
+    let mut out: [&[u8]; N] = [&[]; N];
+    for field in &mut out {
+        (*field, bytes) = first(bytes)?;
+    }
+    bytes.is_empty().then_some(out)
+}

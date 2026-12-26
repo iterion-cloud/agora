@@ -1,0 +1,147 @@
+# `agora.frame/0`
+
+What the payload of an entry holds, kind by kind, and the bytes its author signs. The
+types are in `crates/agora-contract/src/frame.rs`, the schema in
+`schemas/agora.frame.0.json`, the vectors in `vectors/frames.json` and
+`vectors/frame-headers.json`. The entry around a payload is the one of
+[`agora.relay/0`](relay.md).
+
+A group change that one client applies and another ignores splits the channel for good. So
+the rules of this page have one aim: **two clients that read the same log reach the same
+verdict**, whatever they knew before, whenever they read it.
+
+## A signed entry
+
+The payload of a `change`, a `welcome`, a `revocation` or a `checkpoint` is a list of four
+fields, each preceded by its length in 8 big-endian bytes, with nothing after the last:
+
+| Field | |
+|---|---|
+| Format | The text `agora.frame/0` |
+| Header | A JSON document, see below |
+| Content | See the table of kinds |
+| Signature | 4627 bytes: ML-DSA-87 (FIPS 204), with an empty context, by the key of the device |
+
+**The signature covers** the same kind of list, made of: the text `agora.frame/0 entry`, the
+log's identifier, the device, the request, the kind, the number cited, the digest cited (48
+bytes), the header, the content. Identifiers and the kind are fields of text, as the entry
+writes them. The number is a field of 8 big-endian bytes.
+
+- The log, the device, the request, the kind and the position are not in the payload: a
+  reader takes them from the entry. A relay that changes one of them, or shows the entry in
+  another log, breaks the signature.
+- The number and the time come from the relay. The author does not know them, and the
+  signature does not cover them. [The digest of the log](relay.md#the-digest-of-a-log) does.
+- **The header is signed byte for byte**, not field by field. A reader ignores a field it
+  does not know, and still agrees with the others about the signature.
+
+## A note
+
+The payload of a `note` is the MLS message, and nothing around it. MLS signs a note
+already. What the note is bound to travels as the authenticated data of the MLS message:
+the same list as above, up to the header, without the content.
+
+A reader compares it with the entry, field by field. A relay can thus neither move a note to
+another log, nor give it to another device, nor change the position it cites.
+
+## What each kind holds
+
+| Kind | Header | Content |
+|---|---|---|
+| `note` | `directory` | An `MLSMessage` that holds a `PrivateMessage` |
+| `change` | `directory` | An `MLSMessage` that holds a `PrivateMessage`: a commit |
+| `welcome` | `directory`, `to`, `change` | An `MLSMessage` that holds a `Welcome` |
+| `revocation` | `directory`, `statement` | Empty |
+| `checkpoint` | `directory` | Empty |
+
+A `statement` belongs to the directory, whose format is not written yet. The bytes of an
+`MLSMessage` start with its version and its type: `00 01 00 02` for a `PrivateMessage`,
+`00 01 00 03` for a `Welcome`. A `PublicMessage` is refused: it would show the relay who is
+in the group.
+
+```json
+{
+  "directory": { "number": 9, "digest": "736234d3…" },
+  "to": ["263a4dbe41488fb87214b0032339dbb9"],
+  "change": { "number": 4, "digest": "2576403a…" }
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `directory` | How far the author had read the organisation's directory: a number, from 1, and the digest at that number |
+| `to` | The devices that the welcome lets in: at least one, each once |
+| `change` | The change that added them. It lets a newcomer compare its log with the one of the member who invites it |
+| `statement` | The number of the line of the directory that revokes. The author had read it: it is not past `directory` |
+
+The JSON follows [the rules for every body](relay.md#rules-for-every-body), except that an
+unknown field is ignored. A position keeps exactly its two fields.
+
+## What is refused
+
+An entry that breaks a rule **counts for nothing**, and blocks nobody. Every reader gives the
+same reason, the first that applies in this order:
+
+| Reason | When |
+|---|---|
+| `kind` | A `statement` outside the directory |
+| `position` | The entry cites itself or a later one. Or its header contradicts it: a `change` past the position cited, or at that number with another digest; a `statement` past `directory` |
+| `framing` | The payload is not the list above |
+| `format` | Another version: the first field starts with `agora.frame/`. The client says that it is out of date |
+| `header` | Not strict JSON, or a field that is missing, null, or not of its type |
+| `content` | Not the content of this kind |
+| `signature` | Not 4627 bytes, or it does not hold |
+| `bound` | A note whose authenticated data is not the one of its entry |
+
+## How clients judge
+
+What follows takes keys and the state of the group: `agora-core` does it, not the contract.
+It is written here because a client that does otherwise ends up alone.
+
+**The directory first.** A verdict depends on two logs, the one of the channel and the
+directory **at the position the entry cites**. A client that has not read that far reads on
+before it judges. One whose digest differs at that number was shown another directory: it
+says so, keeps both digests, and stops there. What the directory gained since does not
+count: another client may not have read it.
+
+**The signature.** The key is the one the directory gives to the device, at that position. An
+unknown or revoked device signs nothing.
+
+**The position cited.** The digest cited differs from the client's own at that number: two
+logs exist, or the author lies. The client keeps both digests, names the author, and pauses
+the channel until its owner decides. A digest inside a note proves nothing here, since the
+two halves of a split group cannot decrypt each other: this is what `checkpoint` is for.
+
+**A change** counts when all of this holds, and the first that counts for an epoch wins:
+
+1. Its author is a member of the group, and the policy **in force before the change** lets it
+   make this change.
+2. No `revocation` of that author has a lower number in this log. One that is only in the
+   directory, past the position cited, does not count yet: whoever learns of it posts it here.
+3. Its `directory` is not lower than the one of the last change that counted. Otherwise, an
+   author could cite the directory from before its own revocation.
+4. Each device it adds is in the directory at that position, not revoked, with the same key.
+5. MLS accepts it for the current epoch. The lifetime of a key is judged **at the time of the
+   entry**, never at the clock of the reader.
+
+**A change that counts and that this device cannot open** has cut it off: its author made it
+so, or the device lost its state. The device stops sending, says so with the author's name,
+and comes back as a new device. Ignoring the change would split the group in silence.
+
+**Its own change.** A device neither replaces nor withdraws a change it has prepared, until
+the log has settled the epoch. One that finds in the log an entry of its own that it does not
+remember was restored from an old state: it stops sending, and comes back as a new device.
+
+**A revocation** counts when the line it names revokes, by the directory's own rules. Anyone
+can post it. From then on, any member can remove the revoked device, whatever the policy.
+
+## The group
+
+- Cipher suite `MLS_256_MLKEM1024_AES256GCM_SHA384_MLDSA87` (0x0022), still a draft.
+- A credential is `basic`, and holds the identifier of the device: its 32 digits. The leaf's
+  signature key is the one the directory gives to that device. The same key signs the
+  frames: the first bytes of a frame's list and those of what MLS signs never match, so
+  neither signature passes for the other.
+- A key package, on the relay, is an `MLSMessage` that holds a `KeyPackage`.
+- One welcome lets in all the devices of one change, and carries the tree.
+- Proposals travel inside a commit, never alone. No external commit, no external proposal.
