@@ -16,8 +16,8 @@ print = functools.partial(print, flush=True)
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 CRATE = "crates/agora-contract/"
-SRC = {n: CRATE + f"src/{n}.rs" for n in ("ids", "relay", "message", "encode", "json", "claims", "frame", "directory", "policy")}
-IDS, RELAY, MESSAGE, ENCODE, JSON, CLAIMS, FRAME, DIRECTORY, POLICY = SRC.values()
+SRC = {n: CRATE + f"src/{n}.rs" for n in ("ids", "relay", "message", "encode", "json", "claims", "frame", "directory", "policy", "harness")}
+IDS, RELAY, MESSAGE, ENCODE, JSON, CLAIMS, FRAME, DIRECTORY, POLICY, HARNESS = SRC.values()
 DENY = "#[serde(deny_unknown_fields)]\n"
 
 MUTANTS = [
@@ -40,8 +40,8 @@ MUTANTS = [
     (IDS, "s.len() == len &&", "s.len() >= len &&", "append, long request"),
     (IDS, "s.len() == len &&", "s.len() <= len &&", "append, short request"),
     (IDS, "b'0'..=b'9' | b'a'..=b'f'", "b'0'..=b'9' | b'a'..=b'f' | b'A'", "append, upper-case request"),
-    (IDS, "(1..=64).contains(&s.len())", "(1..=65).contains(&s.len())", "access, long account"),
-    (IDS, "(1..=64).contains(&s.len())", "(0..=64).contains(&s.len())", "access, empty account"),
+    (IDS, "(1..=64).contains(&s.len())\n        && s.bytes()", "(1..=65).contains(&s.len())\n        && s.bytes()", "access, long account"),
+    (IDS, "(1..=64).contains(&s.len())\n        && s.bytes()", "(0..=64).contains(&s.len())\n        && s.bytes()", "access, empty account"),
     (IDS, "(1..=24).contains(&word.len())", "!word.is_empty()", "session refused 'abbbb"),
     (IDS, "&& word.as_bytes()[0].is_ascii_lowercase()", "", "session refused '1gora"),
     (IDS, "&& word.bytes().all(|b| small(b) || b == b'-')", "", "session refused 'ago ra"),
@@ -338,7 +338,7 @@ MUTANTS = [
 
     (IDS, "(1..=32).contains(&s.len())", "!s.is_empty()", "policy, not named 'aaaa"),
     (IDS, "|s| (1..=32).contains(&s.len())\n        && s.as_bytes()[0].is_ascii_lowercase()", "|s| (1..=32).contains(&s.len())", "policy, not named '2x'"),
-    (IDS, "b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')", "b.is_ascii_alphanumeric() || b == b'-' || b == b' ')", "policy, not named 'release room'"),
+    (IDS, "(1..=32).contains(&s.len())\n        && s.as_bytes()[0].is_ascii_lowercase()\n        && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')", "(1..=32).contains(&s.len())\n        && s.as_bytes()[0].is_ascii_lowercase()\n        && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b' ')", "policy, not named 'release room'"),
     (POLICY, 'deserialize_with = "present", ', "", "policy, replaces null"),
     (POLICY, "(1..=ADMINS).contains(&policy.admins.len())", "policy.admins.len() <= ADMINS", "policy, no administrator"),
     (POLICY, "(1..=ADMINS).contains(&policy.admins.len())", "!policy.admins.is_empty()", "policy, 21 administrators"),
@@ -400,6 +400,40 @@ MUTANTS = [
     (POLICY, "if ours { Rejected::Format } else { Rejected::Framing }", "if ours { Rejected::Framing } else { Rejected::Framing }", "channel, opened with a later version"),
     (POLICY, "matches!(self, Self::Format | Self::Unknown)", "matches!(self, Self::Format)", "channel, policies of a later version: change 3, pauses"),
     (POLICY, "matches!(self, Self::Format | Self::Unknown)", "matches!(self, Self::Unknown)", "channel, policies of a later version: change 1, pauses"),
+
+    (IDS, 'split_once(\'.\').unwrap_or((s, "0000"))', 'split_once(\'.\').map_or((s, "0000"), |(name, _)| (name, "0000"))', "tool, Send, not a channel 'release-room.3f2'"),
+    (IDS, "ChannelName::try_from(name).is_ok() && hex(start, 4)", "hex(start, 4)", "tool, Send, not a channel 'release room'"),
+    (IDS, "ChannelLabel::try_from(channel).is_ok()\n                && ", "", "tool, Read, not a message '#1'"),
+    (IDS, "(1..=16).contains(&number.len())", "number.len() <= 16", "tool, Read, not a message 'release-room#'"),
+    (IDS, "(1..=16).contains(&number.len())", "!number.is_empty()", "tool, Read, not a message 'a#9999"),
+    (IDS, "                && number.bytes().all(|b| b.is_ascii_digit())\n", "", "event, a message with a sentence for a name"),
+    (IDS, "                && !number.starts_with('0')\n", "", "tool, Read, not a message 'release-room#0'"),
+    (IDS, "(1..=24).contains(&s.len())\n        && s.as_bytes()[0].is_ascii_lowercase()\n        && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')", "(1..=24).contains(&s.len())\n        && s.as_bytes()[0].is_ascii_lowercase()\n        && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b' ')", "tool, Join, not a topic 'my work'"),
+    (IDS, "(1..=64).contains(&s.len())\n        && !s.starts_with", "!s.is_empty()\n        && !s.starts_with", "tool, Send, not to 'aaaa"),
+    (IDS, "(1..=64).contains(&s.len())\n        && !s.starts_with", "s.len() <= 64\n        && !s.starts_with", "tool, Send, not to ''"),
+    (IDS, "        && !s.starts_with(['.', '-', '/'])\n", "", "tool, Send, not to '-a'"),
+    (IDS, 'b".-/".contains(&b)', 'b".-/ ".contains(&b)', "tool, Send, not to 'a b'"),
+    (IDS, "|s| (1..=24).contains(&s.len())\n        && s.as_bytes()[0].is_ascii_lowercase()", "|s| s.as_bytes().first().is_some_and(u8::is_ascii_lowercase)", "tool, Join, not a topic 'aaaa"),
+    (IDS, "|s| (1..=24).contains(&s.len())\n        && s.as_bytes()[0].is_ascii_lowercase()", "|s| (1..=24).contains(&s.len())", "tool, Join, not a topic '2x'"),
+    *[(HARNESS, "#[serde(deny_unknown_fields)]\npub struct " + t + " {", "pub struct " + t + " {", f"tool, {t}, a field it does not have") for t in ("Join", "Inbox", "Read", "Send", "Claim", "Done")],
+    *[(HARNESS, 'deserialize_with = "present", skip_serializing_if = "Option::is_none")]\n    pub ' + f, 'skip_serializing_if = "Option::is_none")]\n    pub ' + f, v) for f, v in (
+        ("topic: Option<Topic>", "tool, Join with an identifier and a topic that is null"), ("session: Option<Session>,\n    #[serde", "tool, Join with a topic and an identifier that is null"), ("harness: Option<Harness>", "tool, Join, harness null"),
+        ("model: Option<Model>", "tool, Join, model null"), ("from_session: Option<Session>", "answer, Letter, from_session null"), ("taken: Option<Holder>", "answer, Letter, taken null"),
+        ("session: Option<Session>,\n    pub until", "answer, Letter, taken.session null"), ("to: Option<Vec<Address>>", "tool, Send, to null"), ("seconds: Option<Seconds>", "tool, Claim, seconds null"),
+        ("generation: Option<NonZeroU32>", "tool, Done, generation null"), ("text: Option<String>", "tool, Done, text null"),
+        ("answers: Option<MessageName>,\n    pub text", "answer, Letter, answers null"), ("answers: Option<MessageName>,\n}", "tool, Send, answers null"))],
+    (HARNESS, "(60..=86_400)", "(1..=86_400)", "tool, Claim, 59 seconds, refused"),
+    (HARNESS, "(60..=86_400)", "(60..=90_000)", "tool, Claim, 86401 seconds, refused"),
+    (HARNESS, "if self.topic.is_some() == self.session.is_some() {", "if self.topic.is_none() && self.session.is_none() {", "tool, Join with a topic and an identifier"),
+    (HARNESS, "if self.topic.is_some() == self.session.is_some() {", "if self.topic.is_some() && self.session.is_some() {", "tool, Join with nothing"),
+    (HARNESS, "if twice || to.len()", "if to.len()", "tool, Send, to the same one twice"),
+    (HARNESS, "if twice || to.len() > crate::message::ADDRESSES {", "if twice {", "tool, Send, to 21"),
+    (HARNESS, "        clean(&mut self.text)\n", "        Ok(())\n", "tool, Send, text of hidden characters"),
+    (HARNESS, "self.text.as_mut().map_or(Ok(()), clean)", "Ok(())", "tool, Done, text cleaned"),
+    (HARNESS, "if text.len() > TEXT_BYTES {", "if text.chars().count() > TEXT_BYTES {", "tool, Send, more than 16 KiB of text"),
+    (HARNESS, "    *text = tidy(text);\n", "", "tool, Send, text cleaned of what readers refuse"),
+    (HARNESS, "if text.chars().all(char::is_whitespace) { Err(Error::Malformed) } else { Ok(()) }", "Ok(())", "tool, Send, blank text"),
+    (HARNESS, "    request.check()?;\n", "", "tool, Join with nothing"),
 ]
 
 

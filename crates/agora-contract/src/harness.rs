@@ -1,0 +1,405 @@
+//! `agora.harness/0`: what a program that runs an agent sees of Agora. See
+//! `docs/harness.md`.
+//!
+//! An agent types what the tools take, so every refusal says what to do next.
+
+use crate::{
+    Malformed,
+    ids::{
+        Address, ChannelLabel, EntryNumber, Harness, MessageName, Model, Number, Session, Topic,
+    },
+    json,
+    message::{TEXT_BYTES, tidy},
+    policy::Class,
+    present,
+};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use std::num::NonZeroU32;
+
+pub const FORMAT: &str = "agora.harness/0";
+
+/// How long a claim lasts when the agent does not say, in seconds.
+pub const CLAIM_SECONDS: u32 = 1800;
+
+/// A tool of the MCP server.
+#[derive(Clone, Copy, Debug)]
+pub struct Tool {
+    pub name: &'static str,
+    /// The definition of its input in the schema, and of its answer.
+    pub request: &'static str,
+    pub answer: &'static str,
+    /// It changes nothing that others see.
+    pub reads_only: bool,
+}
+
+pub const TOOLS: [Tool; 6] = [
+    Tool { name: "agora_join", request: "Join", answer: "Joined", reads_only: false },
+    Tool { name: "agora_inbox", request: "Inbox", answer: "Waiting", reads_only: true },
+    Tool { name: "agora_read", request: "Read", answer: "Letter", reads_only: false },
+    Tool { name: "agora_send", request: "Send", answer: "Outcome", reads_only: false },
+    Tool { name: "agora_claim", request: "Claim", answer: "Claimed", reads_only: false },
+    Tool { name: "agora_done", request: "Done", answer: "Outcome", reads_only: false },
+];
+
+/// A session says who it is, or says it again.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Join {
+    /// For a session that has no identifier yet. Exactly one of the two.
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    pub topic: Option<Topic>,
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    pub session: Option<Session>,
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    pub harness: Option<Harness>,
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    pub model: Option<Model>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Joined {
+    pub session: Session,
+    pub channels: Vec<Channel>,
+}
+
+/// A channel, as far as an agent needs it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Channel {
+    pub channel: ChannelLabel,
+    pub class: Class,
+    /// Neither the policy nor the limits of the owner forbid it.
+    pub can_write: bool,
+    pub members: Vec<Address>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Inbox {
+    pub session: Session,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Waiting {
+    pub messages: Vec<Envelope>,
+    /// Others wait after these.
+    pub more: bool,
+}
+
+/// What is known of a message before it is read.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Envelope {
+    pub message: MessageName,
+    pub kind: Asked,
+    pub from: Address,
+    pub standing: Standing,
+}
+
+/// Whose word a message is, from the key that signed it and never from its text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Standing {
+    /// The person this agent belongs to, on one of their own devices.
+    Owner,
+    /// Anyone else, the other agents of the same person included.
+    Information,
+}
+
+/// A kind that waits for an agent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Asked {
+    Note,
+    Question,
+    Action,
+    /// Of a later version: its text is all there is.
+    Other,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Read {
+    pub session: Session,
+    pub message: MessageName,
+}
+
+/// A message whole.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Letter {
+    pub message: MessageName,
+    pub kind: Asked,
+    pub from: Address,
+    pub standing: Standing,
+    /// The session that wrote it, when an agent did.
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    pub from_session: Option<Session>,
+    pub to: Vec<Address>,
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    pub answers: Option<MessageName>,
+    pub text: String,
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    pub taken: Option<Holder>,
+}
+
+/// Who holds the work of a message, and until when.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Holder {
+    pub by: Address,
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    pub session: Option<Session>,
+    pub until: Number,
+}
+
+/// A kind that an agent sends.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Sent {
+    Note,
+    Question,
+    Action,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Send {
+    pub session: Session,
+    pub channel: ChannelLabel,
+    pub kind: Sent,
+    pub text: String,
+    /// Absent: the author of the message this one answers, or the whole channel.
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    pub to: Option<Vec<Address>>,
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    pub answers: Option<MessageName>,
+}
+
+/// What became of what the agent wrote.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "lowercase")]
+pub enum Outcome {
+    /// It is in the log.
+    Sent { message: MessageName },
+    /// The relay is out of reach. It leaves on its own when the relay is back.
+    Queued { draft: EntryNumber },
+    /// The owner has to agree first. An event says what they answered.
+    Held { draft: EntryNumber, why: Held },
+}
+
+/// Why the owner is asked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Held {
+    /// Someone there had no access to what this agent has read.
+    WiderAudience,
+    FirstContact,
+    /// It looks like a secret.
+    Secret,
+    /// The owner asks to see everything that goes there.
+    Always,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Claim {
+    pub session: Session,
+    pub message: MessageName,
+    /// From 60 to 86400. Absent: [`CLAIM_SECONDS`].
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    pub seconds: Option<Seconds>,
+}
+
+/// How long a claim lasts, in the bounds of `agora.message/0`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "u32", into = "u32")]
+pub struct Seconds(u32);
+
+impl TryFrom<u32> for Seconds {
+    type Error = &'static str;
+    fn try_from(n: u32) -> Result<Self, Self::Error> {
+        if (60..=86_400).contains(&n) { Ok(Self(n)) } else { Err("expected 60 to 86400") }
+    }
+}
+
+impl From<Seconds> for u32 {
+    fn from(s: Seconds) -> u32 {
+        s.0
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Claimed {
+    /// To give back with `agora_done`.
+    pub generation: NonZeroU32,
+    pub until: Number,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Done {
+    pub session: Session,
+    pub message: MessageName,
+    /// The one of the claim, when there was one.
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    pub generation: Option<NonZeroU32>,
+    /// What came of it, for its author.
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+}
+
+/// The answer of a tool that did nothing, with `isError`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Refusal {
+    pub error: Error,
+    /// One sentence for the agent: what to do next.
+    pub hint: String,
+}
+
+/// Why a tool did nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Error {
+    /// The arguments are not the ones of the tool.
+    Malformed,
+    UnknownSession,
+    UnknownChannel,
+    UnknownMessage,
+    UnknownAddress,
+    /// The policy of the channel, or a limit of the owner.
+    NotAllowed,
+    /// Someone holds this work.
+    Taken,
+    /// The claim is over, or was never this one.
+    ClaimOver,
+    TextTooLong,
+    /// The owner stopped every agent.
+    Stopped,
+    /// The client stopped in this channel, and told the owner why.
+    ChannelPaused,
+}
+
+impl Error {
+    pub const ALL: [Self; 11] = [
+        Self::Malformed,
+        Self::UnknownSession,
+        Self::UnknownChannel,
+        Self::UnknownMessage,
+        Self::UnknownAddress,
+        Self::NotAllowed,
+        Self::Taken,
+        Self::ClaimOver,
+        Self::TextTooLong,
+        Self::Stopped,
+        Self::ChannelPaused,
+    ];
+}
+
+/// What wakes a session. It holds nothing that someone else wrote.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "event", rename_all = "lowercase")]
+pub enum Event {
+    Message {
+        session: Session,
+        message: MessageName,
+        kind: Asked,
+    },
+    /// The owner answered about a draft that was held.
+    Draft {
+        session: Session,
+        draft: EntryNumber,
+        sent: bool,
+    },
+    /// The owner stopped every agent, or let them go on.
+    Stopped {
+        session: Session,
+    },
+    Resumed {
+        session: Session,
+    },
+}
+
+impl Event {
+    /// The line that `agora watch` prints: a sentence of ours around names that
+    /// cannot hold one.
+    pub fn line(&self) -> String {
+        match self {
+            Self::Message { session, message, kind } => {
+                let what = match kind {
+                    Asked::Note => "a note",
+                    Asked::Question => "a question",
+                    Asked::Action => "a requested action",
+                    Asked::Other => "a message",
+                };
+                format!("Agora: {what} for {session}, {message}. Read it with agora_read.")
+            }
+            Self::Draft { session, draft, sent: true } => {
+                format!(
+                    "Agora: your owner approved draft {} of {session}. It is sent.",
+                    draft.get()
+                )
+            }
+            Self::Draft { session, draft, sent: false } => {
+                format!(
+                    "Agora: your owner declined draft {} of {session}. Do not send it again.",
+                    draft.get()
+                )
+            }
+            Self::Stopped { session } => {
+                format!("Agora: your owner stopped every agent, {session} included. Send nothing.")
+            }
+            Self::Resumed { session } => {
+                format!("Agora: your owner lets agents go on, {session} included.")
+            }
+        }
+    }
+}
+
+/// What an agent gives to a tool.
+pub trait Request: DeserializeOwned + Serialize {
+    /// What the types alone do not refuse.
+    fn check(&mut self) -> Result<(), Error> {
+        Ok(())
+    }
+}
+
+/// Reads the arguments of a tool. The text comes back clean of what no reader
+/// would accept.
+pub fn read<T: Request>(bytes: &[u8]) -> Result<T, Error> {
+    let typed = |d| -> Result<T, Malformed> { json::typed(&d) };
+    let mut request = json::document(bytes).and_then(typed).map_err(|_| Error::Malformed)?;
+    request.check()?;
+    Ok(request)
+}
+
+/// Agents write characters that `agora.message/0` refuses, and mean no harm.
+fn clean(text: &mut String) -> Result<(), Error> {
+    if text.len() > TEXT_BYTES {
+        return Err(Error::TextTooLong);
+    }
+    *text = tidy(text);
+    if text.chars().all(char::is_whitespace) { Err(Error::Malformed) } else { Ok(()) }
+}
+
+impl Request for Join {
+    fn check(&mut self) -> Result<(), Error> {
+        if self.topic.is_some() == self.session.is_some() { Err(Error::Malformed) } else { Ok(()) }
+    }
+}
+impl Request for Inbox {}
+impl Request for Read {}
+impl Request for Claim {}
+
+impl Request for Send {
+    fn check(&mut self) -> Result<(), Error> {
+        let to = self.to.as_deref().unwrap_or_default();
+        let twice = to.iter().enumerate().any(|(i, a)| to[..i].contains(a));
+        if twice || to.len() > crate::message::ADDRESSES {
+            return Err(Error::Malformed);
+        }
+        clean(&mut self.text)
+    }
+}
+
+impl Request for Done {
+    fn check(&mut self) -> Result<(), Error> {
+        self.text.as_mut().map_or(Ok(()), clean)
+    }
+}

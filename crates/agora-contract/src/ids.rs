@@ -105,6 +105,47 @@ text!(
         && s.as_bytes()[0].is_ascii_lowercase()
         && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 );
+text!(
+    /// How a client calls a channel to its agent: the name, and the start of the
+    /// identifier when two channels have the same name.
+    ChannelLabel,
+    "the name of a channel, then `.` and 4 hexadecimal digits when two have it",
+    |s| {
+        let (name, start) = s.split_once('.').unwrap_or((s, "0000"));
+        ChannelName::try_from(name).is_ok() && hex(start, 4)
+    }
+);
+text!(
+    /// How a client calls a message to its agent: the label of its channel and a
+    /// number. An agent repeats it and draws nothing from it.
+    MessageName,
+    "the label of a channel, then `#` and a number",
+    |s| {
+        s.split_once('#').is_some_and(|(channel, number)| {
+            ChannelLabel::try_from(channel).is_ok()
+                && (1..=16).contains(&number.len())
+                && number.bytes().all(|b| b.is_ascii_digit())
+                && !number.starts_with('0')
+        })
+    }
+);
+text!(
+    /// How a client calls someone to its agent. An agent repeats it and draws
+    /// nothing from it.
+    Address,
+    "1 to 64 lower-case letters, digits, `.`, `-` or `/`, starting with a letter or a digit",
+    |s| (1..=64).contains(&s.len())
+        && !s.starts_with(['.', '-', '/'])
+        && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b".-/".contains(&b))
+);
+text!(
+    /// The word that starts the identifier of a session.
+    Topic,
+    "1 to 24 lower-case letters, digits or `-`, starting with a letter",
+    |s| (1..=24).contains(&s.len())
+        && s.as_bytes()[0].is_ascii_lowercase()
+        && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+);
 text!(AgentId, ID, id);
 text!(
     /// An account of the server that hosts the relay. Agora gives it no
