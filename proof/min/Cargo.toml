@@ -1,0 +1,29 @@
+[package]
+name = "proof-min"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+version.workspace = true
+
+[lib]
+crate-type = ["cdylib", "staticlib", "rlib"]
+
+[features]
+# What a phone app would add: OpenMLS on one of the two backends.
+mls-awslc = ["dep:proof-core", "proof-core/awslc", "dep:openmls", "dep:openmls_traits", "dep:openmls_memory_storage", "dep:aws-lc-rs"]
+mls-rustcrypto = ["dep:openmls", "dep:openmls_traits", "dep:openmls_memory_storage", "dep:openmls_rust_crypto"]
+# What the app carries already: aws-lc-rs, used for one signature check.
+base-awslc = ["dep:aws-lc-rs"]
+web = ["mls-rustcrypto", "openmls/js", "dep:wasm-bindgen"]
+
+[dependencies]
+proof-core = { path = "../core", default-features = false, optional = true }
+openmls = { workspace = true, optional = true }
+openmls_traits = { workspace = true, optional = true }
+openmls_memory_storage = { workspace = true, optional = true }
+openmls_rust_crypto = { workspace = true, optional = true }
+aws-lc-rs = { workspace = true, optional = true }
+wasm-bindgen = { version = "0.2", optional = true }
+
+[lints.cargo]
+unused_dependencies = "allow"

@@ -1,0 +1,50 @@
+# Throwaway: runs the encryption proof in an iPhone simulator and weighs it.
+name: Proof on iPhone
+on:
+  push:
+    branches: [proof/4726]
+permissions:
+  contents: read
+concurrency:
+  group: proof-iphone
+  cancel-in-progress: true
+env:
+  RUST: 1.100.1
+  IPHONEOS_DEPLOYMENT_TARGET: "15.0"
+jobs:
+  iphone:
+    runs-on: macos-26
+    timeout-minutes: 40
+    defaults:
+      run:
+        working-directory: proof
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Toolchain
+        run: |
+          rustup toolchain install "$RUST" --profile minimal --target aarch64-apple-ios,aarch64-apple-ios-sim
+          rustup default "$RUST"
+          xcodebuild -version
+      - name: Boot a simulator
+        run: |
+          udid=$(xcrun simctl list devices available -j | jq -er '[.devices | to_entries[] | select(.key | contains("iOS")) | .value[] | select(.name | startswith("iPhone"))][0].udid')
+          xcrun simctl boot "$udid"
+          echo "UDID=$udid" >> "$GITHUB_ENV"
+      - name: Run the exchange in the simulator
+        run: |
+          for backend in mls-awslc mls-rustcrypto; do
+            cargo build --locked --profile min -p proof-min --bin exchange --target aarch64-apple-ios-sim --features "$backend"
+            xcrun simctl bootstatus "$UDID"
+            echo "== $backend"
+            xcrun simctl spawn "$UDID" "$PWD/target/aarch64-apple-ios-sim/min/exchange"
+          done
+      - name: Build for a real iPhone and weigh it
+        run: |
+          for features in base-awslc mls-awslc mls-rustcrypto; do
+            cargo rustc --locked --profile min -p proof-min --lib --crate-type cdylib --target aarch64-apple-ios --features "$features"
+            cp target/aarch64-apple-ios/min/libproof_min.dylib "$features.dylib"
+            strip -x "$features.dylib"
+            echo "RESULT $features $(stat -f %z "$features.dylib") bytes, gzip $(gzip -9c "$features.dylib" | wc -c)" | tee -a "$GITHUB_STEP_SUMMARY"
+          done
