@@ -16,6 +16,11 @@ The design is [iterion#4721](https://github.com/iterion-cloud/iterion/issues/472
 - Formats are at `/0`: they may break until slice 3. A change of meaning takes a new kind or a new version, never a new field, since readers ignore the fields they do not know.
 - The line of a session introduction is shared with a chat room outside Agora. Change it on both sides or not at all.
 
+## Rules of `agora-conformance`
+
+- A promise of `docs/relay.md` has a check, and a line of the relay in memory that `scripts/mutants.py` breaks. What cannot be seen from outside is listed in `NOT_CHECKED` and in `docs/conformance.md`.
+- The checks run side by side: each one makes its own logs, and a device publishes key packages for one check only.
+
 ## Rules kept for later
 
 - `aws-lc-sys` is built without its default features: `all-bindings` breaks iPhone builds, for the whole dependency graph.

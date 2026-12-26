@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/agora-contract"]
+members = ["crates/agora-conformance", "crates/agora-contract"]
 
 [workspace.package]
 edition = "2024"

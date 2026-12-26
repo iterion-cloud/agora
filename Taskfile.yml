@@ -46,8 +46,12 @@ tasks:
     desc: Check that the contract crate compiles for Android and iPhone
     cmds: ['cargo check --locked -p agora-contract --target aarch64-linux-android --target aarch64-apple-ios']
 
+  conformance:
+    desc: 'Check a running relay from outside: task conformance -- relay.json (docs/conformance.md)'
+    cmds: ['cargo run --locked -q -p agora-conformance -- {{.CLI_ARGS}}']
+
   mutants:
-    desc: 'Remove each rule once and check that a vector notices (SHARD=1/6 for a sixth of them)'
+    desc: 'Remove each rule once and check that a vector notices (SHARD=1/8 for an eighth of them)'
     vars:
       SHARD: '{{.SHARD | default "1/1"}}'
     cmds: ['python3 scripts/mutants.py --shard {{.SHARD}}']
