@@ -12,7 +12,7 @@ env:
   RUST: 1.100.1
   IPHONEOS_DEPLOYMENT_TARGET: "15.0"
 jobs:
-  iphone:
+  simulator:
     runs-on: macos-26
     timeout-minutes: 40
     defaults:
@@ -24,7 +24,7 @@ jobs:
           persist-credentials: false
       - name: Toolchain
         run: |
-          rustup toolchain install "$RUST" --profile minimal --target aarch64-apple-ios,aarch64-apple-ios-sim
+          rustup toolchain install "$RUST" --profile minimal --target aarch64-apple-ios-sim
           rustup default "$RUST"
           xcodebuild -version
       - name: Boot a simulator
@@ -40,6 +40,21 @@ jobs:
             echo "== $backend"
             xcrun simctl spawn "$UDID" "$PWD/target/aarch64-apple-ios-sim/min/exchange"
           done
+  device:
+    runs-on: macos-26
+    timeout-minutes: 40
+    defaults:
+      run:
+        working-directory: proof
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Toolchain
+        run: |
+          rustup toolchain install "$RUST" --profile minimal --target aarch64-apple-ios
+          rustup default "$RUST"
+          xcodebuild -version
       - name: Build for a real iPhone and weigh it
         run: |
           for features in base-awslc mls-awslc mls-rustcrypto; do

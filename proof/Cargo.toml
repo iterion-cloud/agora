@@ -18,7 +18,8 @@ openmls_sqlite_storage = { version = "=0.4.0", features = ["draft-ietf-mls-pq-ci
 hpke-rs = { version = "0.8", default-features = false, features = ["hazmat", "serialization"] }
 hpke-rs-crypto = "0.8"
 aws-lc-rs = { version = "1.20", default-features = false, features = ["alloc", "aws-lc-sys", "ring-io", "ring-sig-verify"] }
-aws-lc-sys = "0.48"
+# Without its default features: `all-bindings` removes the universal bindings that iPhone targets rely on.
+aws-lc-sys = { version = "0.48", default-features = false }
 rusqlite = { version = "0.41", features = ["bundled", "hooks", "fallible_uint"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
