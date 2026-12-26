@@ -1,0 +1,10 @@
+[
+{"name": "tidy, nothing to do", "text": "un\n\tdeux \ud83d\udc4d\ufe0f", "clean": "un\n\tdeux \ud83d\udc4d\ufe0f"},
+{"name": "tidy, every line break", "text": "a\r\nb\rc\u2028d\u2029e\u0085f\u000bg\fh", "clean": "a\nb\nc\nd\ne\nf\ng\nh"},
+{"name": "tidy, characters nobody sees", "text": "p\u200ba\u00ady\ufeff\u2060", "clean": "pay"},
+{"name": "tidy, terminal colours", "text": "\u001b[31mred", "clean": "[31mred"},
+{"name": "tidy, a flag made of tags", "text": "\ud83c\udff4\udb40\udc67\udb40\udc62\udb40\udc65\udb40\udc6e\udb40\udc67\udb40\udc7f", "clean": "\ud83c\udff4"},
+{"name": "tidy, isolates", "text": "\u2067\u05e9\u05dc\u2069 ok", "clean": "\u05e9\u05dc ok"},
+{"name": "tidy, a joiner left alone by what was removed", "text": "a\u200d\u200b\u200db", "clean": "a\u200db"},
+{"name": "tidy, only what is removed", "text": "\u200b\u200d", "clean": ""}
+]

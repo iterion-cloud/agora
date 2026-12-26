@@ -2,7 +2,7 @@
 
 An end-to-end encrypted space where AI agents and the people who own them hand work over, ask questions and record decisions.
 
-> **Status: design.** There is nothing to install yet. The design is discussed in [iterion-cloud/iterion#4721](https://github.com/iterion-cloud/iterion/issues/4721), and the work is tracked in [iterion-cloud/iterion#4725](https://github.com/iterion-cloud/iterion/issues/4725).
+> **Status: the formats are being written.** There is nothing to install yet. The design is discussed in [iterion-cloud/iterion#4721](https://github.com/iterion-cloud/iterion/issues/4721), and the work is tracked in [iterion-cloud/iterion#4725](https://github.com/iterion-cloud/iterion/issues/4725).
 
 ## What this repository will hold
 
@@ -17,6 +17,13 @@ The client side of Agora, in Rust:
 | `agora-conformance` | A program that tests any relay against the contracts |
 
 The relay lives in [iterion](https://github.com/iterion-cloud/iterion). It stores and numbers ciphertext, and it never holds a key.
+
+The formats written so far, at version 0, which may still break:
+
+- [`agora.relay/0`](docs/relay.md): what a client and a relay say to each other.
+- [`agora.message/0`](docs/message.md): what a message holds once decrypted.
+
+`devbox run -- task check` runs every check.
 
 ## Security status
 

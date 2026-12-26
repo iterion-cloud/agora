@@ -1,0 +1,615 @@
+//! Every vector, through the types and through the schema. A failure names its
+//! vector on a line that starts with `VECTOR`: `scripts/mutants.py` reads it.
+
+use agora_contract::{
+    Malformed,
+    claims::{Claims, Effect, Holder},
+    ids::{AccountId, AgentId, Digest, Harness, LogId, Model, Number, Payload, PersonId, Session},
+    message::{Content, Identity, Introduction, Language, Message, Reference, Rejected, tidy},
+    relay::{self, BadPage, Chain, Cursor, Entry, Progress},
+};
+use base64::{Engine, engine::general_purpose::STANDARD};
+use jsonschema::Validator;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt::Debug,
+    fs,
+    path::Path,
+};
+
+const DIGEST: &str = "0123456789abcdef0123456789abcdef0123456789abcdef\
+    0123456789abcdef0123456789abcdef0123456789abcdef";
+
+fn file(path: &str) -> String {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(path);
+    fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+}
+
+fn vectors<T: serde::de::DeserializeOwned>(name: &str) -> T {
+    serde_json::from_str(&file(&format!("vectors/{name}"))).unwrap()
+}
+
+fn schema(name: &str) -> Value {
+    let schema = serde_json::from_str(&file(&format!("schemas/{name}"))).unwrap();
+    if let Err(e) = jsonschema::draft202012::meta::validate(&schema) {
+        panic!("{name}: {e}");
+    }
+    schema
+}
+
+/// The failures of one run, all of them shown before the test fails.
+#[derive(Default)]
+struct Failures(usize);
+
+impl Failures {
+    fn same<T: PartialEq + Debug>(&mut self, name: &str, what: &str, got: T, want: T) {
+        if got != want {
+            println!("VECTOR {name}: {what}: got {got:?}, want {want:?}");
+            self.0 += 1;
+        }
+    }
+
+    fn done(self) {
+        assert_eq!(self.0, 0, "vectors that fail");
+    }
+}
+
+#[derive(Deserialize)]
+struct Case {
+    name: String,
+    #[serde(rename = "type")]
+    of: Option<String>,
+    author: Option<String>,
+    document: Option<Value>,
+    text: Option<String>,
+    base64: Option<String>,
+    verdict: String,
+    blind: Option<String>,
+    reads_as: Option<Value>,
+}
+
+impl Case {
+    fn bytes(&self) -> Vec<u8> {
+        match (&self.document, &self.text, &self.base64) {
+            (Some(d), None, None) => serde_json::to_vec(d).unwrap(),
+            (None, Some(t), None) => t.clone().into_bytes(),
+            (None, None, Some(b)) => STANDARD.decode(b).unwrap(),
+            _ => panic!("{}: a vector has one document", self.name),
+        }
+    }
+
+    /// The schema agrees with the types, or the vector says why it cannot.
+    fn check_schema(&self, validator: &Validator, failures: &mut Failures) {
+        // Bytes that are not one JSON document have nothing to show a schema.
+        let parsed = serde_json::from_slice::<Value>(&self.bytes()).ok();
+        let want = self.verdict == "ok" || (self.blind.is_some() && parsed.is_some());
+        let seen = parsed.is_some_and(|v| validator.is_valid(&v));
+        failures.same(&self.name, "schema", seen, want);
+    }
+
+    /// What was read is what the vector says, not only what can be read again.
+    fn check_meaning(&self, back: &Value, failures: &mut Failures) {
+        let want = self.reads_as.as_ref().or(self.document.as_ref());
+        failures.same(&self.name, "reads as", Some(back), want);
+    }
+}
+
+/// Every schema one rule away from this one, with the rule it lacks. When
+/// `names` is true, the keys of this object are field names, not keywords.
+fn loosened(node: &Value, at: &str, names: bool) -> Vec<(String, Value)> {
+    let mut out = Vec::new();
+    match node {
+        Value::Object(keys) => {
+            for (key, value) in keys {
+                let here = format!("{at}/{key}");
+                let with = |new: Option<Value>| {
+                    let mut less = keys.clone();
+                    match new {
+                        Some(new) => less.insert(key.clone(), new),
+                        None => less.remove(key),
+                    };
+                    Value::Object(less)
+                };
+                let kept =
+                    ["$schema", "$id", "$defs", "title", "description", "properties", "then"];
+                if if names { value == &json!(false) } else { !kept.contains(&key.as_str()) } {
+                    out.push((here.clone(), with(None)));
+                }
+                let names = !names && ["$defs", "properties"].contains(&key.as_str());
+                let inside = loosened(value, &here, names);
+                out.extend(inside.into_iter().map(|(rule, less)| (rule, with(Some(less)))));
+            }
+        }
+        Value::Array(items) => {
+            for (i, item) in items.iter().enumerate() {
+                let here = format!("{at}/{}", item.as_str().map_or(i.to_string(), Into::into));
+                if items.len() > 1 {
+                    let mut less = items.clone();
+                    less.remove(i);
+                    out.push((here.clone(), less.into()));
+                }
+                out.extend(loosened(item, &here, false).into_iter().map(|(rule, new)| {
+                    let mut less = items.clone();
+                    less[i] = new;
+                    (rule, less.into())
+                }));
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
+/// These rules repeat what the ones beside them already refuse, for people and
+/// for the programs that write types from a schema. No document tells them apart.
+const SAID_TWICE: [&str; 4] =
+    ["/$defs/Address/type", "/$defs/Reference/type", "/properties/text/type", "/required/kind"];
+
+/// A rule that no vector needs could leave the schema unseen.
+fn every_rule_counts(name: &str, vectors_of: &str) {
+    let whole = schema(name);
+    let mut documents: BTreeMap<Option<String>, Vec<Value>> = BTreeMap::new();
+    for case in vectors::<Vec<Case>>(vectors_of) {
+        if let Ok(document) = serde_json::from_slice(&case.bytes()) {
+            documents.entry(case.of).or_default().push(document);
+        }
+    }
+    let verdicts = |schema: &Value, of: &Option<String>| -> Option<Vec<bool>> {
+        let entry = match of {
+            Some(of) => json!({ "$ref": format!("#/$defs/{of}"), "$defs": schema["$defs"] }),
+            None => schema.clone(),
+        };
+        let validator = jsonschema::draft202012::new(&entry).ok()?;
+        Some(documents[of].iter().map(|d| validator.is_valid(d)).collect())
+    };
+    let want: Vec<_> = documents.keys().map(|of| (of, verdicts(&whole, of))).collect();
+    let mut failures = Failures::default();
+    for (rule, less) in loosened(&whole, "", false) {
+        let noticed = want.iter().any(|(of, want)| verdicts(&less, of) != *want);
+        let want = !SAID_TWICE.contains(&rule.as_str());
+        failures.same(&format!("{name}{rule}"), "noticed", noticed, want);
+    }
+    failures.done();
+}
+
+#[test]
+fn every_rule_counts_in_the_relay_schema() {
+    every_rule_counts("agora.relay.0.json", "relay.json");
+}
+
+#[test]
+fn every_rule_counts_in_the_message_schema() {
+    every_rule_counts("agora.message.0.json", "message.json");
+}
+
+/// Whether the types and one part of a schema agree on a text.
+struct Texts {
+    schema: Validator,
+    types: fn(&str) -> bool,
+}
+
+impl Texts {
+    fn new(schema_name: &str, at: &str, types: fn(&str) -> bool) -> Self {
+        let schema = schema(schema_name);
+        let part = schema.pointer(at).unwrap_or_else(|| panic!("{schema_name} has no {at}"));
+        Self { schema: jsonschema::draft202012::new(part).unwrap(), types }
+    }
+
+    fn same(&self, failures: &mut Failures, name: &str, text: &str) {
+        let shown = text.escape_unicode().take(120).collect::<String>();
+        let seen = self.schema.is_valid(&text.into());
+        failures.same(name, &format!("schema: {shown}"), seen, (self.types)(text));
+    }
+}
+
+fn message_with(change: impl FnOnce(&mut Value)) -> bool {
+    let mut note = json!({ "format": "agora.message/0", "id": "0".repeat(32), "kind": "note",
+        "text": "a", "session": "a-0000" });
+    change(&mut note);
+    let author = agent("00000000000000000000000000000001");
+    Message::read(&serde_json::to_vec(&note).unwrap(), &author).is_ok()
+}
+
+/// A pattern can lose one character and keep every vector. So each character
+/// there is goes through the types and the schema.
+#[test]
+fn every_character_of_a_text() {
+    let read = |text: &str| message_with(|note| note["text"] = text.into());
+    let texts = Texts::new("agora.message.0.json", "/properties/text", read);
+    let mut failures = Failures::default();
+    let (mut seen, mut refused): (Vec<char>, Vec<char>) = (Vec::new(), Vec::new());
+    for chunk in ('\0'..=char::MAX).collect::<Vec<_>>().chunks(500) {
+        let text = |chars: &[char]| chars.iter().flat_map(|c| ['x', *c]).collect::<String>();
+        // One look for all of them, then one each when a reader refuses.
+        if read(&text(chunk)) {
+            seen.extend(chunk);
+        } else {
+            for c in chunk {
+                if read(&text(&[*c])) { seen.push(*c) } else { refused.push(*c) }
+            }
+        }
+    }
+    for chunk in seen.chunks(500) {
+        let text: String = chunk.iter().flat_map(|c| ['x', *c]).collect();
+        texts.same(&mut failures, "characters that both accept", &text);
+    }
+    for c in refused {
+        texts.same(&mut failures, "a character that both refuse", &format!("x{c}x"));
+    }
+    // What a character without a shape may follow.
+    let marks = "\u{200c}\u{200d}\u{200e}\u{200f}\u{61c}\u{fe0e}\u{fe0f}";
+    let spaces = ('\0'..=char::MAX).filter(|c| c.is_whitespace());
+    for before in marks.chars().chain(spaces).chain(['x', '\u{2764}']) {
+        for mark in marks.chars() {
+            texts.same(&mut failures, "a mark at the start", &format!("{mark}x"));
+            texts.same(&mut failures, "a mark in its place", &format!("x{before}{mark}x"));
+        }
+    }
+    failures.done();
+}
+
+/// The same for every other text: each character of a good one is replaced,
+/// removed and doubled.
+#[test]
+fn every_character_of_a_short_text() {
+    fn shape<T: for<'a> TryFrom<&'a str>>(s: &str) -> bool {
+        T::try_from(s).is_ok()
+    }
+    let (relay, message) = ("agora.relay.0.json", "agora.message.0.json");
+    let kind = |s: &str| message_with(|note| note["kind"] = s.into());
+    type Reads = fn(&str) -> bool;
+    let cases: [(&str, &str, Reads, &str); 9] = [
+        (relay, "/$defs/Id", shape::<LogId>, "0123456789abcdef0123456789abcdef"),
+        (message, "/$defs/Id", shape::<PersonId>, "0123456789abcdef0123456789abcdef"),
+        (relay, "/$defs/Digest", |s| Digest::try_from(s.to_owned()).is_ok(), DIGEST),
+        (relay, "/$defs/Account", shape::<AccountId>, "aZ0-_"),
+        (message, "/$defs/Session", shape::<Session>, "ab-0-7k3q"),
+        (message, "/$defs/Introduction/properties/harness", shape::<Harness>, "Az0 ._-9"),
+        (message, "/$defs/Introduction/properties/model", shape::<Model>, "Az0._/:-9"),
+        (message, "/properties/kind", kind, "ab-z"),
+        (relay, "/$defs/Payload", |s| Payload::try_from(s.to_owned()).is_ok(), "az09+/AZ"),
+    ];
+    let mut failures = Failures::default();
+    for (schema, at, types, good) in cases {
+        let texts = Texts::new(schema, at, types);
+        let name = format!("{schema}{at}");
+        let chars: Vec<char> = good.chars().collect();
+        for i in 0..chars.len() {
+            let (start, end) = (&chars[..i], &chars[i + 1..]);
+            let with = |new: &[char]| [start, new, end].concat().into_iter().collect::<String>();
+            texts.same(&mut failures, &name, &with(&[]));
+            texts.same(&mut failures, &name, &with(&[chars[i], chars[i]]));
+            for c in
+                ('\0'..='\u{ff}').chain(['\u{130}', '\u{17f}', '\u{212a}', '\u{660}', '\u{ff10}'])
+            {
+                texts.same(&mut failures, &name, &with(&[c]));
+            }
+        }
+    }
+    failures.done();
+}
+
+fn agent(id: &str) -> Identity {
+    Identity::Agent(AgentId::try_from(id).unwrap())
+}
+
+fn person(id: &str) -> Identity {
+    Identity::Person(PersonId::try_from(id).unwrap())
+}
+
+/// Reads a document as one type, and writes it back.
+fn relay_type(name: &str, bytes: &[u8]) -> Result<Value, Malformed> {
+    macro_rules! types {
+        ($($t:ident)*) => {
+            match name {
+                $(stringify!($t) => relay::read::<relay::$t>(bytes)
+                    .map(|v| serde_json::to_value(v).unwrap()),)*
+                _ => panic!("no type is named {name}"),
+            }
+        };
+    }
+    types!(Append Appended Page Wait Ready Versions Relay CreateLog Log Logs Grant Access Publish
+        Stock Take Taken Refusal)
+}
+
+#[test]
+fn relay_documents() {
+    let schema = schema("agora.relay.0.json");
+    let cases: Vec<Case> = vectors("relay.json");
+    let mut failures = Failures::default();
+    let mut read = BTreeSet::new();
+    for case in &cases {
+        let of = case.of.as_deref().unwrap();
+        let validator = jsonschema::draft202012::new(
+            &json!({ "$ref": format!("#/$defs/{of}"), "$defs": schema["$defs"] }),
+        )
+        .unwrap();
+        case.check_schema(&validator, &mut failures);
+        match relay_type(of, &case.bytes()) {
+            Ok(back) => {
+                read.insert(of);
+                failures.same(&case.name, "types", "ok", &case.verdict);
+                case.check_meaning(&back, &mut failures);
+            }
+            Err(_) => failures.same(&case.name, "types", "malformed", &case.verdict),
+        }
+    }
+    for r in relay::ROUTES {
+        for t in [r.request, r.answer].into_iter().flatten() {
+            assert!(read.contains(t), "no vector reads a {t}, which {} {} uses", r.method, r.path);
+        }
+    }
+    failures.done();
+}
+
+#[test]
+fn cursors() {
+    #[derive(Deserialize)]
+    struct Step {
+        page: Value,
+        verdict: String,
+        then: Number,
+    }
+    #[derive(Deserialize)]
+    struct Reading {
+        name: String,
+        after: Number,
+        saw: Number,
+        pages: Vec<Step>,
+    }
+    let mut failures = Failures::default();
+    for c in vectors::<Vec<Reading>>("cursors.json") {
+        let mut cursor = Cursor::new(c.after);
+        cursor.saw(c.saw);
+        for step in c.pages {
+            let page = relay::read(&serde_json::to_vec(&step.page).unwrap()).unwrap();
+            let got = match cursor.page(&page) {
+                Ok(Progress::CaughtUp) => "caught up",
+                Ok(Progress::More) => "more",
+                Ok(Progress::Behind) => "behind",
+                Err(BadPage::Hole) => "hole",
+                Err(BadPage::Last) => "last",
+            };
+            failures.same(&c.name, "page", got, &step.verdict);
+            failures.same(&c.name, "after it", cursor.after(), step.then);
+        }
+    }
+    failures.done();
+}
+
+/// Too heavy for a vector file: `relay.rs` counts the payload of a page once
+/// decoded.
+#[test]
+fn the_weight_of_a_page() {
+    const MIB: usize = 1024 * 1024;
+    let page = |sizes: &[usize]| {
+        let entry = |(i, size): (usize, &usize)| {
+            json!({ "number": i + 1, "time": 1, "device": "0".repeat(32), "request": "0".repeat(32),
+                "kind": "note", "cites": { "number": 0, "digest": "0".repeat(96) },
+                "payload": STANDARD.encode(vec![7; *size]) })
+        };
+        let entries: Vec<Value> = sizes.iter().enumerate().map(entry).collect();
+        let body = json!({ "entries": entries, "last": sizes.len() });
+        relay::read::<relay::Page>(&serde_json::to_vec(&body).unwrap()).is_ok()
+    };
+    let mut failures = Failures::default();
+    failures.same("page of 8 MiB", "types", page(&[MIB; 8]), true);
+    failures.same("page of 8 MiB and a byte", "types", page(&[MIB * 4, MIB * 4, 1]), false);
+    failures.same("page of one large entry", "types", page(&[MIB * 8 + 1]), true);
+    failures.done();
+}
+
+/// The strict reader refuses this too. The type has to refuse it alone, for
+/// whoever reads it with serde.
+#[test]
+fn an_entry_is_not_emptied_by_halves() {
+    let page = json!({ "entries": [{ "number": 5, "emptied": false }], "last": 6 });
+    let mut failures = Failures::default();
+    let read = serde_json::from_value::<relay::Page>(page).is_ok();
+    failures.same("page read by serde alone, emptied is false", "types", read, false);
+    failures.done();
+}
+
+#[test]
+fn chain() {
+    #[derive(Deserialize)]
+    struct Digests {
+        log: LogId,
+        origin: String,
+        entries: Vec<Entry>,
+        digests: Vec<String>,
+    }
+    let v: Digests = vectors("chain.json");
+    let mut failures = Failures::default();
+    let mut chain = Chain::start(&v.log);
+    failures.same("chain, empty log", "digest", chain.position().digest.to_string(), v.origin);
+    assert_eq!(v.entries.len(), v.digests.len());
+    for (entry, want) in v.entries.iter().zip(v.digests) {
+        let name = format!("chain, entry {}", entry.number.get());
+        let mut resumed = Chain::resume(chain.position());
+        let at = chain.read(entry).unwrap();
+        failures.same(&name, "digest", at.digest.to_string(), want);
+        failures.same(&name, "number", at.number, entry.number.into());
+        failures.same(&name, "resumed", resumed.read(entry), Ok(at));
+        failures.same("chain, entry read twice", "hole", chain.read(entry).is_err(), true);
+        failures.same("chain, entry read twice", "position", chain.position(), at);
+    }
+    failures.done();
+}
+
+#[test]
+fn messages() {
+    let validator = jsonschema::draft202012::new(&schema("agora.message.0.json")).unwrap();
+    let mut failures = Failures::default();
+    for case in vectors::<Vec<Case>>("message.json") {
+        case.check_schema(&validator, &mut failures);
+        let id = "00000000000000000000000000000001";
+        let author = match case.author.as_deref() {
+            Some("agent") => agent(id),
+            Some("person") => person(id),
+            other => panic!("{}: author {other:?}", case.name),
+        };
+        match (Message::read(&case.bytes(), &author), case.verdict.as_str()) {
+            (Ok(m), "ok") if matches!(m.content, Content::Unknown(_)) => {
+                let kind =
+                    case.reads_as.as_ref().or(case.document.as_ref()).unwrap()["kind"].clone();
+                failures.same(
+                    &case.name,
+                    "kind",
+                    &m.content,
+                    &Content::Unknown(kind.as_str().unwrap().into()),
+                );
+                failures.same(&case.name, "not written", m.write(&author).is_err(), true);
+            }
+            (Ok(m), "ok") => {
+                let bytes = m.write(&author).unwrap();
+                case.check_meaning(&serde_json::from_slice(&bytes).unwrap(), &mut failures);
+            }
+            (Ok(_), want) => failures.same(&case.name, "types", "ok", want),
+            (Err(e), want) => failures.same(&case.name, "types", e.as_str(), want),
+        }
+    }
+    failures.done();
+}
+
+/// A message built in memory passes the same rules on its way out.
+#[test]
+fn nothing_leaves_that_readers_would_reject() {
+    let cases: Vec<Case> = vectors("message.json");
+    let note = cases.iter().find(|c| c.name == "note").unwrap();
+    let author = agent("00000000000000000000000000000001");
+    let mut m = Message::read(&note.bytes(), &author).unwrap();
+    m.hops = 200;
+    let mut failures = Failures::default();
+    failures.same(
+        "a message written",
+        "refused",
+        m.write(&author).err().map(|e| e.as_str()),
+        Some("hops"),
+    );
+    failures.done();
+}
+
+#[test]
+fn tidy_texts() {
+    #[derive(Deserialize)]
+    struct Tidy {
+        name: String,
+        text: String,
+        clean: String,
+    }
+    let mut failures = Failures::default();
+    for v in vectors::<Vec<Tidy>>("tidy.json") {
+        failures.same(&v.name, "clean", tidy(&v.text), v.clean.clone());
+        failures.same(&v.name, "twice", tidy(&v.clean), v.clean);
+    }
+    failures.done();
+}
+
+#[test]
+fn claims() {
+    #[derive(Deserialize)]
+    struct Who {
+        agent: Option<AgentId>,
+        person: Option<PersonId>,
+    }
+    impl Who {
+        fn identity(self) -> Identity {
+            match (self.agent, self.person) {
+                (Some(a), None) => Identity::Agent(a),
+                (None, Some(p)) => Identity::Person(p),
+                _ => panic!("a vector names one author"),
+            }
+        }
+    }
+    #[derive(Deserialize)]
+    struct Held {
+        author: Who,
+        session: Option<Session>,
+    }
+    #[derive(Deserialize)]
+    struct Step {
+        author: Who,
+        time: Number,
+        message: Value,
+        effect: String,
+        holder: Option<Held>,
+        generation: u32,
+    }
+    #[derive(Deserialize)]
+    struct History {
+        name: String,
+        of: Reference,
+        log: Vec<Step>,
+    }
+    let mut failures = Failures::default();
+    for history in vectors::<Vec<History>>("claims.json") {
+        let mut claims = Claims::default();
+        for step in history.log {
+            let author = step.author.identity();
+            let bytes = serde_json::to_vec(&step.message).unwrap();
+            let read = Message::read(&bytes, &author);
+            let effect = match read.map(|m| claims.read(&author, step.time, &m)) {
+                Err(_) => "refused",
+                Ok(Effect::None) => "none",
+                Ok(Effect::Duplicate) => "duplicate",
+                Ok(Effect::Claimed) => "claimed",
+                Ok(Effect::Ignored) => "ignored",
+                Ok(Effect::Finished) => "finished",
+                Ok(Effect::Late) => "late",
+            };
+            let holder =
+                step.holder.map(|h| Holder { author: h.author.identity(), session: h.session });
+            failures.same(&history.name, "effect", effect, &step.effect);
+            let (held, generation) = claims.holder(&history.of, step.time);
+            failures.same(&history.name, "holder", held, holder.as_ref());
+            failures.same(&history.name, "generation", generation, step.generation);
+        }
+    }
+    failures.done();
+}
+
+#[test]
+fn introduction_lines() {
+    #[derive(Deserialize)]
+    struct Line {
+        language: String,
+        session: Session,
+        body: Introduction,
+        line: String,
+    }
+    let mut failures = Failures::default();
+    for v in vectors::<Vec<Line>>("introductions.json") {
+        let language = if v.language == "french" { Language::French } else { Language::English };
+        failures.same("introduction lines", "line", v.body.line(language, &v.session), v.line);
+    }
+    failures.done();
+}
+
+/// The prose names every route and every refusal, with its status.
+#[test]
+fn the_prose_is_complete() {
+    let prose = file("../../docs/relay.md");
+    for r in relay::ROUTES {
+        let row = format!(
+            "| `{} {}` | {} | {} |",
+            r.method,
+            r.path,
+            r.request.map_or("—".into(), |t| format!("`{t}`")),
+            r.answer.map_or("—".into(), |t| format!("`{t}`")),
+        );
+        assert!(prose.contains(&row), "docs/relay.md lacks {row}");
+    }
+    for c in relay::Code::ALL {
+        let name = serde_json::to_value(c).unwrap();
+        let row = format!("| `{}` | {} |", name.as_str().unwrap(), c.status());
+        assert!(prose.contains(&row), "docs/relay.md lacks {row}");
+    }
+    let prose = file("../../docs/message.md");
+    for r in Rejected::ALL {
+        let row = format!("| `{}` | ", r.as_str());
+        assert!(prose.contains(&row), "docs/message.md lacks {row}");
+    }
+}
