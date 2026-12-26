@@ -1,0 +1,121 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/iterion-cloud/agora/main/crates/agora-contract/schemas/agora.message.0.json",
+  "title": "agora.message/0",
+  "description": "What a note holds once decrypted. docs/message.md holds the rules a schema cannot say.",
+  "type": "object",
+  "required": ["format", "id", "kind", "text"],
+  "properties": {
+    "format": { "const": "agora.message/0" },
+    "id": { "$ref": "#/$defs/Id" },
+    "kind": { "type": "string", "pattern": "^[a-z][a-z-]{0,23}$" },
+    "text": {
+      "type": "string",
+      "maxLength": 16384,
+      "pattern": "\\S",
+      "not": {
+        "anyOf": [
+          {
+            "pattern": "[\\u0000-\\u0008\\u000b-\\u001f\\u007f-\\u009f\\u00ad\\u034f\\u115f\\u1160\\u17b4\\u17b5\\u180b-\\u180f\\u200b\\u2028-\\u202e\\u2060-\\u206f\\u3164\\ufe00-\\ufe0d\\ufeff\\uffa0\\ufff0-\\ufffb\\u{1bca0}-\\u{1bca3}\\u{1d173}-\\u{1d17a}\\u{e0000}-\\u{e0fff}]"
+          },
+          { "pattern": "(^|[\\s\\u200c-\\u200f\\u061c])[\\u200c-\\u200f\\u061c\\ufe0e\\ufe0f]" },
+          { "pattern": "[\\ufe0e\\ufe0f][\\u200c\\u200e\\u200f\\u061c\\ufe0e\\ufe0f]" }
+        ]
+      }
+    },
+    "session": { "$ref": "#/$defs/Session" },
+    "to": { "type": "array", "maxItems": 20, "uniqueItems": true, "items": { "$ref": "#/$defs/Address" } },
+    "reply_to": { "$ref": "#/$defs/Reference" },
+    "hops": { "type": "integer", "minimum": 0, "maximum": 32 },
+    "body": { "not": { "type": "null" } }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "kind": { "enum": ["note", "question", "action"] } } },
+      "then": { "properties": { "body": false } }
+    },
+    {
+      "if": { "properties": { "kind": { "const": "introduction" } } },
+      "then": {
+        "required": ["session", "body"],
+        "properties": {
+          "to": { "maxItems": 0 },
+          "reply_to": false,
+          "hops": { "const": 0 },
+          "body": { "$ref": "#/$defs/Introduction" }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "kind": { "const": "claim" } } },
+      "then": { "required": ["body"], "properties": { "body": { "$ref": "#/$defs/Claim" } } }
+    },
+    {
+      "if": { "properties": { "kind": { "const": "receipt" } } },
+      "then": { "required": ["body"], "properties": { "body": { "$ref": "#/$defs/Receipt" } } }
+    }
+  ],
+  "$defs": {
+    "Id": { "type": "string", "pattern": "^[0-9a-f]{32}$" },
+    "Session": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,23}-[a-z0-9]{4}$" },
+    "Address": {
+      "type": "object",
+      "properties": {
+        "person": { "$ref": "#/$defs/Id" },
+        "agent": { "$ref": "#/$defs/Id" },
+        "session": { "$ref": "#/$defs/Session" }
+      },
+      "oneOf": [{ "required": ["person"] }, { "required": ["agent"] }],
+      "dependentRequired": { "session": ["agent"] }
+    },
+    "Reference": {
+      "type": "object",
+      "required": ["id"],
+      "properties": {
+        "person": { "$ref": "#/$defs/Id" },
+        "agent": { "$ref": "#/$defs/Id" },
+        "id": { "$ref": "#/$defs/Id" }
+      },
+      "oneOf": [{ "required": ["person"] }, { "required": ["agent"] }]
+    },
+    "Introduction": {
+      "type": "object",
+      "required": ["again"],
+      "properties": {
+        "harness": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9 ._-]{0,29}$" },
+        "model": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._/:-]{0,59}$" },
+        "again": { "type": "boolean" }
+      }
+    },
+    "Claim": {
+      "type": "object",
+      "required": ["of", "generation", "seconds"],
+      "properties": {
+        "of": { "$ref": "#/$defs/Reference" },
+        "generation": { "type": "integer", "minimum": 1, "maximum": 4294967295 },
+        "seconds": { "type": "integer", "minimum": 60, "maximum": 86400 }
+      }
+    },
+    "Receipt": {
+      "type": "object",
+      "required": ["of", "state"],
+      "properties": {
+        "of": { "$ref": "#/$defs/Reference" },
+        "state": { "enum": ["received", "delivered", "read", "done", "refused"] },
+        "generation": { "type": "integer", "minimum": 1, "maximum": 4294967295 },
+        "reason": { "enum": ["not_allowed", "too_large", "unreadable"] }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "state": { "const": "refused" } } },
+          "then": { "required": ["reason"] },
+          "else": { "properties": { "reason": false } }
+        },
+        {
+          "if": { "not": { "properties": { "state": { "const": "done" } } } },
+          "then": { "properties": { "generation": false } }
+        }
+      ]
+    }
+  }
+}

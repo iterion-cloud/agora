@@ -1,0 +1,250 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/iterion-cloud/agora/main/crates/agora-contract/schemas/agora.relay.0.json",
+  "title": "agora.relay/0",
+  "description": "The bodies a client and a relay exchange, one definition each. A request with an unknown field is refused; an answer may carry fields of a later version. docs/relay.md holds the routes and the rules.",
+  "$defs": {
+    "Id": { "type": "string", "pattern": "^[0-9a-f]{32}$" },
+    "Account": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}$" },
+    "Digest": { "type": "string", "pattern": "^[0-9a-f]{96}$" },
+    "Number": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+    "EntryNumber": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+    "Payload": {
+      "description": "Standard base64, padded, never empty.",
+      "type": "string",
+      "pattern": "^([A-Za-z0-9+/]{4})*([A-Za-z0-9+/]{4}|[A-Za-z0-9+/]{3}=|[A-Za-z0-9+/]{2}==)$"
+    },
+    "Kind": { "enum": ["note", "change", "welcome", "revocation", "checkpoint", "statement"] },
+    "Position": {
+      "type": "object",
+      "required": ["number", "digest"],
+      "properties": { "number": { "$ref": "#/$defs/Number" }, "digest": { "$ref": "#/$defs/Digest" } },
+      "additionalProperties": false
+    },
+    "Append": {
+      "type": "object",
+      "required": ["request", "kind", "cites", "payload"],
+      "properties": {
+        "request": { "$ref": "#/$defs/Id" },
+        "kind": { "$ref": "#/$defs/Kind" },
+        "cites": { "$ref": "#/$defs/Position" },
+        "payload": { "$ref": "#/$defs/Payload" }
+      },
+      "additionalProperties": false
+    },
+    "Appended": {
+      "type": "object",
+      "required": ["number"],
+      "properties": { "number": { "$ref": "#/$defs/EntryNumber" }, "time": { "$ref": "#/$defs/Number" } }
+    },
+    "Entry": {
+      "type": "object",
+      "required": ["number", "time", "device", "request", "kind", "cites", "payload"],
+      "properties": {
+        "number": { "$ref": "#/$defs/EntryNumber" },
+        "time": { "$ref": "#/$defs/Number" },
+        "device": { "$ref": "#/$defs/Id" },
+        "request": { "$ref": "#/$defs/Id" },
+        "kind": { "$ref": "#/$defs/Kind" },
+        "cites": { "$ref": "#/$defs/Position" },
+        "payload": { "$ref": "#/$defs/Payload" },
+        "emptied": false
+      }
+    },
+    "Emptied": {
+      "type": "object",
+      "required": ["number", "emptied"],
+      "properties": {
+        "number": { "$ref": "#/$defs/EntryNumber" },
+        "emptied": { "const": true },
+        "time": false,
+        "device": false,
+        "request": false,
+        "kind": false,
+        "cites": false,
+        "payload": false
+      }
+    },
+    "Page": {
+      "type": "object",
+      "required": ["entries", "last"],
+      "properties": {
+        "entries": {
+          "type": "array",
+          "maxItems": 256,
+          "items": { "oneOf": [{ "$ref": "#/$defs/Entry" }, { "$ref": "#/$defs/Emptied" }] }
+        },
+        "last": { "$ref": "#/$defs/Number" }
+      }
+    },
+    "Wait": {
+      "type": "object",
+      "required": ["after"],
+      "properties": {
+        "after": {
+          "type": "object",
+          "minProperties": 1,
+          "maxProperties": 256,
+          "propertyNames": { "$ref": "#/$defs/Id" },
+          "additionalProperties": { "$ref": "#/$defs/Number" }
+        }
+      },
+      "additionalProperties": false
+    },
+    "Ready": {
+      "type": "object",
+      "required": ["logs", "unavailable"],
+      "properties": {
+        "logs": {
+          "type": "object",
+          "propertyNames": { "$ref": "#/$defs/Id" },
+          "additionalProperties": { "$ref": "#/$defs/Number" }
+        },
+        "unavailable": { "type": "array", "items": { "$ref": "#/$defs/Id" } }
+      }
+    },
+    "Versions": {
+      "type": "object",
+      "required": ["relay"],
+      "properties": { "relay": { "type": "array", "items": { "type": "string" } } }
+    },
+    "Relay": {
+      "type": "object",
+      "required": ["account", "device", "directory", "limits"],
+      "properties": {
+        "account": { "$ref": "#/$defs/Account" },
+        "device": { "$ref": "#/$defs/Id" },
+        "directory": { "$ref": "#/$defs/Id" },
+        "limits": {
+          "type": "object",
+          "required": ["entry_bytes", "wait_seconds", "retention_days"],
+          "properties": {
+            "entry_bytes": { "$ref": "#/$defs/Number" },
+            "wait_seconds": { "$ref": "#/$defs/Number" },
+            "retention_days": { "$ref": "#/$defs/Number" }
+          }
+        }
+      }
+    },
+    "Audience": { "enum": ["members", "organisation"] },
+    "CreateLog": {
+      "type": "object",
+      "required": ["request", "audience"],
+      "properties": { "request": { "$ref": "#/$defs/Id" }, "audience": { "$ref": "#/$defs/Audience" } },
+      "additionalProperties": false
+    },
+    "Log": {
+      "type": "object",
+      "required": ["log", "audience", "last", "closed"],
+      "properties": {
+        "log": { "$ref": "#/$defs/Id" },
+        "audience": { "$ref": "#/$defs/Audience" },
+        "last": { "$ref": "#/$defs/Number" },
+        "closed": { "type": "boolean" }
+      }
+    },
+    "Logs": {
+      "type": "object",
+      "required": ["logs"],
+      "properties": { "logs": { "type": "array", "items": { "$ref": "#/$defs/Log" } } }
+    },
+    "Role": { "enum": ["member", "administrator", "shut-out"] },
+    "Grant": {
+      "type": "object",
+      "required": ["role"],
+      "properties": { "role": { "$ref": "#/$defs/Role" } },
+      "additionalProperties": false
+    },
+    "Access": {
+      "type": "object",
+      "required": ["accounts"],
+      "properties": {
+        "accounts": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["account", "role"],
+            "properties": { "account": { "$ref": "#/$defs/Account" }, "role": { "$ref": "#/$defs/Role" } }
+          }
+        }
+      }
+    },
+    "KeyPackage": {
+      "type": "object",
+      "required": ["package", "expires", "last_resort"],
+      "properties": {
+        "package": { "$ref": "#/$defs/Payload" },
+        "expires": { "$ref": "#/$defs/Number" },
+        "last_resort": { "type": "boolean" }
+      },
+      "additionalProperties": false
+    },
+    "Publish": {
+      "type": "object",
+      "required": ["packages"],
+      "properties": {
+        "packages": { "type": "array", "minItems": 1, "maxItems": 64, "items": { "$ref": "#/$defs/KeyPackage" } }
+      },
+      "additionalProperties": false
+    },
+    "Stock": {
+      "type": "object",
+      "required": ["available", "last_resort"],
+      "properties": { "available": { "$ref": "#/$defs/Number" }, "last_resort": { "type": "boolean" } }
+    },
+    "Take": {
+      "type": "object",
+      "required": ["request", "device"],
+      "properties": { "request": { "$ref": "#/$defs/Id" }, "device": { "$ref": "#/$defs/Id" } },
+      "additionalProperties": false
+    },
+    "Taken": {
+      "type": "object",
+      "required": ["account", "package", "last_resort"],
+      "properties": {
+        "account": { "$ref": "#/$defs/Account" },
+        "package": { "$ref": "#/$defs/Payload" },
+        "last_resort": { "type": "boolean" }
+      }
+    },
+    "Refusal": {
+      "type": "object",
+      "required": ["error_code", "error"],
+      "properties": {
+        "error_code": {
+          "enum": [
+            "malformed",
+            "token_refused",
+            "not_enabled",
+            "not_allowed",
+            "unknown_log",
+            "unknown_device",
+            "no_key_package",
+            "request_reused",
+            "stale_note",
+            "log_closed",
+            "entry_too_large",
+            "rate_exceeded",
+            "volume_exceeded",
+            "draining"
+          ]
+        },
+        "error": { "type": "string" },
+        "setting": { "type": "string" },
+        "last_change": { "$ref": "#/$defs/EntryNumber" }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": { "error_code": { "enum": ["entry_too_large", "rate_exceeded", "volume_exceeded"] } }
+          },
+          "then": { "required": ["setting"], "properties": { "setting": { "minLength": 1 } } }
+        },
+        {
+          "if": { "properties": { "error_code": { "const": "stale_note" } } },
+          "then": { "required": ["last_change"] }
+        }
+      ]
+    }
+  }
+}
