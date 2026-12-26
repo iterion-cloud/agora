@@ -146,8 +146,8 @@ content.
 | `checkpoint` | A signed "this is the log I have read" |
 | `statement` | A line of the organisation's directory |
 
-The bytes inside each kind are in [`agora.frame/0`](frame.md), except those of a `statement`,
-which are not written yet.
+The bytes inside each kind are in [`agora.frame/0`](frame.md), and those of a `statement` in
+[`agora.directory/0`](directory.md).
 
 ## The digest of a log
 

@@ -5,7 +5,7 @@ This is a second implementation, on purpose: the digests, the base64 and the
 introduction lines below share no code with the crate. The verdicts are written
 by hand. `blind` says why a schema cannot see what the types refuse.
 """
-import base64, copy, hashlib, json, pathlib, sys
+import base64, copy, hashlib, itertools, json, pathlib, sys
 
 HERE = pathlib.Path(__file__).resolve().parent.parent / "crates/agora-contract/vectors"
 SAFE = 2**53 - 1
@@ -606,6 +606,288 @@ def frame_cases():
     yield one("note with a field after its header", "note", "bound", data=lambda e, h: bound(ID["log"], e, h, b"x"))
 
 
+# --- agora.directory/0 -----------------------------------------------------
+
+NAMES = {}
+
+
+def key(name):
+    """Stands for a public key: one byte, different for each name, repeated."""
+    return {"byte": NAMES.setdefault(name, len(NAMES) + 1), "times": 2592}
+
+
+def raw(piece): return base64.b64decode(piece) if isinstance(piece, str) else bytes([piece["byte"]]) * piece["times"]
+
+
+def name_of(k): return hashlib.sha384(raw(key(k))).hexdigest()
+
+
+def who(name): return hashlib.sha256(name.encode()).hexdigest()[:32]
+
+
+ORG = name_of("organisation")
+DIRLOG = ID["log"]
+
+
+def signers(by): return [b if b in ("organisation", "recovery") else who(b) for b in by]
+
+
+def organisation(again=False, log=DIRLOG, k="organisation"): return {"kind": "organisation", "by": ["organisation"], "key": name_of(k), "log": log, "again": again}
+
+
+def own(kind, by, person, device, level, recovery):
+    line = {"kind": kind, "by": signers(by), "person": who(person), "device": who(device), "level": level,
+            "key": name_of(device), "authority": name_of(device + "/authority")}
+    return line | ({"recovery": name_of(recovery)} if recovery else {})
+
+
+def person(p, device, level="shared", by=("organisation",), recovery=None): return own("person", by, p, device, level, recovery or p + "/code")
+def device(p, d, by, level="separate", recovery=None): return own("device", by, p, d, level, recovery)
+def agent(a, p, d, by): return {"kind": "agent", "by": signers(by), "agent": who(a), "person": who(p), "device": who(d), "key": name_of(d)}
+def revocation(by, **target): return {"kind": "revocation", "by": signers(by), **{k: who(v) for k, v in target.items()}}
+
+
+def line_cases_of_the_directory():
+    lines = {"Organisation": organisation(), "Person": person("ada", "desk"), "Device": device("ada", "phone", ["desk"], recovery="ada/code 2"),
+             "Agent": agent("bot", "ada", "server", ["desk"]), "Revocation": revocation(["desk"], device="phone"),
+             "Checkpoint": {"kind": "checkpoint", "by": ["organisation"], "lines": 4, "digest": ORG}}
+    ok, bad = "ok", "malformed"
+    for of, whole in lines.items():
+        name = f"line, {of.lower()}"
+        yield name, of, whole, ok
+        yield f"{name}, field of a later version", of, {**whole, "later": {"x": 1}}, ok, None, whole
+        yield f"{name}, a field given twice", of, '{"by":[],%s' % json.dumps(whole)[1:], bad, TWICE
+        yield f"{name}, as an array", of, list(whole.values()), bad
+        yield f"{name}, signed by nobody", of, {**whole, "by": []}, ok
+        for at, how, doc in damaged(whole, ("recovery",) if of == "Device" else ()):
+            yield f"{name}, {at or 'the document'} {how}", of, doc, bad
+    p = lines["Person"]
+    yield "line, person, unknown level", "Person", {**p, "level": "high"}, bad
+    yield "line, person, separate device", "Person", {**p, "level": "separate"}, ok
+    yield "line, person, signer in capitals", "Person", {**p, "by": ["Organisation"]}, bad
+    yield "line, person, short digest", "Person", {**p, "key": p["key"][1:]}, bad
+    yield "line, person, short identifier", "Person", {**p, "person": p["person"][1:]}, bad
+    yield "line, device, no new code", "Device", device("ada", "phone", ["desk"]), ok
+    yield "line, device, signed with the code", "Device", device("ada", "phone", ["recovery"]), ok
+    yield "line, revocation of a person", "Revocation", revocation(["organisation"], person="ada"), ok
+    yield "line, revocation of an agent", "Revocation", revocation(["organisation"], agent="bot"), ok
+    yield "line, revocation of nothing", "Revocation", revocation(["organisation"]), bad
+    an = {"person": "a person", "agent": "an agent", "device": "a device"}
+    for a, b in itertools.permutations(an, 2):
+        yield f"line, revocation of {an[a]}, {b} null", "Revocation", {**revocation(["organisation"], **{a: "ada"}), b: None}, bad
+    for a, b in itertools.combinations(an, 2):
+        yield f"line, revocation of {an[a]} and {an[b]}", "Revocation", revocation(["organisation"], **{a: "ada", b: "bot"}), bad
+    c = lines["Checkpoint"]
+    for k in ("person", "agent"): yield f"line, revocation of {an[k]} without an identifier", "Revocation", {**revocation(["organisation"]), k: "ada"}, bad
+    yield "line, checkpoint, fewer than no line", "Checkpoint", {**c, "lines": -1}, bad
+    yield "line, checkpoint of nothing", "Checkpoint", {**c, "lines": 0}, ok
+    yield "line, checkpoint, lines above 2^53 - 1", "Checkpoint", {**c, "lines": SAFE + 1}, bad
+    yield "line, checkpoint, most lines", "Checkpoint", {**c, "lines": SAFE}, ok
+
+
+def toy(k, signed):
+    """Not a signature. It depends on the key and on every byte signed, so a
+    reader that checks it with another key or other bytes sees it fail."""
+    return {"repeat": b64(hashlib.sha384(raw(k) + signed).digest()), "size": 4627}
+
+
+class History:
+    def __init__(self, name, organisation=ORG, log=DIRLOG):
+        self.name, self.org, self.log, self.steps, self.standing, self.settled = name, organisation, log, [], set(), False
+        self.digests = [hashlib.sha384(fields("agora.directory/0", bytes.fromhex(organisation))).hexdigest()]
+
+    def post(self, line, verdict="ok", code=None, *, joins=(), leaves=(), settled=None, keys=None, sign=None, payload=None, kind="statement", signed_for=None, size=None, tail=b""):
+        """`joins` and `leaves`: the devices this line lets in or shuts out,
+        written by hand. `code` names the recovery code that signs."""
+        text = line if isinstance(line, bytes) else json.dumps(line, separators=(",", ":")).encode()
+        doc = {} if isinstance(line, bytes) else line
+        back = {who(n): n for n in NAMES}
+        if keys is None:
+            of = doc.get("kind")
+            d = back.get(doc.get("device"))
+            keys = ["organisation"] if of == "organisation" else [d, f"{d}/authority"] if of in ("person", "device") else [d] if of == "agent" else []
+            if "recovery" in doc.get("by", ()): keys = [*keys, code]
+        if sign is None: sign = ["organisation" if b == "organisation" else code if b == "recovery" else back[b] + "/authority" for b in doc.get("by", ())]
+        signed = fields("agora.directory/0 line", bytes.fromhex(signed_for or self.org), text)
+        attached = [key(k) if isinstance(k, str) else k for k in keys]
+        signatures = [toy(key(k), signed) for k in sign]
+        if size: signatures = [{**s, "size": size} for s in signatures]
+        if payload is None:
+            payload, head = [], fields("agora.directory/0", text)
+            for piece in attached + signatures:
+                n = piece["times"] if "times" in piece else piece["size"]
+                payload += [b64(head + n.to_bytes(8, "big")), piece]
+                head = b""
+            if head or tail: payload.append(b64(head + tail))
+        if verdict == "ok":
+            assert not self.standing & set(joins) and set(leaves) <= self.standing, self.name
+            self.standing = self.standing - set(leaves) | set(joins)
+            if doc.get("kind") != "checkpoint": self.digests.append(hashlib.sha384(fields("agora.directory/0 line", bytes.fromhex(self.digests[-1]), text)).hexdigest())
+            if settled is not None: self.settled = settled
+        self.steps.append({"kind": kind, "payload": payload, "verdict": verdict, "settled": self.settled,
+                           "lines": len(self.digests) - 1, "digest": self.digests[-1], "standing": sorted(map(who, self.standing))})
+        return self
+
+    def checkpoint(self, verdict="ok", by=("organisation",), **change):
+        settled = True if verdict == "ok" else None
+        return self.post({"kind": "checkpoint", "by": signers(by), "lines": len(self.digests) - 1, "digest": self.digests[-1], **change}, verdict, settled=settled)
+
+    def done(self):
+        assert self.name.startswith("directory, ")
+        return {"name": self.name, "organisation": self.org, "log": self.log, "steps": self.steps}
+
+
+def directory_cases():
+    def start(name, again=False):
+        """An organisation of three people. Ada has an agent and a phone, that
+        two others vouched for."""
+        h = History(f"directory, {name}").post(organisation(again), settled=not again)
+        for p, d in (("ada", "desk"), ("bob", "bob desk"), ("cyr", "cyr desk")): h.post(person(p, d), joins=[d])
+        h.post(agent("bot", "ada", "server", ["desk"]), joins=["server"])
+        return h.post(device("ada", "phone", ["bob desk", "cyr desk"], recovery="ada/code 2"), joins=["phone"])
+
+    def after(name, *steps):
+        h = start(name)
+        for line, verdict, *rest in steps:
+            options = rest[-1] if rest and isinstance(rest[-1], dict) else {}
+            h.post(line, verdict, *(r for r in rest if not isinstance(r, dict)), **options)
+        return h.done()
+
+    def spare(line, verdict, *code):
+        """The line with keys that never served, so that only its identifiers have."""
+        keys = ["spare", "spare/authority"] if "authority" in line else ["spare"]
+        return ({**line, **{k: name_of(v) for k, v in zip(("key", "authority"), keys)}}, verdict, *code, {"keys": keys})
+
+    two = ["bob desk", "cyr desk"]
+    yield start("people, an agent and a second device").checkpoint().done()
+    yield after("a separate device lets in another", (device("ada", "tablet", ["phone"]), "ok", {"joins": ["tablet"]}), (device("ada", "watch", ["tablet"]), "ok", {"joins": ["watch"]}))
+    yield after("an agent on a second machine", (agent("bot", "ada", "laptop", ["phone"]), "ok", {"joins": ["laptop"]}))
+    yield after("the recovery code serves once",
+                (device("ada", "tablet", ["recovery"], recovery="ada/code 3"), "ok", "ada/code 2", {"joins": ["tablet"]}),
+                (device("ada", "watch", ["recovery"], recovery="ada/code 4"), "signer", "ada/code 2"),
+                (device("ada", "watch", ["recovery"], recovery="ada/code 4"), "ok", "ada/code 3", {"joins": ["watch"]}))
+    yield after("a separate device replaces the code",
+                (device("ada", "tablet", ["phone"], recovery="ada/code 3"), "ok", {"joins": ["tablet"]}),
+                (device("ada", "watch", ["recovery"], recovery="ada/code 4"), "signer", "ada/code 2"))
+    yield after("a line without a new code keeps the old one", (device("ada", "tablet", ["phone"]), "ok", {"joins": ["tablet"]}),
+                (device("ada", "watch", ["recovery"], recovery="ada/code 3"), "ok", "ada/code 2", {"joins": ["watch"]}))
+
+    yield after("a device revoked by its person", (revocation(["desk"], device="phone"), "ok", {"leaves": ["phone"]}),
+                (device("ada", "tablet", ["phone"]), "signer"), (revocation(["desk"], device="phone"), "absent"), spare(device("ada", "phone", two, recovery="ada/code 3"), "taken"))
+    yield after("a device revoked by itself", (revocation(["desk"], device="desk"), "ok", {"leaves": ["desk"]}), (agent("bot", "ada", "laptop", ["desk"]), "signer"))
+    yield after("a device revoked by the organisation", (revocation(["organisation"], device="server"), "ok", {"leaves": ["server"]}),
+                (agent("bot", "ada", "laptop", ["desk"]), "ok", {"joins": ["laptop"]}))
+    yield after("an agent revoked", (agent("bot", "ada", "laptop", ["desk"]), "ok", {"joins": ["laptop"]}), (agent("helper", "ada", "box", ["desk"]), "ok", {"joins": ["box"]}),
+                (revocation(["phone"], agent="bot"), "ok", {"leaves": ["server", "laptop"]}), (agent("bot", "ada", "machine", ["desk"]), "absent"), (revocation(["organisation"], agent="bot"), "absent"))
+    yield after("a person revoked", (agent("bob bot", "bob", "bob server", ["bob desk"]), "ok", {"joins": ["bob server"]}),
+                (revocation(["organisation"], person="ada"), "ok", {"leaves": ["desk", "phone", "server"]}),
+                (device("ada", "tablet", two, recovery="ada/code 3"), "absent"), (device("ada", "tablet", ["recovery"], recovery="ada/code 3"), "absent", "ada/code 2"),
+                (revocation(["organisation"], person="ada"), "absent"), (revocation(["organisation"], agent="bot"), "absent"), (person("ada", "tablet", recovery="ada/code 3"), "taken"))
+    yield after("a device revoked before its person keeps its first line", (revocation(["desk"], device="phone"), "ok", {"leaves": ["phone"]}),
+                (revocation(["organisation"], person="ada"), "ok", {"leaves": ["desk", "server"]}))
+    yield after("revocations of what is not there", *((revocation(["organisation"], **t), "absent") for t in ({"person": "eve"}, {"agent": "eve"}, {"device": "eve"})),
+                (revocation(["desk"], device="eve"), "signer"))
+
+    for name, line, *code in (
+            ("a person by a device", person("eve", "eve desk", by=["desk"])),
+            ("a person by a recovery code", person("eve", "eve desk", by=["recovery"]), "ada/code 2"),
+            ("a person by the organisation and a device", person("eve", "eve desk", by=["organisation", "desk"])),
+            ("a person by nobody", person("eve", "eve desk", by=[])),
+            ("a device by a shared one", device("ada", "tablet", ["desk"])),
+            ("a device by the separate one of someone else", device("bob", "tablet", ["phone"])),
+            ("a device by the organisation", device("ada", "tablet", ["organisation"])),
+            ("a device by the organisation, with a new code", device("ada", "tablet", ["organisation"], recovery="ada/code 3")),
+            ("a device by the organisation and one member", device("ada", "tablet", ["organisation", "bob desk"], recovery="ada/code 3")),
+            ("a device by one other member", device("ada", "tablet", ["bob desk"], recovery="ada/code 3")),
+            ("a device by one member twice", device("ada", "tablet", ["bob desk", "bob desk"], recovery="ada/code 3")),
+            ("a device by its own person first", device("ada", "tablet", ["desk", "bob desk"], recovery="ada/code 3")),
+            ("a device by its own person second", device("ada", "tablet", ["bob desk", "desk"], recovery="ada/code 3")),
+            ("a device by a member and an agent", device("ada", "tablet", ["bob desk", "server"], recovery="ada/code 3")),
+            ("a device by three members", device("ada", "tablet", [*two, "bob desk"], recovery="ada/code 3")),
+            ("a device by two members, without a new code", device("ada", "tablet", two)),
+            ("a device by the code, without a new one", device("ada", "tablet", ["recovery"]), "ada/code 2"),
+            ("a device by the code of someone else", device("ada", "tablet", ["recovery"], recovery="ada/code 3"), "bob/code"),
+            ("a device by the first code, replaced since", device("ada", "tablet", ["recovery"], recovery="ada/code 3"), "ada/code"),
+            ("a device for a stranger, by a code", device("eve", "tablet", ["recovery"], recovery="ada/code 3"), "ada/code 2"),
+            ("an agent by someone else", agent("helper", "ada", "box", ["bob desk"])),
+            ("an agent by an agent", agent("helper", "ada", "box", ["server"])),
+            ("an agent by the organisation", agent("helper", "ada", "box", ["organisation"])),
+            ("an agent by a recovery code", agent("helper", "ada", "box", ["recovery"]), "ada/code 2"),
+            ("a revocation by someone else", revocation(["bob desk"], device="phone")),
+            ("a revocation by an agent", revocation(["server"], device="server")),
+            ("a revocation by a recovery code", revocation(["recovery"], device="phone"), "ada/code 2"),
+            ("a revocation of a person by themselves", revocation(["phone"], person="ada")),
+            ("a revocation of someone else's agent", revocation(["bob desk"], agent="bot")),
+            ("a revocation by nobody", revocation([], device="phone")),
+            ("a checkpoint by a device", {"kind": "checkpoint", "by": signers(["phone"]), "lines": 6, "digest": ORG})):
+        if code: key(code[0])
+        options = {"sign": ["server/authority"]} if name == "an agent by an agent" else {}
+        yield after(f"refused: {name}", (line, "signer", *code, options))
+    yield after("two members, one of them revoked", (revocation(["organisation"], person="cyr"), "ok", {"leaves": ["cyr desk"]}), (device("ada", "tablet", two, recovery="ada/code 3"), "signer"))
+    yield after("two members for a stranger", (device("eve", "tablet", two, recovery="ada/code 3"), "absent"))
+
+    yield after("identifiers and keys that served",
+                (person("ada", "tablet", recovery="ada/code 3"), "taken"), spare(person("eve", "desk"), "taken"),
+                spare(device("ada", "server", ["phone"]), "taken"), (agent("bot", "bob", "box", ["bob desk"]), "taken"), spare(agent("helper", "ada", "phone", ["desk"]), "taken"),
+                ({**agent("helper", "ada", "box", ["desk"]), "key": name_of("phone")}, "taken", {"keys": ["phone"]}),
+                ({**agent("helper", "ada", "box", ["desk"]), "key": name_of("phone/authority")}, "taken", {"keys": ["phone/authority"]}),
+                ({**agent("helper", "ada", "box", ["desk"]), "key": name_of("ada/code")}, "taken", {"keys": ["ada/code"]}),
+                ({**agent("helper", "ada", "box", ["desk"]), "key": name_of("ada/code 2")}, "taken", {"keys": ["ada/code 2"]}),
+                ({**agent("helper", "ada", "box", ["desk"]), "key": ORG}, "taken", {"keys": ["organisation"]}),
+                ({**agent("helper", "ada", "box", ["desk"]), "key": name_of("server")}, "taken", {"keys": ["server"]}),
+                ({**device("ada", "tablet", ["phone"]), "authority": name_of("tablet")}, "taken", {"keys": ["tablet", "tablet"]}),
+                (device("ada", "tablet", ["phone"], recovery="tablet"), "taken"), (device("ada", "tablet", ["phone"], recovery="ada/code"), "taken"),
+                (person("eve", "eve desk", recovery="eve desk"), "taken"), (person("eve", "eve desk", recovery="ada/code 2"), "taken"),
+                (organisation(), "taken"))
+
+    h = History("directory, nothing before the organisation")
+    h.post(person("ada", "desk"), "signer").checkpoint("signer").post(organisation(), settled=True).post(person("ada", "desk"), joins=["desk"])
+    yield h.done()
+    h = History("directory, the line of another organisation")
+    yield h.post(organisation(k="someone"), "organisation", keys=["someone"], sign=["someone"]).post(organisation(), settled=True).done()
+    h = History("directory, the first line of an earlier directory")
+    yield h.post(organisation(log=ID["log2"]), "organisation").post(person("ada", "desk"), "signer").post(organisation(True), settled=False).done()
+    h = History("directory, an organisation signed by a device").post(organisation(), settled=True).post(person("ada", "desk"), joins=["desk"])
+    yield h.post({**organisation(), "by": signers(["desk"])}, "signer").done()
+
+    yield start("restored, then closed", True).checkpoint().post(device("ada", "tablet", ["phone"]), joins=["tablet"]).done()
+    h = start("restored, with a line too many", True)
+    then = {"lines": len(h.digests) - 1, "digest": h.digests[-1]}
+    h.post(agent("spy", "ada", "box", ["desk"]), joins=["box"])
+    yield h.checkpoint("checkpoint", **then).post(revocation(["organisation"], device="box"), leaves=["box"]).checkpoint().done()
+    h = start("restored, with a line missing", True)
+    yield h.checkpoint("checkpoint", lines=7).checkpoint("checkpoint", digest=ORG).checkpoint("checkpoint", lines=5, digest=h.digests[5]).done()
+    yield start("a checkpoint with nothing to close").checkpoint().post(agent("bot", "ada", "laptop", ["desk"]), joins=["laptop"]).done()
+
+    ok = agent("helper", "ada", "box", ["desk"])
+    text = json.dumps(ok, separators=(",", ":")).encode()
+    yield after("signatures that do not hold", (ok, "signature", {"sign": ["bob desk/authority"]}), (ok, "signature", {"sign": ["desk"]}),
+                (ok, "signature", {"signed_for": name_of("someone")}), (ok, "signature", {"size": 4626}), (ok, "signature", {"size": 4628}),
+                (device("ada", "tablet", two, recovery="ada/code 3"), "signature", {"sign": ["cyr desk/authority", "bob desk/authority"]}),
+                (device("ada", "tablet", two, recovery="ada/code 3"), "signature", {"sign": ["bob desk/authority", "bob desk/authority"]}),
+                (device("ada", "tablet", two, recovery="ada/code 3"), "signature", {"sign": ["cyr desk/authority", "cyr desk/authority"]}),
+                (ok, "ok", {"joins": ["box"]}))
+    spaced = json.dumps({**ok, "later": [1]}, indent=1).encode()
+    yield after("a line with spaces and a later field", (spaced, "ok", {"keys": ["box"], "sign": ["desk/authority"], "joins": ["box"]}), (agent("helper", "ada", "tower", ["desk"]), "ok", {"joins": ["tower"]}))
+    short = {**key("box"), "times": 2591}
+    yield after("keys that are not the ones named", (ok, "key", {"keys": ["desk"]}), ({**ok, "key": hashlib.sha384(raw(short)).hexdigest()}, "key", {"keys": [short]}),
+                (device("ada", "tablet", ["phone"]), "key", {"keys": ["tablet/authority", "tablet"]}),
+                (device("ada", "tablet", ["recovery"], recovery="ada/code 3"), "key", "ada/code 2", {"keys": ["tablet", "tablet/authority", {**key("ada/code 2"), "times": 2591}]}))
+    yield after("payloads that are not a line", (ok, "framing", {"keys": []}), (ok, "framing", {"keys": ["box", "box"]}), (ok, "framing", {"sign": []}),
+                (ok, "framing", {"sign": ["desk/authority", "desk/authority"]}), (ok, "framing", {"tail": b"x"}), (ok, "framing", {"payload": [b64(b"line")]}),
+                (ok, "framing", {"payload": [b64(fields("agora.directory/0"))]}), (ok, "framing", {"payload": [b64(fields("agora.frame/0", text))]}),
+                (ok, "framing", {"payload": [b64(fields("agora.directory/0", text) + b"rest")]}),
+                (ok, "format", {"payload": [b64(fields("agora.directory/1"))]}), (ok, "kind", {"kind": "note"}), (ok, "kind", {"kind": "revocation"}),
+                (b"[]", "malformed"), (b'{"kind":"agent","by":[]}', "malformed"), (b'{"kind":"vote","by":[],"for":"ada"}', "unknown"), (b'{"kind":7,"by":[]}', "malformed"))
+    yield after("the first reason that applies", ({**ok, "by": []}, "framing", {"keys": ["desk"], "sign": ["desk/authority"]}), ({**ok, "by": []}, "key", {"keys": ["desk"]}), (agent("bot", "bob", "phone", ["desk"]), "key", {"keys": ["desk"]}),
+                (person("ada", "desk", by=["desk"]), "signer"), (agent("bot", "bob", "box", ["bob desk"]), "taken", {"sign": ["desk/authority"]}),
+                (revocation(["organisation"], agent="eve"), "absent", {"sign": ["desk/authority"]}),
+                (b"[]", "framing", {"payload": [b64(fields("agora.directory/0", b"[]") + b"rest")]}),
+                (revocation(["organisation"], agent="bot"), "ok", {"leaves": ["server"]}), spare(agent("bot", "ada", "phone", ["desk"]), "taken"),
+                (revocation(["organisation"], person="cyr"), "ok", {"leaves": ["cyr desk"]}),
+                spare(device("cyr", "server", ["phone", "bob desk"], recovery="cyr/code 2"), "taken"), (device("cyr", "tablet", ["phone", "bob desk"], recovery="cyr/code"), "taken"))
+
+
 def case(names, name, extra, doc, verdict, blind=None, reads_as=None):
     """`reads_as` is what a reader keeps of a document that holds more than it
     knows. Without it, a reader keeps everything."""
@@ -627,9 +909,12 @@ def files():
     n = set(); message = [case(n, x[0], {"author": x[1]}, x[2], *x[3:]) for x in message_cases()]
     n = set(); headers = [case(n, x[0], {"type": x[1]}, x[2], *x[3:]) for x in header_cases()]
     frames = list(frame_cases()); assert len({f["name"] for f in frames}) == len(frames)
+    n = set(); lines = [case(n, x[0], {"type": x[1]}, x[2], *x[3:]) for x in line_cases_of_the_directory()]
+    directory = list(directory_cases()); assert len({h["name"] for h in directory}) == len(directory)
     chain_ = {"log": ID["log"], "origin": origin, "entries": ENTRIES, "digests": DIGESTS[1:]}
     return {"relay.json": relay, "cursors.json": cursors, "chain.json": chain_, "message.json": message, "introductions.json": list(line_cases()),
-            "tidy.json": list(tidy_cases()), "claims.json": list(claim_cases()), "frame-headers.json": headers, "frames.json": frames}
+            "tidy.json": list(tidy_cases()), "claims.json": list(claim_cases()), "frame-headers.json": headers, "frames.json": frames,
+            "directory-lines.json": lines, "directory.json": directory}
 
 
 def main():

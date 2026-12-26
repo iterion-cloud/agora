@@ -39,3 +39,14 @@ pub(crate) fn split<const N: usize>(mut bytes: &[u8]) -> Option<[&[u8]; N]> {
     }
     bytes.is_empty().then_some(out)
 }
+
+/// Every field of a list, however many there are.
+pub(crate) fn all(mut bytes: &[u8]) -> Option<Vec<&[u8]>> {
+    let mut out = Vec::new();
+    while !bytes.is_empty() {
+        let (field, rest) = first(bytes)?;
+        out.push(field);
+        bytes = rest;
+    }
+    Some(out)
+}

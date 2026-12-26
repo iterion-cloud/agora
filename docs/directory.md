@@ -1,0 +1,126 @@
+# `agora.directory/0`
+
+The directory of an organisation says **which key speaks for whom**. It is one log of the
+relay, whose entries are all of kind `statement`. The types and the rules are in
+`crates/agora-contract/src/directory.rs`, the schema in `schemas/agora.directory.0.json`, the
+vectors in `vectors/directory.json` and `vectors/directory-lines.json`.
+
+```
+organisation key ──signs──► person ──signs──► their devices
+                                   └─signs──► their agents
+```
+
+Any account of the organisation can post a line, and the relay judges none. **A line counts
+by its signatures and by the lines before it**, so two clients that read the same log know the
+same people.
+
+The directory holds identifiers drawn at random and keys, never a name. Names travel
+encrypted, between members: erasing an account stays possible.
+
+## The payload of a line
+
+A list of fields, each preceded by its length in 8 big-endian bytes, with nothing after the
+last:
+
+| Field | |
+|---|---|
+| Format | The text `agora.directory/0` |
+| Line | A JSON document, see below |
+| Attached keys | The ML-DSA-87 public keys that the line names, 2592 bytes each, in the order of the table of kinds |
+| Signatures | One per name in `by`, in the same order: ML-DSA-87 (FIPS 204), with an empty context, 4627 bytes |
+
+- **A key is named by its fingerprint**: the SHA-384 of its bytes, in 96 hexadecimal digits.
+  The line holds the fingerprints, and the keys travel beside it.
+- **Every signer signs the same list**: the text `agora.directory/0 line`, the fingerprint of
+  the organisation's key (48 bytes), the line byte for byte.
+- The signature does not cover the log, the number or the account that posts. The same lines
+  can thus be posted again after the relay was restored.
+
+## Kinds of line
+
+| `kind` | Fields | Attached keys | Signed by |
+|---|---|---|---|
+| `organisation` | `key`, `log`, `again` | `key` | The organisation |
+| `person` | `person`, `device`, `level`, `key`, `authority`, `recovery` | `key`, `authority` | The organisation |
+| `device` | `person`, `device`, `level`, `key`, `authority`, `recovery` | `key`, `authority`, then the key of the recovery code when it signs | One of: a `separate` device of that person; two devices of two other people; the recovery code |
+| `agent` | `agent`, `person`, `device`, `key` | `key` | A device of that person |
+| `revocation` | One of `person`, `agent`, `device` | — | The organisation; or, for an agent or a device, any device of the person it belongs to |
+| `checkpoint` | `lines`, `digest` | — | The organisation |
+
+Every line also has `kind` and `by`: the list of its signers, each `organisation`, `recovery`
+or the identifier of a device. An agent's device signs no line.
+
+- **A person's device has two keys.** `key` signs its frames and stands in the groups, all
+  day, without asking. `authority` signs lines, and only what its owner has just confirmed.
+- **`level`** is `shared` when an agent runs under the same account of the same machine, and
+  `separate` otherwise. It is fixed here, by those who let the device in. No device declares
+  its own level elsewhere.
+- **`recovery`** names the key of a code that the person wrote down. It serves once: the line
+  that it signs names the next one. So does a line signed by two other people. A separate
+  device may replace the code, or leave it.
+- **The organisation's key alone never gives a known person a new device.** Whoever steals it
+  can invent a person, and everybody sees the line. They cannot become one who is there.
+- An agent belongs to one person for good, and may run on several machines: one line each.
+
+## The first line
+
+`organisation` is the first line that counts. Its key is the one whose fingerprint the client
+got **from a person**, with the invitation, never from the relay. Its `log` is the log it is
+in: the first line of an earlier directory does not open this one.
+
+## After a restore
+
+The relay keeps nothing of Agora when it is restored: the directory starts again in a new
+log. The holder of the organisation's key signs a new first line, with `again` true, posts the
+earlier lines in their order, then a `checkpoint`.
+
+- **Until that checkpoint counts, clients let nobody in.** The directory is not settled.
+  Someone could post an old line of a stolen device before the line that revokes it.
+- A checkpoint gives the number of lines that counted, and their digest. It counts only when
+  both match what the reader has. When a line too many slipped in, its owner sees the
+  difference, revokes what it brought, and signs another checkpoint.
+- A client that remembers the earlier directory compares its own digest at the same number of
+  lines. When they differ, or when it knew more lines, it says so and does not follow.
+
+**The digest of the lines** starts at the SHA-384 of the list: the text `agora.directory/0`,
+the fingerprint of the organisation's key (48 bytes). Each line that counts, checkpoints
+apart, gives the SHA-384 of the list: the text `agora.directory/0 line`, the digest before it
+(48 bytes), the line byte for byte.
+
+## What is refused
+
+A line that breaks a rule **counts for nothing** and changes nothing. Every reader gives the
+same reason, the first that applies in this order:
+
+| Reason | When |
+|---|---|
+| `kind` | The entry is not a `statement` |
+| `format` | Another version: the first field starts with `agora.directory/`. The client says that it is out of date |
+| `framing` | The payload is not the list this line asks for |
+| `malformed` | Not strict JSON, or a field that is missing, null, or not of its type |
+| `unknown` | A kind of line that is not in the table |
+| `key` | An attached key is not 2592 bytes long, or not the one the line names |
+| `signer` | These signers may not sign this line. Also every line before the first |
+| `organisation` | The key of another organisation, or another log |
+| `taken` | An identifier or a key that has served already, even in another role, even revoked |
+| `absent` | The person, the agent or the device is not in the directory, or is revoked |
+| `checkpoint` | The number of lines or their digest differs |
+| `signature` | A signature that is not 4627 bytes long, or that does not hold |
+
+The JSON follows [the rules for every body](relay.md#rules-for-every-body), except that an
+unknown field is ignored. It is signed all the same.
+
+## What a revocation takes away
+
+- A device revoked signs nothing from that line on: no frame, no line.
+- An agent takes its machines with it. A person takes their devices, their agents and the
+  machines of those.
+- **It is final.** What was revoked comes back under a new identifier, with new keys.
+- What it signed before stays valid. When a stolen device let others in, each has to be
+  revoked too.
+- [A `revocation` in a channel](frame.md) names the number of the line that revokes. It
+  covers every device that this line shut out.
+
+A reader answers about a device **at a number of the log**: known at that number, not revoked
+yet. The answer never changes afterwards, which is what lets every client reach the same
+verdict about an entry that cites this number.

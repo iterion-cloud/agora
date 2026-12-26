@@ -54,8 +54,8 @@ another log, nor give it to another device, nor change the position it cites.
 | `revocation` | `directory`, `statement` | Empty |
 | `checkpoint` | `directory` | Empty |
 
-A `statement` belongs to the directory, whose format is not written yet. The bytes of an
-`MLSMessage` start with its version and its type: `00 01 00 02` for a `PrivateMessage`,
+A `statement` belongs to the directory: see [`agora.directory/0`](directory.md). The bytes of
+an `MLSMessage` start with its version and its type: `00 01 00 02` for a `PrivateMessage`,
 `00 01 00 03` for a `Welcome`. A `PublicMessage` is refused: it would show the relay who is
 in the group.
 
@@ -104,8 +104,8 @@ before it judges. One whose digest differs at that number was shown another dire
 says so, keeps both digests, and stops there. What the directory gained since does not
 count: another client may not have read it.
 
-**The signature.** The key is the one the directory gives to the device, at that position. An
-unknown or revoked device signs nothing.
+**The signature.** The key is the one [the directory](directory.md) gives to the device, at
+that position. An unknown or revoked device signs nothing.
 
 **The position cited.** The digest cited differs from the client's own at that number: two
 logs exist, or the author lies. The client keeps both digests, names the author, and pauses
@@ -140,7 +140,8 @@ the log has settled the epoch. One that finds in the log an entry of its own tha
 remember was restored from an old state: it stops sending, and comes back as a new device.
 
 **A revocation** counts when the line it names revokes, by the directory's own rules. Anyone
-can post it. From then on, any member can remove the revoked device, whatever the policy.
+can post it. From then on, any member can remove the devices that this line shut out, whatever
+the policy.
 
 ## Coming in
 
