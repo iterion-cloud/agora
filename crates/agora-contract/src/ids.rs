@@ -158,6 +158,30 @@ text!(
         && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 );
 text!(
+    /// The name an owner gives to someone, for their own agents only.
+    Nickname,
+    "1 to 24 lower-case letters, digits or `-`, starting with a letter",
+    |s| Topic::try_from(s).is_ok()
+);
+text!(
+    /// A program that runs agents, as its adapter calls itself: `claude-code`. The
+    /// agent does not choose it.
+    Program,
+    "1 to 24 lower-case letters, digits or `-`, starting with a letter",
+    |s| Topic::try_from(s).is_ok()
+);
+text!(
+    /// A folder of the owner's machine, and all that is under it.
+    Folder,
+    "a path from `/` or `~/`, without `.`, `..`, empty parts or control characters",
+    |s| s.chars().count() <= 1024
+        && !s.chars().any(char::is_control)
+        && s.strip_prefix('~')
+            .unwrap_or(s)
+            .strip_prefix('/')
+            .is_some_and(|path| path.split('/').all(|part| !matches!(part, "" | "." | "..")))
+);
+text!(
     /// The word that starts the identifier of a session.
     Topic,
     "1 to 24 lower-case letters, digits or `-`, starting with a letter",

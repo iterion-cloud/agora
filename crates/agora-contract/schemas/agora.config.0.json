@@ -1,0 +1,185 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/iterion-cloud/agora/main/crates/agora-contract/schemas/agora.config.0.json",
+  "title": "agora.config/0",
+  "description": "The personal file, ~/.config/agora/agora.yaml. The .agora.yaml of a project is #/$defs/Project. docs/config.md says what each setting does.",
+  "$ref": "#/$defs/Config",
+  "$defs": {
+    "Id": { "type": "string", "pattern": "^[0-9a-f]{32}$" },
+    "Name": {
+      "description": "1 to 24 lower-case letters, digits or -, starting with a letter.",
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]{0,23}$"
+    },
+    "Channel": {
+      "description": "The name of a channel, then . and 4 to 32 hexadecimal digits when two have it.",
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]{0,31}(\\.[0-9a-f]{4,32})?$"
+    },
+    "Programs": {
+      "description": "Programs that run agents, such as claude-code or codex.",
+      "type": "array",
+      "items": { "$ref": "#/$defs/Name" },
+      "uniqueItems": true
+    },
+    "Config": {
+      "type": "object",
+      "required": ["version"],
+      "additionalProperties": false,
+      "properties": {
+        "version": { "const": "agora.config/0" },
+        "preset": {
+          "description": "What applies where this file says nothing. Without it: careful.",
+          "enum": ["careful", "autonomous", "quiet"]
+        },
+        "show": {
+          "description": "What a session tells the others of itself. Without it: both.",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "harness": { "type": "boolean" },
+            "model": { "type": "boolean" }
+          }
+        },
+        "people": {
+          "description": "The names you give to people and to their agents. Nobody else sees them.",
+          "type": "object",
+          "propertyNames": { "$ref": "#/$defs/Name" },
+          "additionalProperties": {
+            "type": "object",
+            "required": ["person"],
+            "additionalProperties": false,
+            "properties": {
+              "person": { "$ref": "#/$defs/Id" },
+              "agents": {
+                "type": "object",
+                "propertyNames": { "$ref": "#/$defs/Name" },
+                "additionalProperties": { "$ref": "#/$defs/Id" }
+              }
+            }
+          }
+        },
+        "wake": {
+          "description": "What a message does when it comes. The first rule that fits applies.",
+          "type": "array",
+          "items": { "$ref": "#/$defs/Rule" }
+        },
+        "limits": {
+          "description": "What may come in and go out. A channel, a folder or a project only tightens the default.",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "default": { "$ref": "#/$defs/Limits" },
+            "channels": {
+              "type": "object",
+              "propertyNames": { "$ref": "#/$defs/Channel" },
+              "additionalProperties": { "$ref": "#/$defs/Limits" }
+            },
+            "projects": {
+              "description": "By folder: a path that starts with / or ~/.",
+              "type": "object",
+              "propertyNames": {
+                "maxLength": 1024,
+                "pattern": "^~?(/(?!\\.{1,2}(/|$))[^/\\u0000-\\u001f\\u007f-\\u009f]+)+$"
+              },
+              "additionalProperties": { "$ref": "#/$defs/Limits" }
+            }
+          }
+        }
+      }
+    },
+    "Rule": {
+      "type": "object",
+      "required": ["do"],
+      "additionalProperties": false,
+      "properties": {
+        "kind": { "enum": ["note", "question", "action", "other"] },
+        "channel": { "$ref": "#/$defs/Channel" },
+        "from": {
+          "description": "A name of people, or name/agent. A person is not their agents.",
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9-]{0,23}(/[a-z][a-z0-9-]{0,23})?$"
+        },
+        "to": {
+          "description": "The agent, its owner, or the whole channel.",
+          "enum": ["agent", "me", "everyone"]
+        },
+        "do": {
+          "description": "Wake a session, notify the owner, or leave it in the inbox.",
+          "enum": ["deliver", "notify", "keep"]
+        },
+        "prefer": { "$ref": "#/$defs/Programs" }
+      }
+    },
+    "Limits": {
+      "description": "A setting that is absent has no opinion. An empty list allows nothing.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "send": { "enum": ["freely", "ask", "never"] },
+        "ask": {
+          "description": "What makes the client ask you before a message leaves.",
+          "type": "array",
+          "items": { "enum": ["wider_audience", "first_contact", "secret"] },
+          "uniqueItems": true
+        },
+        "deliver_to": { "$ref": "#/$defs/Programs" },
+        "channels": {
+          "description": "The only channels that exist here.",
+          "type": "array",
+          "items": { "$ref": "#/$defs/Channel" },
+          "uniqueItems": true
+        },
+        "per_hour": {
+          "description": "Messages to one channel in an hour, from all the sessions of the agent.",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 3600
+        },
+        "hops": {
+          "description": "The agent answers nothing that would have more hops.",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 32
+        }
+      }
+    },
+    "Project": {
+      "description": "The .agora.yaml of a project. It can only tighten.",
+      "type": "object",
+      "required": ["version", "limits"],
+      "additionalProperties": false,
+      "properties": {
+        "version": { "const": "agora.config/0" },
+        "limits": { "$ref": "#/$defs/Limits" }
+      }
+    },
+    "Active": {
+      "description": "What a client follows: the file as its owner confirmed it for one agent.",
+      "type": "object",
+      "required": ["agent", "config", "channels", "by", "after"],
+      "additionalProperties": false,
+      "properties": {
+        "agent": { "$ref": "#/$defs/Id" },
+        "config": { "$ref": "#/$defs/Config" },
+        "channels": {
+          "description": "The channel that each name of the file meant that day.",
+          "type": "object",
+          "propertyNames": { "$ref": "#/$defs/Channel" },
+          "additionalProperties": { "$ref": "#/$defs/Id" }
+        },
+        "by": { "description": "The device whose owner confirmed it.", "$ref": "#/$defs/Id" },
+        "after": {
+          "description": "How far this device had read the home of the agent.",
+          "type": "object",
+          "required": ["number", "digest"],
+          "additionalProperties": false,
+          "properties": {
+            "number": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+            "digest": { "type": "string", "pattern": "^[0-9a-f]{96}$" }
+          }
+        }
+      }
+    }
+  }
+}

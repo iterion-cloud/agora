@@ -16,8 +16,8 @@ print = functools.partial(print, flush=True)
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 CRATE = "crates/agora-contract/"
-SRC = {n: CRATE + f"src/{n}.rs" for n in ("ids", "relay", "message", "encode", "json", "claims", "frame", "directory", "policy", "harness")}
-IDS, RELAY, MESSAGE, ENCODE, JSON, CLAIMS, FRAME, DIRECTORY, POLICY, HARNESS = SRC.values()
+SRC = {n: CRATE + f"src/{n}.rs" for n in ("ids", "relay", "message", "encode", "json", "claims", "frame", "directory", "policy", "harness", "config")}
+IDS, RELAY, MESSAGE, ENCODE, JSON, CLAIMS, FRAME, DIRECTORY, POLICY, HARNESS, CONFIG = SRC.values()
 DENY = "#[serde(deny_unknown_fields)]\n"
 
 MUTANTS = [
@@ -442,6 +442,104 @@ MUTANTS = [
     (HARNESS, "    request.check()?;\n", "", "tool, Join with nothing"),
     (HARNESS, "v.is_empty() || !each_once", "!each_once", "answer, Outcome, held for no reason"),
     (HARNESS, "v.is_empty() || !each_once", "v.is_empty()", "answer, Outcome, held for a reason given twice"),
+
+    (IDS, "Nickname,\n    \"1 to 24 lower-case letters, digits or `-`, starting with a letter\",\n    |s| Topic::try_from(s).is_ok()", "Nickname,\n    \"\",\n    |_| true", "file, Config, nobody called ''"),
+    (IDS, "Program,\n    \"1 to 24 lower-case letters, digits or `-`, starting with a letter\",\n    |s| Topic::try_from(s).is_ok()", "Program,\n    \"\",\n    |_| true", "file, Project, deliver_to [\"Codex\"]"),
+    (IDS, "s.chars().count() <= 1024\n        && ", "", "file, Config, limits of no folder '/aaaa"),
+    (IDS, "s.chars().count() <= 1024", "s.len() <= 1024", "file, Config, limits of the folder '/éééé"),
+    (IDS, "        && !s.chars().any(char::is_control)\n        && s.strip_prefix", "        && s.strip_prefix", "file, Config, limits of no folder '/a\\nb'"),
+    (IDS, "&& s.strip_prefix('~')\n            .unwrap_or(s)", "&& s", "file, Config, limits of the folder '~/a'"),
+    *[(IDS, '!matches!(part, "" | "." | "..")', new, f"file, Config, limits of no folder '{f}'") for new, f in (('!matches!(part, "." | "..")', "/a/"), ('!matches!(part, "" | "..")', "/a/./b"), ('!matches!(part, "" | ".")', "/a/../b"))],
+
+    *[(CONFIG, "#[serde(deny_unknown_fields)]\npub struct " + t + " {", "pub struct " + t + " {", v) for t, v in (
+        ("Config", "file, Config, a setting that does not exist"), ("Show", "file, Config, show something else"), ("Known", "file, Config, someone with another field"), ("Rule", "file, Config, a rule with another condition"),
+        ("Levels", "file, Config, an unknown level"), ("Limits", "file, Project, a limit that does not exist"), ("Project", "file, Project, with wake"), ("Active", "confirmed, a field of a later version"))],
+    *[(CONFIG, 'deserialize_with = "present", skip_serializing_if = "Option::is_none")]\n    pub ' + f, 'skip_serializing_if = "Option::is_none")]\n    pub ' + f, v) for f, v in (
+        ("preset: Option<Preset>", "file, Config, preset null"), ("show: Option<Show>", "file, Config, show null"), ("limits: Option<Levels>", "file, Config, limits null"), ("harness: Option<bool>", "file, Config, show.harness null"), ("model: Option<bool>", "file, Config, show.model null"),
+        ("kind: Option<Asked>", "file, Config, wake.0.kind null"), ("channel: Option<ChannelLabel>", "file, Config, wake.0.channel null"), ("to: Option<To>", "file, Config, wake.0.to null"), ("prefer: Option<Each<Program>>", "file, Config, wake.0.prefer null"),
+        ("default: Option<Limits>", "file, Config, limits.default null"), ("send: Option<Sending>", "file, Project, limits.send null"), ("deliver_to: Option<Each<Program>>", "file, Project, limits.deliver_to null"))],
+    *[(CONFIG, 'deserialize_with = "present", skip_serializing_if = "Option::is_none")]\n    ' + f, 'skip_serializing_if = "Option::is_none")]\n    ' + f, v) for f, v in (
+        ("/// A name of `people`, or", "file, Config, wake.0.from null"), ("pub ask: Option<Each<Ask>>", "file, Project, limits.ask null"), ("pub channels: Option<Each<ChannelLabel>>", "file, Project, limits.channels null"),
+        ("pub per_hour: Option<Most<PER_HOUR>>", "file, Project, limits.per_hour null"), ("pub hops: Option<Most<{ HOPS as u16 }>>", "file, Project, limits.hops null"))],
+    (CONFIG, 'if twice { Err("expected each one once") } else { Ok(Self(all)) }', "let _ = twice;\n        Ok(Self(all))", "file, Project, ask [\"secret\", \"secret\"]"),
+    (CONFIG, "if n <= MAX {", "if n <= MAX || true {", "file, Project, hops 33"),
+    (CONFIG, "PER_HOUR: u16 = 3600", "PER_HOUR: u16 = 3601", "file, Project, per_hour 3601"),
+    (CONFIG, "PER_HOUR: u16 = 3600", "PER_HOUR: u16 = 3599", "file, Project, per_hour 3600"),
+
+    *[(CONFIG, f, "true", v) for f, v in (("self.kind.is_none_or(|k| k == m.kind)", "settings, the first rule that fits, then the preset: message 6"), ("self.channel.as_ref().is_none_or(|c| c == m.channel)", "settings, the first rule that fits, then the preset: message 2"),
+                                          ("self.from.as_ref().is_none_or(|f| Some(f) == m.from)", "settings, the first rule that fits, then the preset: message 3"), ("self.to.is_none_or(|t| t == m.to)", "settings, careful: message 2"))],
+    (CONFIG, "is_none_or(|f| Some(f) == m.from)", "is_none_or(|f| m.from.is_none_or(|g| f == g))", "settings, the first rule that fits, then the preset: message 7"),
+    (CONFIG, "is_none_or(|f| Some(f) == m.from)", "is_none_or(|f| m.from.is_some_and(|g| g.as_str().starts_with(f.as_str())))", "settings, the first rule that fits, then the preset: message 3"),
+    (CONFIG, ".chain(self.preset().wake()).find(", ".find(", "settings, careful: message 1"),
+    (CONFIG, "self.wake.iter().chain(self.preset().wake()).find(", "self.preset().wake().iter().chain(&self.wake).find(", "settings, the first rule that fits, then the preset: message 1"),
+    (CONFIG, "(r.act, r.prefer.as_ref().map_or(&[], |each| each.as_slice()))", "(r.act, &[])", "settings, the first rule that fits, then the preset: message 3"),
+    (CONFIG, "map_or((Act::Keep, &[])", "map_or((Act::Notify, &[])", "settings, quiet: message 1"),
+    (CONFIG, "Self::Autonomous => &AUTONOMOUS,", "Self::Autonomous => &CAREFUL,", "settings, autonomous: message 3"),
+    (CONFIG, "Self::Quiet => &[],", "Self::Quiet => &CAREFUL,", "settings, quiet: message 1"),
+    (CONFIG, "(vec![Ask::WiderAudience, Ask::FirstContact, Ask::Secret], 30, 8)", "(vec![Ask::WiderAudience, Ask::FirstContact], 30, 8)", "settings, careful: place 1"),
+    (CONFIG, "(vec![Ask::Secret], 120, 16)", "(vec![], 120, 16)", "settings, autonomous: place 1"),
+
+    (CONFIG, "both(self.send, other.send, max)", "both(self.send, other.send, std::cmp::min)", "limits, "),
+    (CONFIG, "both(self.per_hour, other.per_hour, std::cmp::min)", "both(self.per_hour, other.per_hour, max)", "limits, "),
+    (CONFIG, "both(self.hops, other.hops, std::cmp::min)", "other.hops.or(self.hops)", "limits, "),
+    (CONFIG, "both(self.deliver_to, other.deliver_to, common)", "both(self.deliver_to, other.deliver_to, |_, b| b)", "limits, "),
+    (CONFIG, "both(self.channels, other.channels, common)", "both(self.channels, other.channels, |a, _| a)", "limits, "),
+    (CONFIG, "both(self.ask, other.ask, |mut a, b| {", "both(self.ask, other.ask, |a, b| common(a, b)).map(|mut a: Each<Ask>| {\n                let b = Each(vec![]);", "limits, "),
+    (CONFIG, "filter(|one| !a.0.contains(one)).", "", "limits, "),
+    (CONFIG, "(a, b) => a.or(b),", "(a, _) => a,", "limits, "),
+    *[(CONFIG, f"{k}: self.{k}.or(base.{k})", f"{k}: base.{k}", f"settings, a default for {k}") for k in ("send", "ask", "deliver_to", "channels", "per_hour", "hops")],
+    *[(CONFIG, f"{k}: self.{k}.or(base.{k})", f"{k}: self.{k}", "settings, nothing but a version: place 1") for k in ("send", "ask", "per_hour", "hops")],
+    (CONFIG, ".over(self.preset().limits())", ".tighten(self.preset().limits())", "settings, a default for per_hour"),
+    (CONFIG, "channels.get(channel).into_iter().chain(here)", "here", "settings, send, stricter beside the default: place 1"),
+    (CONFIG, "channels.get(channel).into_iter().chain(here)", "channels.get(channel).into_iter().chain(here.take(1))", "settings, every level at once: place 3"),
+    (CONFIG, "channels.get(channel).into_iter().chain(here)", "channels.values().chain(here)", "settings, send, stricter beside the default: place 3"),
+    (CONFIG, "projects.iter().filter(|(folder, _)| inside(folder))", "projects.iter().filter(|(folder, _)| inside(folder) || true)", "settings, folders: place 5"),
+    (CONFIG, "levels.chain(project.map(|p| &p.limits)).cloned()", "levels.cloned()", "settings, a project without a personal limit: place 1"),
+    (CONFIG, ".cloned().fold(base, Limits::tighten)", ".cloned().fold(base, |a, b| b.over(a))", "settings, send, looser beside the default: place 1"),
+    (CONFIG, "path.strip_prefix('~').map_or(path.to_owned(), |rest| format!(\"{home}{rest}\"))", "path.replace('~', \"\").replace(home, \"\")", "settings, folders: place 1"),
+    (CONFIG, "is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))", "is_some()", "settings, folders: place 6"),
+    (CONFIG, "rest.is_empty() || rest.starts_with('/')", "rest.is_empty()", "settings, folders: place 2"),
+    (CONFIG, "rest.is_empty() || rest.starts_with('/')", "rest.starts_with('/')", "settings, folders: place 1"),
+
+    (CONFIG, "        config.check()?;\n", "", "file, Config, a rule about 'alex', whom people does not name"),
+    (CONFIG, "            active.config.check()?;\n", "", "confirmed, a rule about nobody"),
+    (CONFIG, "agent.is_none_or(|a| known.agents.keys().any(|name| name.as_str() == a))", "true || (agent.is_some() && known.agents.is_empty())", "file, Config, a rule about 'robin/helper', whom people does not name"),
+    (CONFIG, "l.channels.keys()", "l.channels.keys().skip(1)", "confirmed, watch left out"),
+    (CONFIG, "l.default.iter().chain(l.channels.values()).chain(l.projects.values())", "l.channels.values().chain(l.projects.values())", "confirmed, a channel named by the default"),
+    (CONFIG, "l.default.iter().chain(l.channels.values()).chain(l.projects.values())", "l.default.iter().chain(l.projects.values())", "confirmed, a channel named only by the limits of another"),
+    (CONFIG, "l.default.iter().chain(l.channels.values()).chain(l.projects.values())", "l.default.iter().chain(l.channels.values())", "confirmed, a channel named by a folder"),
+    (CONFIG, "keys.chain(lists).chain(self.wake.iter().filter_map(|r| r.channel.as_ref())).collect()", "keys.chain(lists).collect()", "confirmed, a channel named by a rule"),
+    (CONFIG, "if same && each.len()", "if each.len()", "confirmed, a channel that the file does not name"),
+    (CONFIG, "if same && each.len() == active.channels.len() {", "let _ = &each;\n        if same {", "confirmed, two names for one channel"),
+    (CONFIG, 'ACTIVE: &str = "agora.config/0 active"', 'ACTIVE: &str = "agora.config/0"', "home, one after another: entry 2"),
+    (CONFIG, "Fields::new(FORMAT).bytes(active).bytes(signature)", "Fields::new(FORMAT).bytes(signature).bytes(active)", "home, one after another: entry 2, sealed again"),
+    (CONFIG, "if format != FORMAT.as_bytes() {", "if false {", "home, not a configuration: entry 3"),
+    (CONFIG, "if ours { Rejected::Format } else { Rejected::Framing }", "if ours { Rejected::Format } else { Rejected::Format }", "home, not a configuration: entry 3"),
+    (CONFIG, "if ours { Rejected::Format } else { Rejected::Framing }", "if ours { Rejected::Framing } else { Rejected::Framing }", "home, not a configuration: entry 7"),
+    (CONFIG, "last: start, stopped: true }", "last: start, stopped: false }", "home, one after another: stopped at first"),
+    (CONFIG, "        self.last = at;\n        self.stopped = true;\n", "        self.stopped = true;\n        let _ = at;\n", "home, a stop: entry 4"),
+    (CONFIG, "        self.last = at;\n        self.stopped = true;\n", "        self.last = at;\n", "home, a stop: entry 3, stopped"),
+    (CONFIG, "        self.last = at;\n        self.stopped = true;\n", "        if !self.stopped {\n            self.last = at;\n        }\n        self.stopped = true;\n", "home, a stop: entry 8"),
+    (CONFIG, "lets_in(&mut self, at: Number) {\n        self.last = at;", "lets_in(&mut self, _: Number) {", "home, a machine comes in: entry 4"),
+    (CONFIG, "lets_in(&mut self, at: Number) {\n        self.last = at;", "lets_in(&mut self, at: Number) {\n        self.stop(at);", "home, a machine comes in: entry 3, stopped"),
+    (CONFIG, "lets_in(&mut self, at: Number) {\n", "lets_in(&mut self, at: Number) {\n        self.stopped = false;\n", "home, a machine comes in, stopped: entry 4, stopped"),
+    (CONFIG, "        self.last = at;\n        self.stopped = false;\n", "        self.stopped = false;\n", "home, one after another: entry 4"),
+    (CONFIG, "        self.last = at;\n        self.stopped = false;\n", "        self.last = at;\n", "home, one after another: entry 2, stopped"),
+    (CONFIG, "if active.agent != self.agent {", "if false {", "home, not confirmed by the owner: entry 2"),
+    (CONFIG, "(Owner::Person(p), Some(key)) if *p == self.owner => key,", "(Owner::Person(_), Some(key)) => key,", "home, not confirmed by the owner: entry 3"),
+    (CONFIG, "(Owner::Person(p), Some(key)) if *p == self.owner => key,", "(o, Some(key)) if *o.person() == self.owner => key,", "home, not confirmed by the owner: entry 4"),
+    (CONFIG, ".filter(|_| active.by == *author)", "", "home, not confirmed by the owner: entry 6"),
+    (CONFIG, "(self.last..at).contains(&number)", "(number < at)", "home, one after another: entry 4"),
+    (CONFIG, "(self.last..at).contains(&number)", "(self.last <= number)", "home, what follows: entry 2"),
+    (CONFIG, "(self.last..at).contains(&number)", "(self.last..=at).contains(&number)", "home, what follows: entry 2"),
+    (CONFIG, " || digest(number) != Some(read) {", " {\n            let _ = (&digest, read);", "home, another log: entry 2"),
+    (CONFIG, "signature.len() != SIGNATURE_BYTES || !holds(key, &Active::to_sign(bytes), signature)", "!holds(key, &Active::to_sign(bytes), signature)", "home, not confirmed by the owner: entry 9"),
+    (CONFIG, "signature.len() != SIGNATURE_BYTES || !holds(key, &Active::to_sign(bytes), signature)", "signature.len() != SIGNATURE_BYTES", "home, not confirmed by the owner: entry 11"),
+    (CONFIG, "!holds(key, &Active::to_sign(bytes), signature)", "!holds(key, bytes, signature)", "home, one after another: entry 2"),
+    (CONFIG, "people.len() != self.people.len() || ", "", "file, Config, two names for one person"),
+    (CONFIG, " || each.len() != agents().count()", " && each.len() <= agents().count()", "file, Config, two names for one agent"),
+    (CONFIG, "    let folder = folder.strip_suffix('/').unwrap_or(folder);\n", "", "settings, folders, a link to the root: place 2"),
+    (CONFIG, "        let home = home.strip_suffix('/').unwrap_or(home);\n", "", "settings, folders, a home at the root: place 1"),
 ]
 
 

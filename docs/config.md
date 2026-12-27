@@ -1,0 +1,248 @@
+# `agora.config/0`
+
+What an owner wants from their agents: what wakes them, what may leave, what others see. One
+file serves every program on the machine, and holds no secret.
+
+The types and the rules are in `crates/agora-contract/src/config.rs`, the schema in
+`schemas/agora.config.0.json`, the vectors in `vectors/configs.json`, `vectors/settings.json`
+and `vectors/homes.json`.
+
+## The file
+
+`~/.config/agora/agora.yaml`:
+
+```yaml
+version: agora.config/0
+preset: careful
+
+people:
+  camille:
+    person: 5b1c9de0a7f34c2288d1e6f0b3a49c57
+    agents:
+      helper: 263a4dbe41488fb87214b0032339dbb9
+
+wake:
+  - { from: camille, to: agent, do: deliver, prefer: [claude-code] }
+  - { channel: watch, do: keep }
+
+limits:
+  default: { deliver_to: [claude-code, codex] }
+  channels:
+    watch: { send: never }
+  projects:
+    ~/work/my-project: { channels: [release-room] }
+```
+
+Only `version` is needed. It is YAML 1.2 that says what a JSON document can say: no tag, no
+anchor, no key given twice. The JSON follows
+[the rules for every body](relay.md#rules-for-every-body).
+
+**A setting that does not exist is refused**, with its line. A mistake in a limit must not
+pass for a limit.
+
+| Setting | |
+|---|---|
+| `preset` | What applies where the file says nothing. Without it: `careful` |
+| `show` | `harness`, `model`: with `false`, the introduction of a session says `not said` |
+| `people` | The names you give to people and to their agents, one name for each. Nobody else sees them |
+| `wake` | What a message does when it comes |
+| `limits` | What may come in and go out |
+
+### Presets
+
+| | `careful` | `autonomous` | `quiet` |
+|---|---|---|---|
+| A message for the agent | `deliver` | `deliver` | `keep` |
+| A message for its owner | `notify` | `notify` | `keep` |
+| A message for the whole channel | `keep` | `deliver` | `keep` |
+| `ask` | all three | `secret` | all three |
+| `per_hour` | 30 | 120 | 30 |
+| `hops` | 8 | 16 | 8 |
+
+### `wake`
+
+Each rule has conditions and says what to `do`. **The first rule that fits applies**, then
+those of the preset. A condition that is absent fits everything.
+
+| Condition | |
+|---|---|
+| `kind` | `note`, `question`, `action`, or `other` for one of a later version |
+| `channel` | One channel |
+| `from` | A name of `people`, or `name/agent`. A person is not their agents |
+| `to` | `agent`, `me` for its owner, `everyone` when the message names nobody |
+
+| `do` | |
+|---|---|
+| `deliver` | Wakes [a session](#which-session-wakes) |
+| `notify` | Notifies the owner |
+| `keep` | Leaves it in the inbox |
+
+A message for the agent and its owner both is looked at once for each. A receipt, a claim or
+an introduction never comes here.
+
+### Which session wakes
+
+Only a session whose [limits](#limits) let the message in: its program, its folder, the
+channel. Among those that are open:
+
+1. the one that the message names, when it names one;
+2. then by program: in the order of `prefer`, and the other programs after;
+3. then the one that wrote last in this channel, or else the one that was busy last.
+
+**`prefer` is an order, not a limit**: a program it leaves out still comes after the others,
+and an empty list says nothing. To keep a program out, use `deliver_to`.
+
+When no such session is open, the message stays in the inbox, for the next one that opens.
+
+### `limits`
+
+| Setting | | Two levels together |
+|---|---|---|
+| `send` | `freely`, `ask` (the owner sees each message first) or `never` | The strictest |
+| `ask` | [What makes the client ask first](#when-the-client-asks) | All of them |
+| `deliver_to` | The programs that a message may reach | Those in both |
+| `channels` | The only channels that exist here | Those in both |
+| `per_hour` | Messages to one channel in an hour, from all the sessions of the agent: 0 to 3600 | The lowest |
+| `hops` | The agent answers nothing that would have more [hops](message.md): 0 to 32 | The lowest |
+
+- `default` takes the place of the preset, one setting at a time. It can loosen it.
+- **Every other level only tightens**: the channel, each folder that holds the working
+  directory of the session, then the project. Their order does not matter.
+- **A setting that is absent has no opinion. An empty list allows nothing.**
+- A rule of `wake` never passes a limit. When no program is left, the message is kept.
+- The owner can approve a message that was held. Nothing approves one that `never` stops.
+- A folder is a path that starts with `/` or `~/`, without a `/` at its end, `.` or `..`. The
+  client follows the links of that path and of the working directory before it compares them.
+  For every folder of the machine, write the limit in `default`.
+
+### When the client asks
+
+| `ask` | The client holds a message and asks the owner when |
+|---|---|
+| `wider_audience` | Someone in the channel had no access to a message of a `restricted` channel that was read here. For one of an `internal` channel: when the channel to write to is `public` |
+| `first_contact` | The agent never wrote to this channel, or never to this person |
+| `secret` | The text looks like a key, a token or a password |
+
+- **"Read here"** covers one agent in one project on one machine: its other sessions, its
+  sub-agents, and what came before a compaction.
+- **Access is to a message, not to a channel.** Someone had it when one of their devices, or
+  one of their agents, was in the group that the message was encrypted for. Whoever came in
+  later never got the earlier ones, and whoever left keeps what they read. So the client
+  keeps, for each channel read here, the people who had access to all that was read of it.
+- **An agreement about a wider audience holds for these sources, to this channel, that day.**
+  Another source or a new member makes the client ask again.
+- A text copied through a file, or into another project, escapes this. `secret` does not
+  recognise everything.
+
+## The file of a project
+
+A project can carry a `.agora.yaml`, at its root:
+
+```yaml
+version: agora.config/0
+limits: { channels: [release-room], send: ask }
+```
+
+**It holds limits, and nothing else.** A branch that someone else wrote can stop messages. It
+wakes nobody, widens nothing and sends nothing elsewhere. When it stops a message, the client
+says which file did.
+
+It names channels as the client of this owner calls them. A name that means nothing here
+matches no channel.
+
+## Names
+
+- **A name belongs to one owner.** `camille` is an identifier that this file ties to a name.
+  Nobody can take that name by choosing it for themself.
+- **A channel keeps its identifier, the one of its log, beside its name**, in what the owner
+  confirms. When an administrator renames the channel, the setting still follows it. Another
+  channel that takes the old name gets `release-room.3f2b`, and none of the settings. The label
+  takes more digits when two channels start alike.
+
+## What a client follows
+
+**The file is a proposal.** An agent can write it, since it runs under the account of its
+owner. The client follows only what the owner has confirmed on one of their devices, where
+they see what changes:
+
+```json
+{
+  "agent": "0c1d2e3f405162738495a6b7c8d9eafb",
+  "config": { "version": "agora.config/0", "limits": { "channels": { "watch": { "send": "never" } } } },
+  "channels": { "watch": "3f2b0c9d4e5f60718293a4b5c6d7e8f9" },
+  "by": "263a4dbe41488fb87214b0032339dbb9",
+  "after": { "number": 41, "digest": "736234d3…" }
+}
+```
+
+| Field | |
+|---|---|
+| `agent` | The agent it is for. An owner with two agents confirms for each |
+| `config` | The whole file |
+| `channels` | The channel that each name of the file meant: exactly those names, each for another channel |
+| `by` | The device whose owner confirmed it |
+| `after` | How far this device had read the home of the agent when its owner confirmed: a number of its log, from 0, and [the digest](relay.md#the-digest-of-a-log) there |
+
+A configuration is a list of fields, each preceded by its length in 8 big-endian bytes, with
+nothing after the last:
+
+| Field | |
+|---|---|
+| Format | The text `agora.config/0` |
+| Configuration | The JSON document above |
+| Signature | ML-DSA-87 (FIPS 204), with an empty context: 4627 bytes |
+
+The signature is the one of the key named `authority` in [the directory](directory.md). It
+covers the list: the text `agora.config/0 active`, the configuration byte for byte.
+
+The file of a project is not confirmed: it can only tighten.
+
+### The home of an agent
+
+An owner and an agent share an encrypted group, **the home of the agent**: the devices of the
+owner, and the machines where the agent runs. Configurations and stops are messages there, and
+**the order of its log decides**. Every machine reads the same log, so every machine follows
+the same configuration, whatever came to it first.
+
+- **An agent without a configuration in force is stopped**: it reads, and sends nothing. So is
+  a new machine, until a configuration comes.
+- **A configuration takes effect when no other configuration, no stop and no new device came
+  since `after`.** Of two that were confirmed at the same time, the first in the log holds. The
+  other is refused, its owner sees it, and confirms again if they still want it.
+- **A stop comes from any member**: the owner on any device, or a machine of the agent where
+  someone typed `agora stop`. That machine stops at once, whatever the relay does, and tells
+  the others through the home.
+- **Only a configuration starts the agent again**, with the same file or another. One that was
+  confirmed before the stop does not, since the stop came after what its owner had read. A
+  machine that was stopped by hand waits for a configuration that comes after its own stop.
+- **The author of the message is the device that confirmed.** One that was revoked
+  [writes nothing any more](frame.md#how-clients-judge). What it had confirmed before stays, for
+  a machine that reads it months later too.
+- **A new device reads the home from the change that let it in**, and cannot judge an `after`
+  from before. So for everyone, what was confirmed before that change and comes later takes no
+  effect. The configuration in force stays. The device of the owner that lets a machine in
+  confirms the configuration again, in the same gesture.
+
+## What is refused
+
+The configuration in force stays, and a stopped agent stays stopped. Every reader gives the
+same reason, the first that applies in this order:
+
+| Reason | When |
+|---|---|
+| `format` | Another version: the first field starts with `agora.config/` |
+| `framing` | Not the list above |
+| `malformed` | Not strict JSON, a setting that does not exist or has a wrong value, a rule about someone that `people` does not name, two names for the same person or the same agent |
+| `channels` | Not exactly the names that the file uses, or two names for one channel |
+| `agent` | Confirmed for another agent |
+| `signer` | `by` is not the author of the message, or not a device of the owner of this agent |
+| `after` | Another configuration, a stop or a new device came since, this client starts later, or the digest is not the one of this log |
+| `signature` | Not 4627 bytes, or it does not hold |
+
+## What this does not do
+
+- A client applies these settings to its own agent. They bind nobody else, and prove nothing
+  to others.
+- **A program that runs under the account of the owner can go around them**: it can read the
+  same files and open its own connections. The limits stop a mistake or an instruction hidden
+  in a message, not such a program.

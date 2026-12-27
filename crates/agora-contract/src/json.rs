@@ -16,7 +16,7 @@ pub const DEPTH: usize = 32;
 
 /// The bytes are not one JSON document, or not a document of this type.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Malformed(String);
+pub struct Malformed(pub(crate) String);
 
 impl fmt::Display for Malformed {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

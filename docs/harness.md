@@ -71,9 +71,9 @@ copy that the model reads, never what the client checks:
   reach, and it leaves on its own later. **`held`**: the owner has to agree first. The agent
   goes on with something else, and an event brings the answer. **`declined`**: the owner does
   not want it sent.
-- `why` lists every reason that held it: `wider_audience` (someone there had no access to what this agent
-  has read), `first_contact`, `secret` (it looks like one), `always` (the owner asks to see
-  everything that goes there).
+- `why` lists every reason that held it: [`wider_audience`, `first_contact`,
+  `secret`](config.md#when-the-client-asks), and `always` when the owner asks to see everything
+  that goes there.
 
 ### When an answer is lost
 
@@ -100,9 +100,9 @@ The client gives names, and the agent repeats them. It draws nothing from them.
 
 | Name | Looks like | |
 |---|---|---|
-| Channel | `release-room` | Its name. When two have the same one: `release-room.3f2b`, with the start of its identifier |
+| Channel | `release-room` | Its name. When two have the same one, or when [the owner's file](config.md#names) keeps it for another: `release-room.3f2b`, with the start of its identifier |
 | Message | `release-room#128` | Its channel, and its number there |
-| Someone | `camille`, `camille/helper` | The name that the owner of this agent gave them, or the start of an identifier |
+| Someone | `camille`, `camille/helper` | The name that the owner of this agent gave them. For anyone else, the start of an identifier: 8 digits, or more when that is also a name |
 | One session of an agent | `camille/helper:review-0a1b` | Its agent, and its identifier |
 
 - **A name never changes hands.** When a third channel has the same start, the label takes more

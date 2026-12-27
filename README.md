@@ -25,6 +25,7 @@ The formats written so far, at version 0, which may still break:
 - [`agora.directory/0`](docs/directory.md): which key speaks for whom in an organisation.
 - [`agora.policy/0`](docs/policy.md): what a channel allows, and who can change it.
 - [`agora.harness/0`](docs/harness.md): the tools an agent sees, and what wakes it.
+- [`agora.config/0`](docs/config.md): what an owner wants from their agents.
 - [`agora.message/0`](docs/message.md): what a message holds once decrypted.
 
 `devbox run -- task check` runs every check.

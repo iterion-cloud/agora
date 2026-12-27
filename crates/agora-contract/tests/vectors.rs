@@ -4,12 +4,13 @@
 use agora_contract::{
     Malformed,
     claims::{Claims, Effect, Holder},
+    config::{self, Active, Arriving, Config, Home, Limits, Project},
     directory::{self, Checkpoint, Directory, Line, Statement},
     frame::{self, Envelope, Frame, Header},
     harness,
     ids::{
-        AccountId, Address, AgentId, ChannelLabel, DeviceId, Digest, EntryNumber, Harness, Key,
-        LogId, MessageName, Model, Number, Party, Payload, PersonId, Session,
+        AccountId, Address, AgentId, ChannelLabel, DeviceId, Digest, EntryNumber, Folder, Harness,
+        Key, LogId, MessageName, Model, Number, Party, Payload, PersonId, Program, Session,
     },
     message::{Content, Identity, Introduction, Language, Message, Reference, Rejected, tidy},
     policy::{self, Change, InForce, Invited, Leaver, Policy},
@@ -220,6 +221,11 @@ fn every_rule_counts_in_the_harness_schema() {
     every_rule_counts("agora.harness.0.json", "harness.json");
 }
 
+#[test]
+fn every_rule_counts_in_the_config_schema() {
+    every_rule_counts("agora.config.0.json", "configs.json");
+}
+
 /// Whether the types and one part of a schema agree on a text.
 struct Texts {
     schema: Validator,
@@ -300,7 +306,7 @@ fn every_character_of_a_short_text() {
     let directory = "agora.directory.0.json";
     let harness = "agora.harness.0.json";
     let signer = |s: &str| directory::Signer::try_from(s.to_owned()).is_ok();
-    let cases: [(&str, &str, Reads, &str); 22] = [
+    let cases: [(&str, &str, Reads, &str); 23] = [
         (directory, "/$defs/Id", shape::<LogId>, "0123456789abcdef0123456789abcdef"),
         (directory, "/$defs/Digest", |s| Digest::try_from(s.to_owned()).is_ok(), DIGEST),
         (directory, "/$defs/Signers/items", signer, "0123456789abcdef0123456789abcdef"),
@@ -317,6 +323,7 @@ fn every_character_of_a_short_text() {
         (message, "/$defs/Introduction/properties/model", shape::<Model>, "Az0._/:-9"),
         (message, "/properties/kind", kind, "ab-z"),
         (harness, "/$defs/Channel/properties/channel", shape::<ChannelLabel>, "ab-0.09af"),
+        ("agora.config.0.json", "/$defs/Channel", shape::<ChannelLabel>, "ab-0.09af"),
         (harness, "/$defs/MessageName", shape::<MessageName>, "ab-0.09af#19"),
         (harness, "/$defs/MessageName", shape::<MessageName>, "ab#20.19"),
         (harness, "/$defs/Address", shape::<Address>, "a0.b-c/9"),
@@ -1023,6 +1030,7 @@ fn the_prose_is_complete() {
     ordered("../../docs/frame.md", &frame::Rejected::ALL.map(frame::Rejected::as_str));
     ordered("../../docs/directory.md", &directory::Rejected::ALL.map(directory::Rejected::as_str));
     ordered("../../docs/policy.md", &policy::Rejected::ALL.map(policy::Rejected::as_str));
+    ordered("../../docs/config.md", &config::Rejected::ALL.map(config::Rejected::as_str));
 }
 
 #[test]
@@ -1298,4 +1306,271 @@ fn a_tool_explains_itself() {
             assert!(rule["description"].is_string(), "{}: {field} says nothing", tool.name);
         }
     }
+}
+
+#[test]
+fn configs() {
+    let schema = schema("agora.config.0.json");
+    let part = |of: &str| json!({ "$ref": format!("#/$defs/{of}"), "$defs": schema["$defs"] });
+    let validator = |schema: &Value| jsonschema::draft202012::new(schema).unwrap();
+    let (file, project, active) =
+        (validator(&schema), validator(&part("Project")), validator(&part("Active")));
+    let mut failures = Failures::default();
+    for case in vectors::<Vec<Case>>("configs.json") {
+        let bytes = case.bytes();
+        let (validator, read) = match case.of.as_deref() {
+            None => (&file, Config::read(&bytes).map(json_of).map_err(|_| "malformed")),
+            Some("Project") => {
+                (&project, Project::read(&bytes).map(json_of).map_err(|_| "malformed"))
+            }
+            _ => (&active, Active::read(&bytes).map(json_of).map_err(|e| e.as_str())),
+        };
+        case.check_schema(validator, &mut failures);
+        match read {
+            Ok(back) => {
+                failures.same(&case.name, "types", "ok", &case.verdict);
+                // An empty map or list says the same as none.
+                let written = case.document.as_ref().map(without_empty);
+                failures.same(&case.name, "reads as", Some(without_empty(&back)), written);
+            }
+            Err(e) => failures.same(&case.name, "types", e, &case.verdict),
+        }
+    }
+    failures.done();
+}
+
+fn json_of<T: serde::Serialize>(value: T) -> Value {
+    serde_json::to_value(value).unwrap()
+}
+
+/// `people`, `agents`, `wake` and the levels say nothing when they are empty. A
+/// list of limits that is empty allows nothing, and stays.
+fn without_empty(value: &Value) -> Value {
+    let Value::Object(keys) = value else { return value.clone() };
+    let kept = keys.iter().filter(|(key, value)| {
+        let map = value.as_object().is_some_and(|m| m.is_empty());
+        let named = ["people", "agents", "channels", "projects"].contains(&key.as_str());
+        !(map && named || key.as_str() == "wake" && value == &&json!([]))
+    });
+    kept.map(|(key, value)| (key.clone(), without_empty(value)))
+        .collect::<serde_json::Map<_, _>>()
+        .into()
+}
+
+/// The lists of limits are sets: only what they hold counts.
+fn sorted(limits: &Limits) -> Value {
+    let mut value = serde_json::to_value(limits).unwrap();
+    for list in value.as_object_mut().unwrap().values_mut().filter_map(Value::as_array_mut) {
+        list.sort_by_key(|one| one.as_str().unwrap().to_owned());
+    }
+    value
+}
+
+#[test]
+fn settings() {
+    #[derive(Deserialize)]
+    struct Wake {
+        kind: harness::Asked,
+        channel: ChannelLabel,
+        from: Option<Address>,
+        to: config::To,
+        #[serde(rename = "do")]
+        act: config::Act,
+        prefer: Vec<Program>,
+    }
+    #[derive(Deserialize)]
+    struct Place {
+        channel: ChannelLabel,
+        path: String,
+        project: Option<Project>,
+        limits: Value,
+    }
+    #[derive(Deserialize)]
+    struct Settings {
+        name: String,
+        home: String,
+        links: BTreeMap<String, String>,
+        config: Value,
+        wakes: Vec<Wake>,
+        places: Vec<Place>,
+    }
+    let mut failures = Failures::default();
+    for case in vectors::<Vec<Settings>>("settings.json") {
+        let config = Config::read(&serde_json::to_vec(&case.config).unwrap()).unwrap();
+        for (i, w) in case.wakes.into_iter().enumerate() {
+            let from = w.from.as_ref();
+            let got = config.wake(&Arriving { kind: w.kind, channel: &w.channel, from, to: w.to });
+            failures.same(&case.name, &format!("message {}", i + 1), got, (w.act, &w.prefer[..]));
+        }
+        for (i, place) in case.places.into_iter().enumerate() {
+            let inside = |f: &Folder| {
+                let path = f.path(&case.home);
+                config::under(case.links.get(&path).unwrap_or(&path), &place.path)
+            };
+            let got = config.limits(&place.channel, inside, place.project.as_ref());
+            failures.same(&case.name, &format!("place {}", i + 1), sorted(&got), place.limits);
+        }
+    }
+    failures.done();
+}
+
+/// Whatever two levels say, both together allow nothing that one forbids, and
+/// neither their order nor saying them twice changes anything.
+#[test]
+fn limits_only_tighten() {
+    let settings = [
+        ("send", vec![json!("freely"), json!("ask"), json!("never")]),
+        ("ask", vec![json!([]), json!(["secret"]), json!(["first_contact", "secret"])]),
+        (
+            "deliver_to",
+            vec![json!([]), json!(["codex"]), json!(["sepia", "codex"]), json!(["sepia"])],
+        ),
+        ("channels", vec![json!([]), json!(["watch"]), json!(["release-room", "watch"])]),
+        ("per_hour", vec![json!(0), json!(30), json!(3600)]),
+        ("hops", vec![json!(0), json!(8), json!(32)]),
+    ];
+    let mut failures = Failures::default();
+    for (key, values) in settings {
+        let limits: Vec<Limits> = std::iter::once(json!({}))
+            .chain(values.into_iter().map(|v| json!({ key: v })))
+            .map(|v| serde_json::from_value(v).unwrap())
+            .collect();
+        for a in &limits {
+            for b in &limits {
+                let name = format!("limits, {a:?} and {b:?}");
+                let both = a.clone().tighten(b.clone());
+                failures.same(
+                    &name,
+                    "either order",
+                    sorted(&b.clone().tighten(a.clone())),
+                    sorted(&both),
+                );
+                failures.same(
+                    &name,
+                    "again",
+                    sorted(&both.clone().tighten(a.clone())),
+                    sorted(&both),
+                );
+                failures.same(&name, "wider", wider(&both, a) || wider(&both, b), false);
+                for c in &limits {
+                    let (left, right) = (
+                        both.clone().tighten(c.clone()),
+                        a.clone().tighten(b.clone().tighten(c.clone())),
+                    );
+                    failures.same(&name, "grouped otherwise", sorted(&left), sorted(&right));
+                }
+            }
+        }
+    }
+    failures.done();
+}
+
+/// Whether `a` allows something that `b` forbids.
+fn wider(a: &Limits, b: &Limits) -> bool {
+    fn beyond<T: PartialEq>(a: Option<&config::Each<T>>, b: Option<&config::Each<T>>) -> bool {
+        b.is_some_and(|b| {
+            a.is_none_or(|a| a.as_slice().iter().any(|one| !b.as_slice().contains(one)))
+        })
+    }
+    beyond(a.deliver_to.as_ref(), b.deliver_to.as_ref())
+        || beyond(a.channels.as_ref(), b.channels.as_ref())
+        || b.ask.as_ref().is_some_and(|asks| {
+            let kept = a.ask.as_ref().map_or(&[][..], |each| each.as_slice());
+            asks.as_slice().iter().any(|one| !kept.contains(one))
+        })
+        || b.send.is_some_and(|send| a.send.is_none_or(|s| s < send))
+        || b.per_hour.is_some_and(|most| a.per_hour.is_none_or(|m| m > most))
+        || b.hops.is_some_and(|most| a.hops.is_none_or(|m| m > most))
+}
+
+#[test]
+fn homes() {
+    #[derive(Deserialize)]
+    struct By {
+        owner: Someone,
+        authority: Option<Vec<Piece>>,
+        revoked: bool,
+    }
+    #[derive(Deserialize)]
+    struct Step {
+        number: Number,
+        #[serde(default)]
+        stop: bool,
+        #[serde(default)]
+        lets_in: bool,
+        author: Option<DeviceId>,
+        #[serde(default)]
+        content: Vec<Piece>,
+        device: Option<By>,
+        verdict: Option<String>,
+        stopped: bool,
+    }
+    #[derive(Deserialize)]
+    struct Read {
+        name: String,
+        agent: AgentId,
+        owner: PersonId,
+        start: Number,
+        digests: Vec<Digest>,
+        steps: Vec<Step>,
+    }
+    let mut failures = Failures::default();
+    let mut reasons = BTreeSet::new();
+    let enrolled = EntryNumber::try_from(1).unwrap();
+    for case in vectors::<Vec<Read>>("homes.json") {
+        let mut home = Home::new(case.agent, case.owner, case.start);
+        failures.same(&case.name, "stopped at first", home.stopped(), true);
+        let digest = |n: Number| case.digests.get(usize::try_from(n.get()).unwrap()).copied();
+        for step in case.steps {
+            let what = format!("entry {}", step.number.get());
+            if step.stop {
+                home.stop(step.number);
+            } else if step.lets_in {
+                home.lets_in(step.number);
+            } else {
+                let device = step.device.map(|by| directory::Device {
+                    owner: by.owner.owner(),
+                    key: vec![],
+                    authority: by.authority.map(joined),
+                    level: None,
+                    enrolled,
+                    revoked: by.revoked.then_some(enrolled),
+                });
+                let content = joined(step.content);
+                let entry = (step.number, &step.author.unwrap());
+                let of = |_: &DeviceId| device.as_ref();
+                let verdict = match home.follow(entry, &content, digest, of, toy) {
+                    Ok(active) => {
+                        let bytes = split(&content);
+                        let again = Active::seal(bytes.0, bytes.1);
+                        failures.same(
+                            &case.name,
+                            &format!("{what}, sealed again"),
+                            &again,
+                            &content,
+                        );
+                        let read = Active::read(bytes.0);
+                        failures.same(&case.name, &format!("{what}, read"), read, Ok(active));
+                        "ok"
+                    }
+                    Err(e) => e.as_str(),
+                };
+                let want = step.verdict.unwrap();
+                failures.same(&case.name, &what, verdict, &want);
+                reasons.insert(want);
+            }
+            failures.same(&case.name, &format!("{what}, stopped"), home.stopped(), step.stopped);
+        }
+    }
+    for r in config::Rejected::ALL {
+        assert!(reasons.contains(r.as_str()), "no configuration is refused as {}", r.as_str());
+    }
+    failures.done();
+}
+
+/// The document and the signature of a sealed configuration.
+fn split(content: &[u8]) -> (&[u8], &[u8]) {
+    let document = 8 + config::FORMAT.len() + 8;
+    let (head, signature) = content.split_at(content.len() - frame::SIGNATURE_BYTES);
+    (&head[document..head.len() - 8], signature)
 }
