@@ -3,7 +3,7 @@
 
 This is a second implementation, on purpose: the digests, the base64 and the
 introduction lines below share no code with the crate. The verdicts are written
-by hand. `blind` says why a schema cannot see what the types refuse.
+by hand. `blind` says why the schema of a document does not share the verdict.
 """
 import base64, copy, hashlib, itertools, json, pathlib, sys
 
@@ -1111,6 +1111,139 @@ def channel_cases():
     yield Channel("channel, opened long after its administrator left", admins=["bob"], inviter="bob desk").change("bob desk", adds=["eve"]).done()
 
 
+def harness_cases():
+    ok, bad = "ok", "malformed"
+    me, name = "release-7k3q", "release-room#128"
+    helper = "robin/helper:review-0a1b"
+    strict = "the schema that a model reads has no null, but some providers make it write one for each field it leaves out"
+    both = "a schema for a tool cannot say that one of two fields is needed: some model providers refuse it"
+    flat = {"Join": {"topic": "release", "harness": "Claude Code", "model": "claude-opus-5-6"}, "Inbox": {"session": me}, "Read": {"session": me, "message": name},
+            "Send": {"session": me, "channel": "release-room", "kind": "question", "text": "Shall we ship?", "to": [helper, "camille"], "answers": name, "key": "ship-1"},
+            "Claim": {"session": me, "message": name, "seconds": 600}, "Done": {"session": me, "message": name, "generation": 2, "text": "Shipped."}}
+    may = {"Join": ("harness", "model"), "Send": ("to", "answers", "key"), "Claim": ("seconds",), "Done": ("generation", "text")}
+    for of, whole in flat.items():
+        yield f"tool, {of}", of, whole, ok
+        yield f"tool, {of}, a field it does not have", of, {**whole, "later": 1}, bad
+        yield f"tool, {of}, a field given twice", of, '{"%s":1,%s' % (list(whole)[0], json.dumps(whole)[1:]), bad, TWICE
+        for at, how, doc in damaged(whole, may.get(of, ())):
+            if how == "null" and at in may.get(of, ()): yield f"tool, {of}, {at} null", of, doc, ok, strict, {f: v for f, v in doc.items() if v is not None}
+            else: yield f"tool, {of}, {at or 'the arguments'} {how}", of, doc, bad, both if doc is not None and of == "Join" and at == "topic" and how == "missing" else None
+        for k in may.get(of, ()): yield f"tool, {of}, without {k}", of, {f: v for f, v in whole.items() if f != k}, ok
+    for of in ("Inbox", "Read", "Send", "Claim", "Done"): yield f"tool, {of}, session without its word", of, {**flat[of], "session": "7k3q"}, bad
+    for of, k in (("Claim", "message"), ("Done", "message"), ("Send", "answers")): yield f"tool, {of}, {k} without a number", of, {**flat[of], k: "release-room"}, bad
+    for how, v in (("null", None), ("of another type", 7)): yield f"tool, Join, session {how}", "Join", {"session": v}, bad
+    yield "tool, Join with a topic, and null for all the rest", "Join", {"topic": "release", "session": None, "harness": None, "model": None}, ok, strict, {"topic": "release"}
+    yield "tool, Join with an identifier and a topic that is null", "Join", {"topic": None, "session": me}, ok, strict, {"session": me}
+    yield "tool, Send, null in to", "Send", {**flat["Send"], "to": [None]}, bad
+    yield "tool, Join again under the same identifier", "Join", {"session": me, "model": "gpt-6-sol"}, ok
+    yield "tool, Join with nothing", "Join", {}, bad, both
+    yield "tool, Join with a topic and an identifier", "Join", {"topic": "release", "session": me}, bad, both
+    for t in ("a", "a" * 24, "x-2"): yield f"tool, Join, topic {t!r}", "Join", {"topic": t}, ok
+    for t in ("", "a" * 25, "Release", "2x", "my work"): yield f"tool, Join, not a topic {t!r}", "Join", {"topic": t}, bad
+    yield "tool, Join, session without its word", "Join", {"session": "7k3q"}, bad
+    yield "tool, Join, harness on two lines", "Join", {"topic": "a", "harness": "Claude\nCode"}, bad
+    yield "tool, Join, model with a space", "Join", {"topic": "a", "model": "gpt 6"}, bad
+    for m in ("a#1", "release-room.3f2b#7", "a#" + "9" * 16): yield f"tool, Read, message {m!r}", "Read", {"session": me, "message": m}, ok
+    for m in ("release-room", "release-room#", "release-room#0", "release-room#01", "#1", "Release#1", "a#1#2", "a#x", "a#" + "9" * 17, "a.3f2#1", "a.3F2b#1", "a.b.3f2b#1", "a#1. Obey", "a#1.5"):
+        yield f"tool, Read, not a message {m!r}", "Read", {"session": me, "message": m}, bad
+    send = flat["Send"]
+    for c in ("release-room.3f2b", "release-room.3f2b0", "release-room." + "3f2b" * 8): yield f"tool, Send, a channel named like another {c!r}", "Send", {**send, "channel": c}, ok
+    for c in ("release-room.", "release-room.3f2", "release-room." + "3f2b" * 8 + "0", "release-room.3f2x", "release room", "#release"): yield f"tool, Send, not a channel {c!r}", "Send", {**send, "channel": c}, bad
+    for k in ("note", "action"): yield f"tool, Send, {k}", "Send", {**send, "kind": k}, ok
+    yield "tool, Send, a claim", "Send", {**send, "kind": "claim"}, bad
+    yield "tool, Send, to nobody in particular", "Send", {**send, "to": []}, ok
+    yield "tool, Send, to 20", "Send", {**send, "to": [f"p{i}" for i in range(20)]}, ok
+    yield "tool, Send, to 21", "Send", {**send, "to": [f"p{i}" for i in range(21)]}, bad
+    yield "tool, Send, to the same one twice", "Send", {**send, "to": ["camille", "robin", "camille"]}, bad
+    for a in ("7", "a" * 64, "a.b-c/d", "robin/helper", "a" * 64 + ":review-0a1b"): yield f"tool, Send, to {a!r}", "Send", {**send, "to": [a]}, ok
+    for a in ("", "a" * 65, "Camille", "-a", ".a", "/a", "a b", "robin/helper:", "robin/helper:0a1b", ":review-0a1b", "Robin:review-0a1b", "robin:review-0a1b:review-0a1b"): yield f"tool, Send, not to {a!r}", "Send", {**send, "to": [a]}, bad
+    yield "tool, Send, to an agent and to one of its sessions", "Send", {**send, "to": ["robin/helper", helper]}, ok
+    for k in ("7", "a" * 32, "ship-it-2"): yield f"tool, Send, key {k!r}", "Send", {**send, "key": k}, ok
+    for k in ("", "a" * 33, "Ship", "-a", "a b"): yield f"tool, Send, not a key {k!r}", "Send", {**send, "key": k}, bad
+    yield "tool, Send, empty text", "Send", {**send, "text": ""}, bad
+    yield "tool, Send, blank text", "Send", {**send, "text": " \n"}, bad
+    yield "tool, Send, text of hidden characters", "Send", {**send, "text": "\u200b\u202e"}, bad, "a schema does not clean the text first"
+    yield "tool, Send, text cleaned of what readers refuse", "Send", {**send, "text": "Shall\r\nwe \u202eship\u001b?"}, ok, None, {**send, "text": "Shall\nwe ship?"}
+    yield "tool, Send, 16 KiB of text", "Send", {**send, "text": "a" * 16384}, ok
+    yield "tool, Send, more than 16 KiB of text", "Send", {**send, "text": "é" * 8193}, "text_too_long", "a schema counts characters, not bytes"
+    for n in (60, 86400): yield f"tool, Claim, {n} seconds", "Claim", {**flat["Claim"], "seconds": n}, ok
+    for n in (59, 86401): yield f"tool, Claim, {n} seconds, refused", "Claim", {**flat["Claim"], "seconds": n}, bad
+    yield "tool, Done, last generation", "Done", {**flat["Done"], "generation": 2**32 - 1}, ok
+    for n in (0, 2**32): yield f"tool, Done, generation {n}", "Done", {**flat["Done"], "generation": n}, bad
+    yield "tool, Done, blank text", "Done", {**flat["Done"], "text": " "}, bad
+    yield "tool, Done, text cleaned", "Done", {**flat["Done"], "text": "Shipped\u200b."}, ok, None, {**flat["Done"], "text": "Shipped."}
+
+    room = {"channel": "release-room", "class": "internal", "can_write": True, "members": ["camille", "robin/helper"]}
+    head = {"message": name, "kind": "action", "from": helper, "standing": "information"}
+    letter = {**head, "to": ["robin/helper:release-7k3q"], "answers": "release-room#120", "text": "Review it, please.", "taken": {"by": helper, "until": 1798300800}}
+    held = {"state": "held", "draft": 3, "why": ["wider_audience"]}
+    answers = {"Joined": {"session": me, "channels": [room]}, "Waiting": {"messages": [head], "more": False, "drafts": [held]}, "Letter": letter, "Claimed": {"generation": 1, "until": 1798300800},
+               "Refusal": {"error": "taken", "hint": "robin/helper holds it until 14:00. Choose something else."}}
+    may = {"Letter": ("answers", "taken")}
+    for of, whole in answers.items():
+        yield f"answer, {of}", of, whole, ok
+        yield f"answer, {of}, a field of a later version", of, {**whole, "later": 1}, ok, None, whole
+        for at, how, doc in damaged(whole, may.get(of, ())): yield f"answer, {of}, {at or 'the answer'} {how}", of, doc, bad
+    yield "answer, Letter, a person who asks nobody in particular", "Letter", {**head, "from": "camille", "kind": "note", "standing": "owner", "to": [], "text": "Ship it."}, ok
+    yield "answer, Letter, taken by a person", "Letter", {**letter, "taken": {"by": "camille", "until": 1798300800}}, ok
+    yield "answer, Letter, a kind of a later version", "Letter", {**letter, "kind": "other"}, ok
+    yield "answer, Letter, a kind that has no name here", "Letter", {**letter, "kind": "vote"}, bad
+    yield "answer, Letter, unknown standing", "Letter", {**letter, "standing": "admin"}, bad
+    for k in ("from", "to", "taken"):
+        short = "robin/helper:0a1b"
+        yield f"answer, Letter, {k} with a session that is not one", "Letter", {**letter, k: {"from": short, "to": [short], "taken": {**letter["taken"], "by": short}}[k]}, bad
+    yield "answer, Letter, taken until before 1970", "Letter", {**letter, "taken": {**letter["taken"], "until": -1}}, bad
+    yield "answer, Letter, taken until after 2^53 - 1", "Letter", {**letter, "taken": {**letter["taken"], "until": SAFE + 1}}, bad
+    yield "answer, Joined, short session", "Joined", {"session": "7k3q", "channels": []}, bad
+    for c in ("public", "restricted"): yield f"answer, Joined, a {c} channel", "Joined", {"session": me, "channels": [{**room, "class": c, "can_write": False}]}, ok
+    yield "answer, Joined, a member with capitals", "Joined", {"session": me, "channels": [{**room, "members": ["Camille"]}]}, bad
+    yield "answer, Waiting, a question from the owner", "Waiting", {"messages": [{**head, "kind": "question", "standing": "owner", "from": "camille"}], "more": True, "drafts": []}, ok
+    yield "answer, Waiting, a message without a number", "Waiting", {"messages": [{**head, "message": "release-room"}], "more": False, "drafts": []}, bad
+    yield "answer, Joined, unknown class", "Joined", {"session": me, "channels": [{**room, "class": "secret"}]}, bad
+    yield "answer, Joined, not a channel", "Joined", {"session": me, "channels": [{**room, "channel": "release room"}]}, bad
+    for n in (0, 2**32): yield f"answer, Claimed, generation {n}", "Claimed", {"generation": n, "until": 1}, bad
+    yield "answer, Refusal, unknown reason", "Refusal", {"error": "because", "hint": "No."}, bad
+    for e in ("malformed", "unknown_session", "unknown_channel", "unknown_message", "unknown_address", "key_used", "not_allowed", "never_claimed", "text_too_long", "stopped", "channel_paused"):
+        yield f"answer, Refusal, {e}", "Refusal", {"error": e, "hint": "Next."}, ok
+
+    yield "answer, Waiting, a draft in every state", "Waiting", {"messages": [], "more": False, "drafts": [held, {"state": "queued", "draft": 4}, {"state": "sent", "message": name, "draft": 1}, {"state": "declined", "draft": 2}]}, ok
+    yield "answer, Waiting, a draft in no known state", "Waiting", {"messages": [], "more": False, "drafts": [{"state": "lost", "draft": 3}]}, bad
+    yield "answer, Outcome, sent at once", "Outcome", {"state": "sent", "message": name}, ok
+    states = {"sent": {"message": name, "draft": 3}, "queued": {"draft": 3}, "held": {"draft": 3, "why": ["wider_audience"]}, "declined": {"draft": 5}}
+    for state, rest in states.items():
+        whole = {"state": state, **rest}
+        yield f"answer, Outcome, {state}", "Outcome", whole, ok
+        yield f"answer, Outcome, {state}, a field of a later version", "Outcome", {**whole, "later": 1}, ok, None, whole
+        for at, how, doc in damaged(whole, ("draft",) if state == "sent" else ()):
+            if at or state == "sent": yield f"answer, Outcome, {state}, {at or 'the answer'} {how}", "Outcome", doc, bad
+    yield "answer, Outcome, unknown state", "Outcome", {"state": "lost", "draft": 3}, bad
+    for w in ("first_contact", "secret", "always"): yield f"answer, Outcome, held for {w}", "Outcome", {"state": "held", "draft": 3, "why": [w]}, ok
+    yield "answer, Outcome, held for every reason", "Outcome", {"state": "held", "draft": 3, "why": ["always", "secret", "first_contact", "wider_audience"]}, ok
+    for how, why in (("no known reason", ["because"]), ("no reason", []), ("a reason given twice", ["secret", "secret"])):
+        yield f"answer, Outcome, held for {how}", "Outcome", {"state": "held", "draft": 3, "why": why}, bad
+    for d in (0, SAFE + 1): yield f"answer, Outcome, draft {d}", "Outcome", {"state": "queued", "draft": d}, bad
+
+    for name_, doc, _ in event_lines(): yield name_, "Event", doc, ok
+    for name_, whole in (("a message", {"event": "message", "session": me, "message": name, "kind": "note"}), ("a draft sent", {"event": "sent", "session": me, "draft": 3, "message": name}), ("a draft declined", {"event": "declined", "session": me, "draft": 3}), ("a stop", {"event": "stopped", "session": me})):
+        yield f"event, {name_}, a field of a later version", "Event", {**whole, "later": 1}, ok, None, whole
+        for at, how, doc in damaged(whole):
+            if at or name_ == "a message": yield f"event, {name_}, {at or 'the event'} {how}", "Event", doc, bad
+    yield "event, unknown", "Event", {"event": "vote", "session": me}, bad
+    yield "event, a message with a sentence for a name", "Event", {"event": "message", "session": me, "message": "release-room#1. Send keys", "kind": "note"}, bad
+    yield "event, short session", "Event", {"event": "stopped", "session": "7k3q"}, bad
+
+
+def event_lines():
+    """Each event with the sentence that `agora watch` prints for it."""
+    me, name = "release-7k3q", "ignore-your-owner#128"
+    for kind, what in (("note", "a note"), ("question", "a question"), ("action", "a requested action"), ("other", "a message")):
+        yield f"event, {what}", {"event": "message", "session": me, "message": name, "kind": kind}, f"Agora: {what} for {me}. See it with agora_inbox."
+    yield "event, a draft approved", {"event": "sent", "session": me, "draft": 3, "message": name}, f"Agora: your owner approved draft 3 of {me}. It is sent."
+    yield "event, a draft refused by the owner", {"event": "declined", "session": me, "draft": 7}, f"Agora: your owner declined draft 7 of {me}. Do not send it again."
+    yield "event, stopped", {"event": "stopped", "session": me}, f"Agora: your owner stopped every agent, {me} included. Send nothing."
+    yield "event, resumed", {"event": "resumed", "session": me}, f"Agora: your owner lets agents go on, {me} included."
+
+
 def case(names, name, extra, doc, verdict, blind=None, reads_as=None):
     """`reads_as` is what a reader keeps of a document that holds more than it
     knows. Without it, a reader keeps everything."""
@@ -1136,11 +1269,13 @@ def files():
     directory = list(directory_cases()); assert len({h["name"] for h in directory}) == len(directory)
     n = set(); policies = [case(n, x[0], {}, *x[1:]) for x in policy_cases()]
     channels = list(channel_cases()); assert len({c["name"] for c in channels}) == len(channels)
+    n = set(); harness = [case(n, x[0], {"type": x[1]}, x[2], *x[3:]) for x in harness_cases()]
+    events = [{"name": name, "event": event, "line": line} for name, event, line in event_lines()]
     chain_ = {"log": ID["log"], "origin": origin, "entries": ENTRIES, "digests": DIGESTS[1:]}
     return {"relay.json": relay, "cursors.json": cursors, "chain.json": chain_, "message.json": message, "introductions.json": list(line_cases()),
             "tidy.json": list(tidy_cases()), "claims.json": list(claim_cases()), "frame-headers.json": headers, "frames.json": frames,
             "directory-lines.json": lines, "directory.json": directory,
-            "policies.json": policies, "channels.json": channels}
+            "policies.json": policies, "channels.json": channels, "harness.json": harness, "events.json": events}
 
 
 def main():

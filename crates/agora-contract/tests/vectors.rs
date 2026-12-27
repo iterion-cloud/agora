@@ -6,9 +6,10 @@ use agora_contract::{
     claims::{Claims, Effect, Holder},
     directory::{self, Checkpoint, Directory, Line, Statement},
     frame::{self, Envelope, Frame, Header},
+    harness,
     ids::{
-        AccountId, AgentId, DeviceId, Digest, EntryNumber, Harness, LogId, Model, Number, Payload,
-        PersonId, Session,
+        AccountId, Address, AgentId, ChannelLabel, DeviceId, Digest, EntryNumber, Harness, Key,
+        LogId, MessageName, Model, Number, Party, Payload, PersonId, Session,
     },
     message::{Content, Identity, Introduction, Language, Message, Reference, Rejected, tidy},
     policy::{self, Change, InForce, Invited, Leaver, Policy},
@@ -86,11 +87,11 @@ impl Case {
         }
     }
 
-    /// The schema agrees with the types, or the vector says why it cannot.
+    /// The schema agrees with the types, or the vector says why it does not.
     fn check_schema(&self, validator: &Validator, failures: &mut Failures) {
         // Bytes that are not one JSON document have nothing to show a schema.
         let parsed = serde_json::from_slice::<Value>(&self.bytes()).ok();
-        let want = self.verdict == "ok" || (self.blind.is_some() && parsed.is_some());
+        let want = (self.verdict == "ok") != (self.blind.is_some() && parsed.is_some());
         let seen = parsed.is_some_and(|v| validator.is_valid(&v));
         failures.same(&self.name, "schema", seen, want);
     }
@@ -150,7 +151,7 @@ fn loosened(node: &Value, at: &str, names: bool) -> Vec<(String, Value)> {
 
 /// These rules repeat what the ones beside them already refuse, for people and
 /// for the programs that write types from a schema. No document tells them apart.
-const SAID_TWICE: [(&str, &str); 7] = [
+const SAID_TWICE: [(&str, &str); 9] = [
     ("agora.message.0.json", "/$defs/Address/type"),
     ("agora.message.0.json", "/$defs/Reference/type"),
     ("agora.message.0.json", "/properties/text/type"),
@@ -158,6 +159,8 @@ const SAID_TWICE: [(&str, &str); 7] = [
     ("agora.relay.0.json", "/required/kind"),
     ("agora.directory.0.json", "/$defs/Revocation/type"),
     ("agora.directory.0.json", "/required/kind"),
+    ("agora.harness.0.json", "/$defs/Outcome/type"),
+    ("agora.harness.0.json", "/$defs/Event/type"),
 ];
 
 /// A rule that no vector needs could leave the schema unseen.
@@ -210,6 +213,11 @@ fn every_rule_counts_in_the_directory_schema() {
 #[test]
 fn every_rule_counts_in_the_policy_schema() {
     every_rule_counts("agora.policy.0.json", "policies.json");
+}
+
+#[test]
+fn every_rule_counts_in_the_harness_schema() {
+    every_rule_counts("agora.harness.0.json", "harness.json");
 }
 
 /// Whether the types and one part of a schema agree on a text.
@@ -290,8 +298,9 @@ fn every_character_of_a_short_text() {
     type Reads = fn(&str) -> bool;
     let frame = "agora.frame.0.json";
     let directory = "agora.directory.0.json";
+    let harness = "agora.harness.0.json";
     let signer = |s: &str| directory::Signer::try_from(s.to_owned()).is_ok();
-    let cases: [(&str, &str, Reads, &str); 16] = [
+    let cases: [(&str, &str, Reads, &str); 22] = [
         (directory, "/$defs/Id", shape::<LogId>, "0123456789abcdef0123456789abcdef"),
         (directory, "/$defs/Digest", |s| Digest::try_from(s.to_owned()).is_ok(), DIGEST),
         (directory, "/$defs/Signers/items", signer, "0123456789abcdef0123456789abcdef"),
@@ -307,6 +316,12 @@ fn every_character_of_a_short_text() {
         (message, "/$defs/Introduction/properties/harness", shape::<Harness>, "Az0 ._-9"),
         (message, "/$defs/Introduction/properties/model", shape::<Model>, "Az0._/:-9"),
         (message, "/properties/kind", kind, "ab-z"),
+        (harness, "/$defs/Channel/properties/channel", shape::<ChannelLabel>, "ab-0.09af"),
+        (harness, "/$defs/MessageName", shape::<MessageName>, "ab-0.09af#19"),
+        (harness, "/$defs/MessageName", shape::<MessageName>, "ab#20.19"),
+        (harness, "/$defs/Address", shape::<Address>, "a0.b-c/9"),
+        (harness, "/$defs/Party", shape::<Party>, "a0/b:ab-0-7k3q"),
+        (harness, "/$defs/Send/properties/key", shape::<Key>, "a0-9"),
         (relay, "/$defs/Payload", |s| Payload::try_from(s.to_owned()).is_ok(), "az09+/AZ"),
     ];
     let mut failures = Failures::default();
@@ -984,6 +999,15 @@ fn the_prose_is_complete() {
         let row = format!("| `{}` | {} |", name.as_str().unwrap(), c.status());
         assert!(prose.contains(&row), "docs/relay.md lacks {row}");
     }
+    let prose = file("../../docs/harness.md");
+    for t in harness::TOOLS {
+        let row = format!("| `{}` | `{}` | `{}` | ", t.name, t.request, t.answer);
+        assert!(prose.contains(&row), "docs/harness.md lacks {row}");
+    }
+    for e in harness::Error::ALL {
+        let row = format!("| `{}` | ", serde_json::to_value(e).unwrap().as_str().unwrap());
+        assert!(prose.contains(&row), "docs/harness.md lacks {row}");
+    }
     let prose = file("../../docs/message.md");
     for r in Rejected::ALL {
         let row = format!("| `{}` | ", r.as_str());
@@ -1182,4 +1206,96 @@ fn a_policy_is_written_whole() {
     let nobody = Policy { admins: vec![], ..read.policy };
     failures.same("a policy without administrator", "written", nobody.write(), None);
     failures.done();
+}
+
+/// Reads a document of `agora.harness/0`, and gives it back as it was read.
+fn harness_type(name: &str, bytes: &[u8]) -> Result<Value, String> {
+    fn request<T: harness::Request>(bytes: &[u8]) -> Result<Value, String> {
+        let refused = |e| serde_json::to_value(e).unwrap().as_str().unwrap().to_owned();
+        harness::read::<T>(bytes).map(|r| serde_json::to_value(r).unwrap()).map_err(refused)
+    }
+    fn answer<T>(bytes: &[u8]) -> Result<Value, String>
+    where
+        T: serde::de::DeserializeOwned + serde::Serialize,
+    {
+        let read = relay::read::<T>(bytes).map_err(|_| "malformed".to_owned())?;
+        Ok(serde_json::to_value(read).unwrap())
+    }
+    match name {
+        "Join" => request::<harness::Join>(bytes),
+        "Inbox" => request::<harness::Inbox>(bytes),
+        "Read" => request::<harness::Read>(bytes),
+        "Send" => request::<harness::Send>(bytes),
+        "Claim" => request::<harness::Claim>(bytes),
+        "Done" => request::<harness::Done>(bytes),
+        "Joined" => answer::<harness::Joined>(bytes),
+        "Waiting" => answer::<harness::Waiting>(bytes),
+        "Letter" => answer::<harness::Letter>(bytes),
+        "Outcome" => answer::<harness::Outcome>(bytes),
+        "Claimed" => answer::<harness::Claimed>(bytes),
+        "Refusal" => answer::<harness::Refusal>(bytes),
+        "Event" => answer::<harness::Event>(bytes),
+        _ => panic!("no type {name}"),
+    }
+}
+
+#[test]
+fn harness_documents() {
+    let schema = schema("agora.harness.0.json");
+    let mut failures = Failures::default();
+    let mut read = BTreeSet::new();
+    let cases: Vec<Case> = vectors("harness.json");
+    for case in &cases {
+        let of = case.of.as_deref().unwrap();
+        let validator = jsonschema::draft202012::new(
+            &json!({ "$ref": format!("#/$defs/{of}"), "$defs": schema["$defs"] }),
+        )
+        .unwrap();
+        case.check_schema(&validator, &mut failures);
+        match harness_type(of, &case.bytes()) {
+            Ok(back) => {
+                read.insert(of);
+                failures.same(&case.name, "types", "ok", &case.verdict);
+                case.check_meaning(&back, &mut failures);
+            }
+            Err(e) => failures.same(&case.name, "types", &e, &case.verdict),
+        }
+    }
+    for t in harness::TOOLS {
+        assert!(read.contains(t.request) && read.contains(t.answer), "no vector reads {}", t.name);
+    }
+    failures.done();
+}
+
+#[test]
+fn events() {
+    #[derive(Deserialize)]
+    struct Wake {
+        name: String,
+        event: harness::Event,
+        line: String,
+    }
+    let mut failures = Failures::default();
+    for case in vectors::<Vec<Wake>>("events.json") {
+        failures.same(&case.name, "line", case.event.line(), case.line);
+    }
+    failures.done();
+}
+
+/// A model reads the schema of each tool, and some providers refuse a schema
+/// that refers to another or that offers a choice at its root.
+#[test]
+fn a_tool_explains_itself() {
+    let schema = schema("agora.harness.0.json");
+    for tool in harness::TOOLS {
+        let request = &schema["$defs"][tool.request];
+        let text = request.to_string();
+        for word in ["$ref", "oneOf", "anyOf", "allOf", "\"if\""] {
+            assert!(!text.contains(word), "{} has {word}", tool.request);
+        }
+        assert!(request["description"].as_str().unwrap().len() > 40, "{}", tool.name);
+        for (field, rule) in request["properties"].as_object().unwrap() {
+            assert!(rule["description"].is_string(), "{}: {field} says nothing", tool.name);
+        }
+    }
 }

@@ -8,6 +8,7 @@ pub mod claims;
 pub mod directory;
 mod encode;
 pub mod frame;
+pub mod harness;
 pub mod ids;
 mod json;
 pub mod message;

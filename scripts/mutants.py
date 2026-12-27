@@ -16,8 +16,8 @@ print = functools.partial(print, flush=True)
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 CRATE = "crates/agora-contract/"
-SRC = {n: CRATE + f"src/{n}.rs" for n in ("ids", "relay", "message", "encode", "json", "claims", "frame", "directory", "policy")}
-IDS, RELAY, MESSAGE, ENCODE, JSON, CLAIMS, FRAME, DIRECTORY, POLICY = SRC.values()
+SRC = {n: CRATE + f"src/{n}.rs" for n in ("ids", "relay", "message", "encode", "json", "claims", "frame", "directory", "policy", "harness")}
+IDS, RELAY, MESSAGE, ENCODE, JSON, CLAIMS, FRAME, DIRECTORY, POLICY, HARNESS = SRC.values()
 DENY = "#[serde(deny_unknown_fields)]\n"
 
 MUTANTS = [
@@ -40,8 +40,8 @@ MUTANTS = [
     (IDS, "s.len() == len &&", "s.len() >= len &&", "append, long request"),
     (IDS, "s.len() == len &&", "s.len() <= len &&", "append, short request"),
     (IDS, "b'0'..=b'9' | b'a'..=b'f'", "b'0'..=b'9' | b'a'..=b'f' | b'A'", "append, upper-case request"),
-    (IDS, "(1..=64).contains(&s.len())", "(1..=65).contains(&s.len())", "access, long account"),
-    (IDS, "(1..=64).contains(&s.len())", "(0..=64).contains(&s.len())", "access, empty account"),
+    (IDS, "(1..=64).contains(&s.len())\n        && s.bytes()", "(1..=65).contains(&s.len())\n        && s.bytes()", "access, long account"),
+    (IDS, "(1..=64).contains(&s.len())\n        && s.bytes()", "(0..=64).contains(&s.len())\n        && s.bytes()", "access, empty account"),
     (IDS, "(1..=24).contains(&word.len())", "!word.is_empty()", "session refused 'abbbb"),
     (IDS, "&& word.as_bytes()[0].is_ascii_lowercase()", "", "session refused '1gora"),
     (IDS, "&& word.bytes().all(|b| small(b) || b == b'-')", "", "session refused 'ago ra"),
@@ -336,9 +336,9 @@ MUTANTS = [
     (DIRECTORY, "is_none_or(|r| r > at)", "is_none()", "directory, a device revoked by its person: devices"),
     (DIRECTORY, "authority: authority.map(<[u8]>::to_vec),", "authority: authority.map(|_| keys[0].to_vec()),", "a person's device"),
 
-    (IDS, "(1..=32).contains(&s.len())", "!s.is_empty()", "policy, not named 'aaaa"),
+    (IDS, "(1..=32).contains(&s.len())\n        && s.as_bytes()", "!s.is_empty()\n        && s.as_bytes()", "policy, not named 'aaaa"),
     (IDS, "|s| (1..=32).contains(&s.len())\n        && s.as_bytes()[0].is_ascii_lowercase()", "|s| (1..=32).contains(&s.len())", "policy, not named '2x'"),
-    (IDS, "b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')", "b.is_ascii_alphanumeric() || b == b'-' || b == b' ')", "policy, not named 'release room'"),
+    (IDS, "(1..=32).contains(&s.len())\n        && s.as_bytes()[0].is_ascii_lowercase()\n        && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')", "(1..=32).contains(&s.len())\n        && s.as_bytes()[0].is_ascii_lowercase()\n        && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b' ')", "policy, not named 'release room'"),
     (POLICY, 'deserialize_with = "present", ', "", "policy, replaces null"),
     (POLICY, "(1..=ADMINS).contains(&policy.admins.len())", "policy.admins.len() <= ADMINS", "policy, no administrator"),
     (POLICY, "(1..=ADMINS).contains(&policy.admins.len())", "!policy.admins.is_empty()", "policy, 21 administrators"),
@@ -400,6 +400,48 @@ MUTANTS = [
     (POLICY, "if ours { Rejected::Format } else { Rejected::Framing }", "if ours { Rejected::Framing } else { Rejected::Framing }", "channel, opened with a later version"),
     (POLICY, "matches!(self, Self::Format | Self::Unknown)", "matches!(self, Self::Format)", "channel, policies of a later version: change 3, pauses"),
     (POLICY, "matches!(self, Self::Format | Self::Unknown)", "matches!(self, Self::Unknown)", "channel, policies of a later version: change 1, pauses"),
+
+    (IDS, 'split_once(\'.\').unwrap_or((s, "0000"))', 'split_once(\'.\').map_or((s, "0000"), |(name, _)| (name, "0000"))', "tool, Send, not a channel 'release-room.3f2'"),
+    (IDS, "(4..=32).contains(&start.len())", "start.len() <= 32", "tool, Send, not a channel 'release-room."),
+    (IDS, "(4..=32).contains(&start.len())", "start.len() >= 4", "tool, Send, not a channel 'release-room.3f2b3f2b"),
+    (IDS, "(4..=32).contains(&start.len())", "start.len() == 4", "tool, Send, a channel named like another 'release-room.3f2b0'"),
+    (IDS, "            && hex(start, start.len())\n", "", "tool, Send, not a channel 'release-room.3f2x'"),
+    (IDS, "ChannelName::try_from(name).is_ok()\n            && (4", "(4", "tool, Send, not a channel 'release room'"),
+    (IDS, "ChannelLabel::try_from(channel).is_ok()\n            && ", "", "tool, Read, not a message '#1'"),
+    (IDS, "(1..=16).contains(&number.len())", "number.len() <= 16", "tool, Read, not a message 'release-room#'"),
+    (IDS, "(1..=16).contains(&number.len())", "!number.is_empty()", "tool, Read, not a message 'a#9999"),
+    (IDS, "            && number.bytes().all(|b| b.is_ascii_digit())\n", "", "tool, Read, not a message 'a#x'"),
+    (IDS, "            && !number.starts_with('0')\n", "", "tool, Read, not a message 'release-room#0'"),
+    (IDS, "Address::try_from(who).is_ok() && Session::try_from(session).is_ok()", "Session::try_from(session).is_ok()", "tool, Send, not to ':review-0a1b'"),
+    (IDS, "Address::try_from(who).is_ok() && Session::try_from(session).is_ok()", "Address::try_from(who).is_ok()", "tool, Send, not to 'robin/helper:'"),
+    (IDS, "(1..=32).contains(&s.len())\n        && !s.starts_with('-')", "!s.is_empty()\n        && !s.starts_with('-')", "tool, Send, not a key 'aaaa"),
+    (IDS, "(1..=32).contains(&s.len())\n        && !s.starts_with('-')", "s.len() <= 32\n        && !s.starts_with('-')", "tool, Send, not a key ''"),
+    (IDS, "(1..=32).contains(&s.len())\n        && !s.starts_with('-')", "(1..=32).contains(&s.len())", "tool, Send, not a key '-a'"),
+    (IDS, "(1..=24).contains(&s.len())\n        && s.as_bytes()[0].is_ascii_lowercase()\n        && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')", "(1..=24).contains(&s.len())\n        && s.as_bytes()[0].is_ascii_lowercase()\n        && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b' ')", "tool, Join, not a topic 'my work'"),
+    (IDS, "(1..=64).contains(&s.len())\n        && !s.starts_with", "!s.is_empty()\n        && !s.starts_with", "tool, Send, not to 'aaaa"),
+    (IDS, "(1..=64).contains(&s.len())\n        && !s.starts_with", "s.len() <= 64\n        && !s.starts_with", "tool, Send, not to ''"),
+    (IDS, "        && !s.starts_with(['.', '-', '/'])\n", "", "tool, Send, not to '-a'"),
+    (IDS, 'b".-/".contains(&b)', 'b".-/ ".contains(&b)', "tool, Send, not to 'a b'"),
+    (IDS, "|s| (1..=24).contains(&s.len())\n        && s.as_bytes()[0].is_ascii_lowercase()", "|s| s.as_bytes().first().is_some_and(u8::is_ascii_lowercase)", "tool, Join, not a topic 'aaaa"),
+    (IDS, "|s| (1..=24).contains(&s.len())\n        && s.as_bytes()[0].is_ascii_lowercase()", "|s| (1..=24).contains(&s.len())", "tool, Join, not a topic '2x'"),
+    *[(HARNESS, "#[serde(deny_unknown_fields)]\npub struct " + t + " {", "pub struct " + t + " {", f"tool, {t}, a field it does not have") for t in ("Join", "Inbox", "Read", "Send", "Claim", "Done")],
+    *[(HARNESS, 'deserialize_with = "present", skip_serializing_if = "Option::is_none")]\n' + f, 'skip_serializing_if = "Option::is_none")]\n' + f, v) for f, v in (
+        ("    pub answers: Option<MessageName>,\n    pub text", "answer, Letter, answers null"), ("    pub taken: Option<Holder>", "answer, Letter, taken null"), ("        draft: Option<EntryNumber>", "answer, Outcome, sent, draft null"))],
+    (HARNESS, '#[serde(default, skip_serializing_if = "Option::is_none")]\n    pub model: Option<Model>,\n}\n\n#[derive', '#[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]\n    pub model: Option<Model>,\n}\n\n#[derive', "tool, Join with a topic, and null for all the rest"),
+    (HARNESS, "(60..=86_400)", "(1..=86_400)", "tool, Claim, 59 seconds, refused"),
+    (HARNESS, "(60..=86_400)", "(60..=90_000)", "tool, Claim, 86401 seconds, refused"),
+    (HARNESS, "if self.topic.is_some() == self.session.is_some() {", "if self.topic.is_none() && self.session.is_none() {", "tool, Join with a topic and an identifier"),
+    (HARNESS, "if self.topic.is_some() == self.session.is_some() {", "if self.topic.is_some() && self.session.is_some() {", "tool, Join with nothing"),
+    (HARNESS, "if twice || to.len()", "if to.len()", "tool, Send, to the same one twice"),
+    (HARNESS, "if twice || to.len() > crate::message::ADDRESSES {", "if twice {", "tool, Send, to 21"),
+    (HARNESS, "        clean(&mut self.text)\n", "        Ok(())\n", "tool, Send, text of hidden characters"),
+    (HARNESS, "self.text.as_mut().map_or(Ok(()), clean)", "Ok(())", "tool, Done, text cleaned"),
+    (HARNESS, "if text.len() > TEXT_BYTES {", "if text.chars().count() > TEXT_BYTES {", "tool, Send, more than 16 KiB of text"),
+    (HARNESS, "    *text = tidy(text);\n", "", "tool, Send, text cleaned of what readers refuse"),
+    (HARNESS, "if text.chars().all(char::is_whitespace) { Err(Error::Malformed) } else { Ok(()) }", "Ok(())", "tool, Send, blank text"),
+    (HARNESS, "    request.check()?;\n", "", "tool, Join with nothing"),
+    (HARNESS, "v.is_empty() || !each_once", "!each_once", "answer, Outcome, held for no reason"),
+    (HARNESS, "v.is_empty() || !each_once", "v.is_empty()", "answer, Outcome, held for a reason given twice"),
 ]
 
 
