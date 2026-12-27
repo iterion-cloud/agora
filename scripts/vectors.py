@@ -632,7 +632,12 @@ DIRLOG = ID["log"]
 def signers(by): return [b if b in ("organisation", "recovery") else who(b) for b in by]
 
 
-def organisation(again=False, log=DIRLOG, k="organisation"): return {"kind": "organisation", "by": ["organisation"], "key": name_of(k), "log": log, "again": again}
+# The device that posts, when a step names none, and another one.
+POSTER, STANDBY = "0" * 32, "1" * 32
+
+
+def organisation(restorer=None, log=DIRLOG, k="organisation"):
+    return {"kind": "organisation", "by": ["organisation"], "key": name_of(k), "log": log, **({"restorer": restorer} if restorer else {})}
 
 
 def own(kind, by, person, device, level, recovery):
@@ -648,9 +653,10 @@ def revocation(by, **target): return {"kind": "revocation", "by": signers(by), *
 
 
 def line_cases_of_the_directory():
-    lines = {"Organisation": organisation(), "Person": person("ada", "desk"), "Device": device("ada", "phone", ["desk"], recovery="ada/code 2"),
+    lines = {"Organisation": organisation(POSTER), "Person": person("ada", "desk"), "Device": device("ada", "phone", ["desk"], recovery="ada/code 2"),
              "Agent": agent("bot", "ada", "server", ["desk"]), "Revocation": revocation(["desk"], device="phone"),
-             "Checkpoint": {"kind": "checkpoint", "by": ["organisation"], "lines": 4, "digest": ORG}}
+             "Checkpoint": {"kind": "checkpoint", "by": ["organisation"], "log": DIRLOG, "lines": 4, "digest": ORG}}
+    optional = {"Organisation": ("restorer",), "Device": ("recovery",)}
     ok, bad = "ok", "malformed"
     for of, whole in lines.items():
         name = f"line, {of.lower()}"
@@ -659,8 +665,9 @@ def line_cases_of_the_directory():
         yield f"{name}, a field given twice", of, '{"by":[],%s' % json.dumps(whole)[1:], bad, TWICE
         yield f"{name}, as an array", of, list(whole.values()), bad
         yield f"{name}, signed by nobody", of, {**whole, "by": []}, ok
-        for at, how, doc in damaged(whole, ("recovery",) if of == "Device" else ()):
+        for at, how, doc in damaged(whole, optional.get(of, ())):
             yield f"{name}, {at or 'the document'} {how}", of, doc, bad
+    yield "line, organisation, of a new directory", "Organisation", organisation(), ok
     p = lines["Person"]
     yield "line, person, unknown level", "Person", {**p, "level": "high"}, bad
     yield "line, person, separate device", "Person", {**p, "level": "separate"}, ok
@@ -731,7 +738,7 @@ class History:
 
     def checkpoint(self, verdict="ok", by=("organisation",), poster=None, **change):
         settled = True if verdict == "ok" else None
-        return self.post({"kind": "checkpoint", "by": signers(by), "lines": len(self.digests) - 1, "digest": self.digests[-1], **change}, verdict, settled=settled, poster=poster)
+        return self.post({"kind": "checkpoint", "by": signers(by), "log": self.log, "lines": len(self.digests) - 1, "digest": self.digests[-1], **change}, verdict, settled=settled, poster=poster)
 
     def done(self):
         assert self.name.startswith("directory, ")
@@ -739,10 +746,10 @@ class History:
 
 
 def directory_cases():
-    def start(name, again=False, log=DIRLOG):
+    def start(name, restorer=None, log=DIRLOG):
         """An organisation of three people. Ada came last, and has an agent and
         a phone, that the two others vouched for."""
-        h = History(f"directory, {name}", log=log).post(organisation(again, log), settled=not again)
+        h = History(f"directory, {name}", log=log).post(organisation(restorer, log), settled=not restorer)
         for p, d in (("bob", "bob desk"), ("cyr", "cyr desk"), ("ada", "desk")): h.post(person(p, d), joins=[d])
         h.post(agent("bot", "ada", "server", ["desk"]), joins=["server"])
         return h.post(device("ada", "phone", ["bob desk", "cyr desk"], recovery="ada/code 2"), joins=["phone"])
@@ -822,7 +829,7 @@ def directory_cases():
             ("a revocation of a person by themselves", revocation(["phone"], person="ada")),
             ("a revocation of someone else's agent", revocation(["bob desk"], agent="bot")),
             ("a revocation by nobody", revocation([], device="phone")),
-            ("a checkpoint by a device", {"kind": "checkpoint", "by": signers(["phone"]), "lines": 5, "digest": ORG})):
+            ("a checkpoint by a device", {"kind": "checkpoint", "by": signers(["phone"]), "log": DIRLOG, "lines": 5, "digest": ORG})):
         if code: key(code[0])
         options = {"sign": ["server/authority"]} if name == "an agent by an agent" else {}
         yield after(f"refused: {name}", (line, "signer", *code, options))
@@ -857,24 +864,33 @@ def directory_cases():
     h = History("directory, the line of another organisation")
     yield h.post(organisation(k="someone"), "organisation", keys=["someone"], sign=["someone"]).post(organisation(), settled=True).done()
     h = History("directory, the first line of an earlier directory")
-    yield h.post(organisation(log=ID["log2"]), "organisation").post(person("ada", "desk"), "signer").post(organisation(True), settled=False).done()
+    yield h.post(organisation(log=ID["log2"]), "organisation").post(person("ada", "desk"), "signer").post(organisation(POSTER), settled=False).done()
     h = History("directory, an organisation signed by a device").post(organisation(), settled=True).post(person("ada", "desk"), joins=["desk"])
     yield h.post({**organisation(), "by": signers(["desk"])}, "signer").done()
 
-    yield start("restored, then closed", True).checkpoint().post(device("ada", "tablet", ["phone"]), joins=["tablet"]).done()
-    elsewhere = start("restored in another log, the same lines", True, ID["log2"])
+    yield start("restored, then closed", POSTER).checkpoint().post(device("ada", "tablet", ["phone"]), joins=["tablet"]).done()
+    elsewhere = start("restored in another log, the same lines", POSTER, ID["log2"])
     assert elsewhere.digests == start("before the restore").digests
     yield elsewhere.checkpoint().done()
-    h = start("restored, with a line too many", True)
+    h = start("restored, with a line too many", POSTER)
     then = {"lines": len(h.digests) - 1, "digest": h.digests[-1]}
     h.post(agent("spy", "ada", "box", ["desk"]), joins=["box"])
     yield h.checkpoint("checkpoint", **then).post(revocation(["organisation"], device="box"), leaves=["box"]).checkpoint().done()
-    other, spy = "1" * 32, agent("spy", "ada", "box", ["desk"])
-    h = start("restored, while another device posts", True).post(spy, "early", poster=other).post(spy, "key", poster=other, keys=["desk"])
-    h.post(person("eve", "eve desk", by=["desk"]), "early", poster=other).post(organisation(True), "early", poster=other).checkpoint("checkpoint", poster=other, lines=6)
-    h.post(agent("bot", "ada", "laptop", ["desk"]), joins=["laptop"]).checkpoint(poster=other)
-    yield h.post(spy, joins=["box"], poster=other).post(agent("helper", "ada", "tower", ["desk"]), joins=["tower"]).done()
-    h = start("restored, with a line missing", True)
+    spy, late = agent("spy", "ada", "box", ["desk"]), agent("bot", "ada", "laptop", ["desk"])
+    h = start("restored, while another device posts", POSTER).post(spy, "early", poster=STANDBY).post(spy, "key", poster=STANDBY, keys=["desk"])
+    h.post(person("eve", "eve desk", by=["desk"]), "early", poster=STANDBY).checkpoint("checkpoint", poster=STANDBY, lines=6)
+    h.post(late, joins=["laptop"]).checkpoint(poster=STANDBY)
+    yield h.post(spy, joins=["box"], poster=STANDBY).post(agent("helper", "ada", "tower", ["desk"]), joins=["tower"]).done()
+    h = start("restored, with the checkpoints of the earlier log", POSTER)
+    for poster in (None, STANDBY): h.checkpoint("organisation", poster=poster, log=ID["log2"])
+    yield h.post(spy, "early", poster=STANDBY).post(revocation(["phone"], device="desk"), leaves=["desk"]).checkpoint().done()
+    h = start("restored, and the device that posts is lost", POSTER)
+    h.post(organisation(POSTER), "taken", poster=STANDBY).post(organisation(), "taken").post(organisation("2" * 32, ID["log2"]), "organisation")
+    h.post(late, "early", poster=STANDBY).post(organisation(STANDBY), poster=STANDBY).post(late, "early").post(late, joins=["laptop"], poster=STANDBY)
+    h.post(organisation(POSTER), "taken").post(organisation(STANDBY), "taken").post(spy, "early").checkpoint()
+    yield h.post(organisation("2" * 32), "taken").post(spy, joins=["box"]).done()
+    yield after("a restore of what was not lost", (organisation(STANDBY), "taken"), (spy, "ok", {"joins": ["box"]}))
+    h = start("restored, with a line missing", POSTER)
     yield h.checkpoint("checkpoint", lines=6).checkpoint("checkpoint", digest=ORG).checkpoint("checkpoint", lines=4, digest=h.digests[4]).done()
     yield start("a checkpoint with nothing to close").checkpoint().post(agent("bot", "ada", "laptop", ["desk"]), joins=["laptop"]).done()
 

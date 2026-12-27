@@ -40,12 +40,12 @@ last:
 
 | `kind` | Fields | Attached keys | Signed by |
 |---|---|---|---|
-| `organisation` | `key`, `log`, `again` | `key` | The organisation |
+| `organisation` | `key`, `log`, `restorer` | `key` | The organisation |
 | `person` | `person`, `device`, `level`, `key`, `authority`, `recovery` | `key`, `authority` | The organisation |
 | `device` | `person`, `device`, `level`, `key`, `authority`, `recovery` | `key`, `authority` | One of: a `separate` device of that person; two devices of two other people, both in the directory before them; the recovery code |
 | `agent` | `agent`, `person`, `device`, `key` | `key` | A device of that person |
 | `revocation` | One of `person`, `agent`, `device` | — | The organisation; or, for an agent or a device, any device of the person it belongs to |
-| `checkpoint` | `lines`, `digest` | — | The organisation |
+| `checkpoint` | `log`, `lines`, `digest` | — | The organisation |
 
 Every line also has `kind` and `by`: the list of its signers, each `organisation`, `recovery`
 or the identifier of a device. An agent's device signs no line. When `recovery` is in `by`,
@@ -70,7 +70,8 @@ before.
 
 `organisation` is the first line that counts. Its key is the one whose fingerprint the client
 got **from a person**, with the invitation, never from the relay. Its `log` is the log it is
-in: the first line of an earlier directory does not open this one.
+in: the first line of an earlier directory does not open this one. `restorer` is there only
+[after a restore](#after-a-restore).
 
 ## When the organisation's key is lost or stolen
 
@@ -92,16 +93,22 @@ add: see [`agora.relay/0`](relay.md).
 ## After a restore
 
 The relay keeps nothing of Agora when it is restored: the directory starts again in a new
-log. The holder of the organisation's key signs a new first line, with `again` true, posts the
-earlier lines in their order, then a `checkpoint`.
+log. The holder of the organisation's key signs a new first line, which names a device in
+`restorer`. That device posts the earlier lines in their order. Once all of them are back, the
+holder signs a `checkpoint`.
 
-- **Until that checkpoint counts, clients let nobody in**, and the only lines that count are
-  those of the device that posted the first one. A line between two earlier ones would change
-  every digest after it, and an old line of a stolen device could come before the one that
-  revokes it. Everyone else posts theirs after the checkpoint.
-- A checkpoint gives the number of lines that counted after the first, and their digest. It
-  counts only when both match what the reader has. Any device may post it: when the one that
-  restores is lost halfway, the holder closes on what is there, and posts the rest after.
+- **Until that checkpoint counts, clients let nobody in**, and the only lines of people, agents
+  and devices that count are those that `restorer` posts. A line between two earlier ones would
+  change every digest after it, and an old line of a stolen device could come before the one
+  that revokes it. Everyone else posts theirs after the checkpoint.
+- **When that device is lost halfway, the holder names another one**, with one more
+  `organisation` line. It goes on where the first one stopped. A device is named once: whoever
+  posts an earlier `organisation` line again gives it nothing back.
+- A checkpoint gives its log, the number of lines that counted after the first, and their
+  digest. It counts only when all three match what the reader has. **So one of the earlier log
+  closes nothing**, even halfway through its own lines.
+- Those two kinds of line name their log, and the holder signs them for it. Any device may post
+  them.
 - A client that remembers the earlier directory compares its own digest at the same number of
   lines. It does not follow as long as it knew more lines. When the digests differ, it says so
   and does not follow either: nothing puts a wrong line right once it counts. Its owner
@@ -110,8 +117,8 @@ earlier lines in their order, then a `checkpoint`.
 **The digest of the lines** starts at the SHA-384 of the list: the text `agora.directory/0`,
 the fingerprint of the organisation's key (48 bytes). Each line that counts gives the SHA-384
 of the list: the text `agora.directory/0 line`, the digest before it (48 bytes), the line byte
-for byte. The first line and the checkpoints are left out, and not numbered: they belong to
-one log, and the same people give the same digest in the next one.
+for byte. The `organisation` lines and the checkpoints are left out, and not numbered: they
+belong to one log, and the same people give the same digest in the next one.
 
 ## What is refused
 
@@ -126,7 +133,7 @@ same reason, the first that applies in this order:
 | `malformed` | Not strict JSON, or a field that is missing, null, or not of its type |
 | `unknown` | A kind of line that is not in the table |
 | `key` | An attached key is not 2592 bytes long, or not the one the line names |
-| `early` | After a restore, before the checkpoint: a line other than a checkpoint, from another device than the one that posted the first line |
+| `early` | After a restore, before the checkpoint: a line other than `organisation` or `checkpoint`, from another device than the last one named in `restorer` |
 | `signer` | These signers may not sign this line. Also every line before the first |
 | `organisation` | The key of another organisation, or another log |
 | `taken` | An identifier or a key that has served already, even in another role, even revoked. Only an agent that gets another machine comes back under its own |

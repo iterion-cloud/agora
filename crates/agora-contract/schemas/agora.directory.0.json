@@ -15,13 +15,13 @@
     "Level": { "enum": ["shared", "separate"] },
     "Organisation": {
       "type": "object",
-      "required": ["kind", "by", "key", "log", "again"],
+      "required": ["kind", "by", "key", "log"],
       "properties": {
         "kind": { "const": "organisation" },
         "by": { "$ref": "#/$defs/Signers" },
         "key": { "$ref": "#/$defs/Digest" },
         "log": { "$ref": "#/$defs/Id" },
-        "again": { "type": "boolean" }
+        "restorer": { "$ref": "#/$defs/Id" }
       }
     },
     "Person": {
@@ -79,10 +79,11 @@
     },
     "Checkpoint": {
       "type": "object",
-      "required": ["kind", "by", "lines", "digest"],
+      "required": ["kind", "by", "log", "lines", "digest"],
       "properties": {
         "kind": { "const": "checkpoint" },
         "by": { "$ref": "#/$defs/Signers" },
+        "log": { "$ref": "#/$defs/Id" },
         "lines": { "$ref": "#/$defs/Number" },
         "digest": { "$ref": "#/$defs/Digest" }
       }

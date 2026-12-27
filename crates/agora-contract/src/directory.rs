@@ -92,12 +92,13 @@ pub enum Target {
 /// What a line says.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Statement {
-    /// The first line that counts. `again`: the lines of an earlier directory
-    /// follow, and a checkpoint closes them.
+    /// The first line that counts. With a `restorer`, that device posts the
+    /// lines of an earlier directory next, and a checkpoint closes them. Until
+    /// then, another of these lines puts another device in its place.
     Organisation {
         key: Digest,
         log: LogId,
-        again: bool,
+        restorer: Option<DeviceId>,
     },
     /// A person joins, with a first device.
     Person {
@@ -119,11 +120,15 @@ pub enum Statement {
         key: Digest,
     },
     Revocation(Target),
-    /// How many lines counted before this one, and their digest.
-    Checkpoint(Checkpoint),
+    /// The lines that counted before this one, in this log and in no other.
+    Checkpoint {
+        log: LogId,
+        read: Checkpoint,
+    },
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// How many lines counted, and their digest.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Checkpoint {
     pub lines: Number,
     pub digest: Digest,
@@ -133,7 +138,15 @@ pub struct Checkpoint {
 struct RawOrganisation {
     key: Digest,
     log: LogId,
-    again: bool,
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    restorer: Option<DeviceId>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct RawCheckpoint {
+    log: LogId,
+    lines: Number,
+    digest: Digest,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -199,8 +212,8 @@ impl Line {
         let Head { kind, by } = as_type(&d)?;
         let statement = match kind.as_str() {
             "organisation" => {
-                let RawOrganisation { key, log, again } = as_type(&d)?;
-                Statement::Organisation { key, log, again }
+                let RawOrganisation { key, log, restorer } = as_type(&d)?;
+                Statement::Organisation { key, log, restorer }
             }
             "person" => {
                 let RawPerson { person, device, level, key, authority, recovery } = as_type(&d)?;
@@ -223,7 +236,10 @@ impl Line {
                     _ => return Err(Rejected::Malformed),
                 })
             }
-            "checkpoint" => Statement::Checkpoint(as_type(&d)?),
+            "checkpoint" => {
+                let RawCheckpoint { log, lines, digest } = as_type(&d)?;
+                Statement::Checkpoint { log, read: Checkpoint { lines, digest } }
+            }
             _ => return Err(Rejected::Unknown),
         };
         Ok(Self { statement, by })
@@ -243,8 +259,8 @@ impl Line {
         }
         let by = &self.by;
         match self.statement.clone() {
-            Statement::Organisation { key, log, again } => {
-                with("organisation", by, RawOrganisation { key, log, again })
+            Statement::Organisation { key, log, restorer } => {
+                with("organisation", by, RawOrganisation { key, log, restorer })
             }
             Statement::Person { person, own: Own { device, level, key, authority }, recovery } => {
                 with("person", by, RawPerson { person, device, level, key, authority, recovery })
@@ -263,7 +279,9 @@ impl Line {
                 };
                 with("revocation", by, RawRevocation { person, agent, device })
             }
-            Statement::Checkpoint(c) => with("checkpoint", by, c),
+            Statement::Checkpoint { log, read: Checkpoint { lines, digest } } => {
+                with("checkpoint", by, RawCheckpoint { log, lines, digest })
+            }
         }
     }
 
@@ -276,7 +294,7 @@ impl Line {
             Statement::Person { own, .. } | Statement::Device { own, .. } => {
                 vec![Some(own.key), Some(own.authority)]
             }
-            Statement::Revocation(_) | Statement::Checkpoint(_) => vec![],
+            Statement::Revocation(_) | Statement::Checkpoint { .. } => vec![],
         };
         keys.extend(self.by.iter().filter(|b| **b == Signer::Recovery).map(|_| None));
         keys
@@ -332,9 +350,9 @@ pub struct Directory {
     organisation: Digest,
     /// Known once the first line has come.
     key: Option<Vec<u8>>,
-    /// The one device that posts the lines of an earlier directory, until a
-    /// checkpoint counts.
-    restorer: Option<DeviceId>,
+    /// The devices named to post the lines of an earlier directory, until a
+    /// checkpoint counts. The last one does.
+    restorers: Vec<DeviceId>,
     people: BTreeMap<PersonId, Person>,
     agents: BTreeMap<AgentId, (PersonId, bool)>,
     devices: BTreeMap<DeviceId, Device>,
@@ -354,7 +372,7 @@ impl Directory {
             log,
             organisation,
             key: None,
-            restorer: None,
+            restorers: Vec::new(),
             people: BTreeMap::new(),
             agents: BTreeMap::new(),
             devices: BTreeMap::new(),
@@ -366,7 +384,7 @@ impl Directory {
 
     /// Whether anyone can be let in on the word of this directory.
     pub fn settled(&self) -> bool {
-        self.key.is_some() && self.restorer.is_none()
+        self.key.is_some() && self.restorers.is_empty()
     }
 
     /// How many lines counted after the first, and their digest. The first line
@@ -423,8 +441,10 @@ impl Directory {
             return Err(Rejected::Key);
         }
         // A line between two earlier ones would change every digest after it.
-        let closes = matches!(line.statement, Statement::Checkpoint(_));
-        if !closes && self.restorer.as_ref().is_some_and(|d| *d != entry.device) {
+        // Those that name the log were signed for it: anyone may post them.
+        let of_this_log =
+            matches!(line.statement, Statement::Organisation { .. } | Statement::Checkpoint { .. });
+        if !of_this_log && self.restorers.last().is_some_and(|d| *d != entry.device) {
             return Err(Rejected::Early);
         }
         let signers = self.signers(&line, keys)?;
@@ -436,8 +456,8 @@ impl Directory {
         if !signers.iter().zip(signatures).all(holds) {
             return Err(Rejected::Signature);
         }
-        self.apply(&line.statement, keys, entry);
-        if !matches!(line.statement, Statement::Checkpoint(_) | Statement::Organisation { .. }) {
+        self.apply(&line.statement, keys, entry.number);
+        if !of_this_log {
             let last = self.checkpoint().digest;
             let next = Fields::new(LINE).bytes(last.as_bytes()).bytes(bytes).done();
             self.digests.push(sha384(&next));
@@ -454,7 +474,7 @@ impl Directory {
             (Statement::Organisation { .. }, [Signer::Organisation]) => {
                 Ok(vec![attached[0].to_vec()])
             }
-            (Statement::Person { .. } | Statement::Checkpoint(_), [Signer::Organisation]) => {
+            (Statement::Person { .. } | Statement::Checkpoint { .. }, [Signer::Organisation]) => {
                 organisation()
             }
             (Statement::Revocation(_), [Signer::Organisation]) => organisation(),
@@ -517,11 +537,13 @@ impl Directory {
             if new { Ok(()) } else { Err(Rejected::Taken) }
         };
         match s {
-            Statement::Organisation { key, log, .. } => {
+            Statement::Organisation { key, log, restorer } => {
                 if *key != self.organisation || *log != self.log {
                     return Err(Rejected::Organisation);
                 }
-                fresh(&[*key])
+                // The line that named a device earlier gives it nothing back.
+                let next = |d: &DeviceId| !self.restorers.is_empty() && !self.restorers.contains(d);
+                if restorer.as_ref().is_some_and(next) { Ok(()) } else { fresh(&[*key]) }
             }
             Statement::Person { person, own, recovery } => {
                 unused(&[person.as_str(), own.device.as_str()])?;
@@ -555,18 +577,16 @@ impl Directory {
                 };
                 if there { Ok(()) } else { Err(Rejected::Absent) }
             }
-            Statement::Checkpoint(c) => {
-                if *c == self.checkpoint() {
-                    Ok(())
-                } else {
-                    Err(Rejected::Checkpoint)
+            Statement::Checkpoint { log, read } => {
+                if *log != self.log {
+                    return Err(Rejected::Organisation);
                 }
+                if *read == self.checkpoint() { Ok(()) } else { Err(Rejected::Checkpoint) }
             }
         }
     }
 
-    fn apply(&mut self, s: &Statement, keys: &[&[u8]], entry: &Entry) {
-        let at = entry.number;
+    fn apply(&mut self, s: &Statement, keys: &[&[u8]], at: EntryNumber) {
         let mut enrol = |id: &DeviceId, owner, level, authority: Option<&[u8]>| {
             let device = Device {
                 owner,
@@ -580,9 +600,9 @@ impl Directory {
             self.devices.insert(id.clone(), device);
         };
         match s {
-            Statement::Organisation { key, again, .. } => {
+            Statement::Organisation { key, restorer, .. } => {
                 self.key = Some(keys[0].to_vec());
-                self.restorer = again.then(|| entry.device.clone());
+                self.restorers.extend(restorer.clone());
                 self.keys.insert(*key);
             }
             Statement::Person { person, own, recovery } => {
@@ -607,7 +627,7 @@ impl Directory {
                 self.keys.insert(*key);
             }
             Statement::Revocation(target) => self.revoke(target, at),
-            Statement::Checkpoint(_) => self.restorer = None,
+            Statement::Checkpoint { .. } => self.restorers.clear(),
         }
     }
 
@@ -666,7 +686,7 @@ pub enum Rejected {
     /// An attached key that is not the one the line names.
     Key,
     /// Between the lines of an earlier directory, from another device than the
-    /// one that posts them again.
+    /// one named to post them again.
     Early,
     /// These signers may not sign this.
     Signer,
