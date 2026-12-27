@@ -92,13 +92,13 @@ pub enum Target {
 /// What a line says.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Statement {
-    /// The first line that counts. With a `restorer`, that device posts the
+    /// The first line that counts. With `restorers`, the last of them posts the
     /// lines of an earlier directory next, and a checkpoint closes them. Until
-    /// then, another of these lines puts another device in its place.
+    /// then, another of these lines can name one more, after all the others.
     Organisation {
         key: Digest,
         log: LogId,
-        restorer: Option<DeviceId>,
+        restorers: Vec<DeviceId>,
     },
     /// A person joins, with a first device.
     Person {
@@ -138,8 +138,8 @@ pub struct Checkpoint {
 struct RawOrganisation {
     key: Digest,
     log: LogId,
-    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
-    restorer: Option<DeviceId>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    restorers: Vec<DeviceId>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -212,8 +212,8 @@ impl Line {
         let Head { kind, by } = as_type(&d)?;
         let statement = match kind.as_str() {
             "organisation" => {
-                let RawOrganisation { key, log, restorer } = as_type(&d)?;
-                Statement::Organisation { key, log, restorer }
+                let RawOrganisation { key, log, restorers } = as_type(&d)?;
+                Statement::Organisation { key, log, restorers }
             }
             "person" => {
                 let RawPerson { person, device, level, key, authority, recovery } = as_type(&d)?;
@@ -259,8 +259,8 @@ impl Line {
         }
         let by = &self.by;
         match self.statement.clone() {
-            Statement::Organisation { key, log, restorer } => {
-                with("organisation", by, RawOrganisation { key, log, restorer })
+            Statement::Organisation { key, log, restorers } => {
+                with("organisation", by, RawOrganisation { key, log, restorers })
             }
             Statement::Person { person, own: Own { device, level, key, authority }, recovery } => {
                 with("person", by, RawPerson { person, device, level, key, authority, recovery })
@@ -537,13 +537,18 @@ impl Directory {
             if new { Ok(()) } else { Err(Rejected::Taken) }
         };
         match s {
-            Statement::Organisation { key, log, restorer } => {
-                if *key != self.organisation || *log != self.log {
+            Statement::Organisation { key, log, restorers } => {
+                // An earlier line gives nothing back to a device that was
+                // replaced, even one that comes for the first time.
+                let goes_on = match &restorers[..] {
+                    [] => self.restorers.is_empty(),
+                    [named @ .., _] => named == self.restorers,
+                };
+                if *key != self.organisation || *log != self.log || !goes_on {
                     return Err(Rejected::Organisation);
                 }
-                // The line that named a device earlier gives it nothing back.
-                let next = |d: &DeviceId| !self.restorers.is_empty() && !self.restorers.contains(d);
-                if restorer.as_ref().is_some_and(next) { Ok(()) } else { fresh(&[*key]) }
+                // The key serves again only to name one more device.
+                if self.restorers.is_empty() { fresh(&[*key]) } else { Ok(()) }
             }
             Statement::Person { person, own, recovery } => {
                 unused(&[person.as_str(), own.device.as_str()])?;
@@ -600,9 +605,9 @@ impl Directory {
             self.devices.insert(id.clone(), device);
         };
         match s {
-            Statement::Organisation { key, restorer, .. } => {
+            Statement::Organisation { key, restorers, .. } => {
                 self.key = Some(keys[0].to_vec());
-                self.restorers.extend(restorer.clone());
+                self.restorers.clone_from(restorers);
                 self.keys.insert(*key);
             }
             Statement::Person { person, own, recovery } => {

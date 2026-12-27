@@ -636,8 +636,8 @@ def signers(by): return [b if b in ("organisation", "recovery") else who(b) for 
 POSTER, STANDBY = "0" * 32, "1" * 32
 
 
-def organisation(restorer=None, log=DIRLOG, k="organisation"):
-    return {"kind": "organisation", "by": ["organisation"], "key": name_of(k), "log": log, **({"restorer": restorer} if restorer else {})}
+def organisation(*restorers, log=DIRLOG, k="organisation"):
+    return {"kind": "organisation", "by": ["organisation"], "key": name_of(k), "log": log, **({"restorers": list(restorers)} if restorers else {})}
 
 
 def own(kind, by, person, device, level, recovery):
@@ -656,7 +656,7 @@ def line_cases_of_the_directory():
     lines = {"Organisation": organisation(POSTER), "Person": person("ada", "desk"), "Device": device("ada", "phone", ["desk"], recovery="ada/code 2"),
              "Agent": agent("bot", "ada", "server", ["desk"]), "Revocation": revocation(["desk"], device="phone"),
              "Checkpoint": {"kind": "checkpoint", "by": ["organisation"], "log": DIRLOG, "lines": 4, "digest": ORG}}
-    optional = {"Organisation": ("restorer",), "Device": ("recovery",)}
+    optional = {"Organisation": ("restorers",), "Device": ("recovery",)}
     ok, bad = "ok", "malformed"
     for of, whole in lines.items():
         name = f"line, {of.lower()}"
@@ -668,6 +668,8 @@ def line_cases_of_the_directory():
         for at, how, doc in damaged(whole, optional.get(of, ())):
             yield f"{name}, {at or 'the document'} {how}", of, doc, bad
     yield "line, organisation, of a new directory", "Organisation", organisation(), ok
+    yield "line, organisation, of a new directory, no restorer, said", "Organisation", {**organisation(), "restorers": []}, ok, None, organisation()
+    yield "line, organisation, two restorers", "Organisation", organisation(POSTER, STANDBY), ok
     p = lines["Person"]
     yield "line, person, unknown level", "Person", {**p, "level": "high"}, bad
     yield "line, person, separate device", "Person", {**p, "level": "separate"}, ok
@@ -746,10 +748,10 @@ class History:
 
 
 def directory_cases():
-    def start(name, restorer=None, log=DIRLOG):
+    def start(name, *restorers, log=DIRLOG):
         """An organisation of three people. Ada came last, and has an agent and
         a phone, that the two others vouched for."""
-        h = History(f"directory, {name}", log=log).post(organisation(restorer, log), settled=not restorer)
+        h = History(f"directory, {name}", log=log).post(organisation(*restorers, log=log), settled=not restorers)
         for p, d in (("bob", "bob desk"), ("cyr", "cyr desk"), ("ada", "desk")): h.post(person(p, d), joins=[d])
         h.post(agent("bot", "ada", "server", ["desk"]), joins=["server"])
         return h.post(device("ada", "phone", ["bob desk", "cyr desk"], recovery="ada/code 2"), joins=["phone"])
@@ -869,7 +871,7 @@ def directory_cases():
     yield h.post({**organisation(), "by": signers(["desk"])}, "signer").done()
 
     yield start("restored, then closed", POSTER).checkpoint().post(device("ada", "tablet", ["phone"]), joins=["tablet"]).done()
-    elsewhere = start("restored in another log, the same lines", POSTER, ID["log2"])
+    elsewhere = start("restored in another log, the same lines", POSTER, log=ID["log2"])
     assert elsewhere.digests == start("before the restore").digests
     yield elsewhere.checkpoint().done()
     h = start("restored, with a line too many", POSTER)
@@ -885,10 +887,16 @@ def directory_cases():
     for poster in (None, STANDBY): h.checkpoint("organisation", poster=poster, log=ID["log2"])
     yield h.post(spy, "early", poster=STANDBY).post(revocation(["phone"], device="desk"), leaves=["desk"]).checkpoint().done()
     h = start("restored, and the device that posts is lost", POSTER)
-    h.post(organisation(POSTER), "taken", poster=STANDBY).post(organisation(), "taken").post(organisation("2" * 32, ID["log2"]), "organisation")
-    h.post(late, "early", poster=STANDBY).post(organisation(STANDBY), poster=STANDBY).post(late, "early").post(late, joins=["laptop"], poster=STANDBY)
-    h.post(organisation(POSTER), "taken").post(organisation(STANDBY), "taken").post(spy, "early").checkpoint()
-    yield h.post(organisation("2" * 32), "taken").post(spy, joins=["box"]).done()
+    third = "2" * 32
+    for named in ((), (POSTER,), (STANDBY,), (STANDBY, third), (POSTER, STANDBY, third)): h.post(organisation(*named), "organisation", poster=STANDBY)
+    h.post(organisation(POSTER, STANDBY, log=ID["log2"]), "organisation").post(late, "early", poster=STANDBY)
+    h.post(organisation(POSTER, STANDBY), poster=STANDBY).post(late, "early").post(late, joins=["laptop"], poster=STANDBY)
+    for named in ((POSTER,), (POSTER, STANDBY), (POSTER, third)): h.post(organisation(*named), "organisation")
+    h.post(organisation(POSTER, STANDBY, POSTER)).post(spy, "early", poster=STANDBY).checkpoint()
+    for named in ((), (POSTER,)): h.post(organisation(*named), "taken")
+    yield h.post(organisation(POSTER, STANDBY, POSTER, third), "organisation").post(spy, joins=["box"], poster=STANDBY).done()
+    h = History("directory, restored, and the first line that was signed comes late").post(organisation(POSTER, STANDBY), "organisation").post(organisation(STANDBY), settled=False)
+    yield h.post(organisation(POSTER), "organisation").post(person("ada", "desk"), "early").post(person("ada", "desk"), joins=["desk"], poster=STANDBY).checkpoint().done()
     yield after("a restore of what was not lost", (organisation(STANDBY), "taken"), (spy, "ok", {"joins": ["box"]}))
     h = start("restored, with a line missing", POSTER)
     yield h.checkpoint("checkpoint", lines=6).checkpoint("checkpoint", digest=ORG).checkpoint("checkpoint", lines=4, digest=h.digests[4]).done()

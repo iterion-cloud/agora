@@ -40,7 +40,7 @@ last:
 
 | `kind` | Fields | Attached keys | Signed by |
 |---|---|---|---|
-| `organisation` | `key`, `log`, `restorer` | `key` | The organisation |
+| `organisation` | `key`, `log`, `restorers` | `key` | The organisation |
 | `person` | `person`, `device`, `level`, `key`, `authority`, `recovery` | `key`, `authority` | The organisation |
 | `device` | `person`, `device`, `level`, `key`, `authority`, `recovery` | `key`, `authority` | One of: a `separate` device of that person; two devices of two other people, both in the directory before them; the recovery code |
 | `agent` | `agent`, `person`, `device`, `key` | `key` | A device of that person |
@@ -70,8 +70,8 @@ before.
 
 `organisation` is the first line that counts. Its key is the one whose fingerprint the client
 got **from a person**, with the invitation, never from the relay. Its `log` is the log it is
-in: the first line of an earlier directory does not open this one. `restorer` is there only
-[after a restore](#after-a-restore).
+in: the first line of an earlier directory does not open this one. `restorers` is there
+only [after a restore](#after-a-restore).
 
 ## When the organisation's key is lost or stolen
 
@@ -93,17 +93,23 @@ add: see [`agora.relay/0`](relay.md).
 ## After a restore
 
 The relay keeps nothing of Agora when it is restored: the directory starts again in a new
-log. The holder of the organisation's key signs a new first line, which names a device in
-`restorer`. That device posts the earlier lines in their order. Once all of them are back, the
-holder signs a `checkpoint`.
+log. The holder of the organisation's key signs a new first line, which names one device in the
+list `restorers`. That device posts the earlier lines in their order. Once all of them are back,
+the holder signs a `checkpoint`.
 
 - **Until that checkpoint counts, clients let nobody in**, and the only lines of people, agents
-  and devices that count are those that `restorer` posts. A line between two earlier ones would
+  and devices that count are those that this device posts. A line between two earlier ones would
   change every digest after it, and an old line of a stolen device could come before the one
   that revokes it. Everyone else posts theirs after the checkpoint.
 - **When that device is lost halfway, the holder names another one**, with one more
-  `organisation` line. It goes on where the first one stopped. A device is named once: whoever
-  posts an earlier `organisation` line again gives it nothing back.
+  `organisation` line: its `restorers` holds every device named so far in this log, then the new
+  one, which goes on where the other stopped. The line counts only when it goes on from the last
+  one that counted. So whoever posts an earlier one, even late and for the first time, gives a
+  lost device nothing back.
+- **When a wrong line counted, this log is over**: no line undoes another. That takes a device in
+  charge that a thief holds, or a client that is wrong. The holder signs no checkpoint, and
+  whoever runs the relay drops its logs once more, as for a restore. No channel is lost with
+  them, since nobody could be let into one.
 - A checkpoint gives its log, the number of lines that counted after the first, and their
   digest. It counts only when all three match what the reader has. **So one of the earlier log
   closes nothing**, even halfway through its own lines.
@@ -133,9 +139,9 @@ same reason, the first that applies in this order:
 | `malformed` | Not strict JSON, or a field that is missing, null, or not of its type |
 | `unknown` | A kind of line that is not in the table |
 | `key` | An attached key is not 2592 bytes long, or not the one the line names |
-| `early` | After a restore, before the checkpoint: a line other than `organisation` or `checkpoint`, from another device than the last one named in `restorer` |
+| `early` | After a restore, before the checkpoint: a line other than `organisation` or `checkpoint`, from another device than the last one of `restorers` |
 | `signer` | These signers may not sign this line. Also every line before the first |
-| `organisation` | The key of another organisation, or another log |
+| `organisation` | The key of another organisation, another log, or `restorers` that do not go on from those named so far |
 | `taken` | An identifier or a key that has served already, even in another role, even revoked. Only an agent that gets another machine comes back under its own |
 | `absent` | The person, the agent or the device is not in the directory, or is revoked |
 | `checkpoint` | The number of lines or their digest differs |

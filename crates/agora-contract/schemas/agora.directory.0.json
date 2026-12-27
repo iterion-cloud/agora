@@ -21,7 +21,11 @@
         "by": { "$ref": "#/$defs/Signers" },
         "key": { "$ref": "#/$defs/Digest" },
         "log": { "$ref": "#/$defs/Id" },
-        "restorer": { "$ref": "#/$defs/Id" }
+        "restorers": {
+          "description": "After a restore: every device named so far to post the earlier lines, the last one in charge.",
+          "type": "array",
+          "items": { "$ref": "#/$defs/Id" }
+        }
       }
     },
     "Person": {
