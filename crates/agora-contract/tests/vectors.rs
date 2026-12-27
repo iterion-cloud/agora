@@ -688,6 +688,7 @@ fn directories() {
     #[derive(Deserialize)]
     struct Step {
         kind: Kind,
+        device: Option<DeviceId>,
         payload: Vec<Piece>,
         verdict: String,
         settled: bool,
@@ -717,7 +718,8 @@ fn directories() {
         let mut standing: Vec<(EntryNumber, BTreeSet<DeviceId>)> = Vec::new();
         let mut everyone = BTreeSet::new();
         for (i, step) in history.steps.into_iter().enumerate() {
-            let entry = entry(i + 1, step.kind, joined(step.payload));
+            let mut entry = entry(i + 1, step.kind, joined(step.payload));
+            entry.device = step.device.unwrap_or(entry.device);
             let what = format!("line {}", i + 1);
             let before = standing.last().map(|(_, s)| s.clone()).unwrap_or_default();
             let read = directory.read(&entry, toy);

@@ -95,13 +95,17 @@ The relay keeps nothing of Agora when it is restored: the directory starts again
 log. The holder of the organisation's key signs a new first line, with `again` true, posts the
 earlier lines in their order, then a `checkpoint`.
 
-- **Until that checkpoint counts, clients let nobody in.** The directory is not settled.
-  Someone could post an old line of a stolen device before the line that revokes it.
+- **Until that checkpoint counts, clients let nobody in**, and the only lines that count are
+  those of the device that posted the first one. A line between two earlier ones would change
+  every digest after it, and an old line of a stolen device could come before the one that
+  revokes it. Everyone else posts theirs after the checkpoint.
 - A checkpoint gives the number of lines that counted after the first, and their digest. It
-  counts only when both match what the reader has. When a line too many slipped in, its owner
-  sees the difference, revokes what it brought, and signs another checkpoint.
+  counts only when both match what the reader has. Any device may post it: when the one that
+  restores is lost halfway, the holder closes on what is there, and posts the rest after.
 - A client that remembers the earlier directory compares its own digest at the same number of
-  lines. When they differ, or when it knew more lines, it says so and does not follow.
+  lines. It does not follow as long as it knew more lines. When the digests differ, it says so
+  and does not follow either: nothing puts a wrong line right once it counts. Its owner
+  compares the new checkpoint with a person before it does, as for another key.
 
 **The digest of the lines** starts at the SHA-384 of the list: the text `agora.directory/0`,
 the fingerprint of the organisation's key (48 bytes). Each line that counts gives the SHA-384
@@ -122,6 +126,7 @@ same reason, the first that applies in this order:
 | `malformed` | Not strict JSON, or a field that is missing, null, or not of its type |
 | `unknown` | A kind of line that is not in the table |
 | `key` | An attached key is not 2592 bytes long, or not the one the line names |
+| `early` | After a restore, before the checkpoint: a line other than a checkpoint, from another device than the one that posted the first line |
 | `signer` | These signers may not sign this line. Also every line before the first |
 | `organisation` | The key of another organisation, or another log |
 | `taken` | An identifier or a key that has served already, even in another role, even revoked. Only an agent that gets another machine comes back under its own |

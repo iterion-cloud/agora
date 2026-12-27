@@ -696,9 +696,10 @@ class History:
         self.name, self.org, self.log, self.steps, self.standing, self.settled = name, organisation, log, [], set(), False
         self.digests = [hashlib.sha384(fields("agora.directory/0", bytes.fromhex(organisation))).hexdigest()]
 
-    def post(self, line, verdict="ok", code=None, *, joins=(), leaves=(), settled=None, keys=None, sign=None, payload=None, kind="statement", signed_for=None, size=None, tail=b""):
+    def post(self, line, verdict="ok", code=None, *, joins=(), leaves=(), settled=None, keys=None, sign=None, payload=None, kind="statement", signed_for=None, size=None, tail=b"", poster=None):
         """`joins` and `leaves`: the devices this line lets in or shuts out,
-        written by hand. `code` names the recovery code that signs."""
+        written by hand. `code` names the recovery code that signs. `poster`:
+        the device that posts, when it is not the usual one."""
         text = line if isinstance(line, bytes) else json.dumps(line, separators=(",", ":")).encode()
         doc = {} if isinstance(line, bytes) else line
         back = {who(n): n for n in NAMES}
@@ -724,13 +725,13 @@ class History:
             self.standing = self.standing - set(leaves) | set(joins)
             if doc.get("kind") not in ("organisation", "checkpoint"): self.digests.append(hashlib.sha384(fields("agora.directory/0 line", bytes.fromhex(self.digests[-1]), text)).hexdigest())
             if settled is not None: self.settled = settled
-        self.steps.append({"kind": kind, "payload": payload, "verdict": verdict, "settled": self.settled,
+        self.steps.append({"kind": kind, **({"device": poster} if poster else {}), "payload": payload, "verdict": verdict, "settled": self.settled,
                            "lines": len(self.digests) - 1, "digest": self.digests[-1], "standing": sorted(map(who, self.standing))})
         return self
 
-    def checkpoint(self, verdict="ok", by=("organisation",), **change):
+    def checkpoint(self, verdict="ok", by=("organisation",), poster=None, **change):
         settled = True if verdict == "ok" else None
-        return self.post({"kind": "checkpoint", "by": signers(by), "lines": len(self.digests) - 1, "digest": self.digests[-1], **change}, verdict, settled=settled)
+        return self.post({"kind": "checkpoint", "by": signers(by), "lines": len(self.digests) - 1, "digest": self.digests[-1], **change}, verdict, settled=settled, poster=poster)
 
     def done(self):
         assert self.name.startswith("directory, ")
@@ -868,6 +869,11 @@ def directory_cases():
     then = {"lines": len(h.digests) - 1, "digest": h.digests[-1]}
     h.post(agent("spy", "ada", "box", ["desk"]), joins=["box"])
     yield h.checkpoint("checkpoint", **then).post(revocation(["organisation"], device="box"), leaves=["box"]).checkpoint().done()
+    other, spy = "1" * 32, agent("spy", "ada", "box", ["desk"])
+    h = start("restored, while another device posts", True).post(spy, "early", poster=other).post(spy, "key", poster=other, keys=["desk"])
+    h.post(person("eve", "eve desk", by=["desk"]), "early", poster=other).post(organisation(True), "early", poster=other).checkpoint("checkpoint", poster=other, lines=6)
+    h.post(agent("bot", "ada", "laptop", ["desk"]), joins=["laptop"]).checkpoint(poster=other)
+    yield h.post(spy, joins=["box"], poster=other).post(agent("helper", "ada", "tower", ["desk"]), joins=["tower"]).done()
     h = start("restored, with a line missing", True)
     yield h.checkpoint("checkpoint", lines=6).checkpoint("checkpoint", digest=ORG).checkpoint("checkpoint", lines=4, digest=h.digests[4]).done()
     yield start("a checkpoint with nothing to close").checkpoint().post(agent("bot", "ada", "laptop", ["desk"]), joins=["laptop"]).done()

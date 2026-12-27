@@ -332,8 +332,9 @@ pub struct Directory {
     organisation: Digest,
     /// Known once the first line has come.
     key: Option<Vec<u8>>,
-    /// The lines of an earlier directory are not all back.
-    open: bool,
+    /// The one device that posts the lines of an earlier directory, until a
+    /// checkpoint counts.
+    restorer: Option<DeviceId>,
     people: BTreeMap<PersonId, Person>,
     agents: BTreeMap<AgentId, (PersonId, bool)>,
     devices: BTreeMap<DeviceId, Device>,
@@ -353,7 +354,7 @@ impl Directory {
             log,
             organisation,
             key: None,
-            open: false,
+            restorer: None,
             people: BTreeMap::new(),
             agents: BTreeMap::new(),
             devices: BTreeMap::new(),
@@ -365,7 +366,7 @@ impl Directory {
 
     /// Whether anyone can be let in on the word of this directory.
     pub fn settled(&self) -> bool {
-        self.open
+        self.key.is_some() && self.restorer.is_none()
     }
 
     /// How many lines counted after the first, and their digest. The first line
@@ -421,6 +422,11 @@ impl Directory {
         if !keys.iter().zip(&attached).all(own) {
             return Err(Rejected::Key);
         }
+        // A line between two earlier ones would change every digest after it.
+        let closes = matches!(line.statement, Statement::Checkpoint(_));
+        if !closes && self.restorer.as_ref().is_some_and(|d| *d != entry.device) {
+            return Err(Rejected::Early);
+        }
         let signers = self.signers(&line, keys)?;
         self.fits(&line.statement)?;
         let signed = Line::to_sign(&self.organisation, bytes);
@@ -430,7 +436,7 @@ impl Directory {
         if !signers.iter().zip(signatures).all(holds) {
             return Err(Rejected::Signature);
         }
-        self.apply(&line.statement, keys, entry.number);
+        self.apply(&line.statement, keys, entry);
         if !matches!(line.statement, Statement::Checkpoint(_) | Statement::Organisation { .. }) {
             let last = self.checkpoint().digest;
             let next = Fields::new(LINE).bytes(last.as_bytes()).bytes(bytes).done();
@@ -559,7 +565,8 @@ impl Directory {
         }
     }
 
-    fn apply(&mut self, s: &Statement, keys: &[&[u8]], at: EntryNumber) {
+    fn apply(&mut self, s: &Statement, keys: &[&[u8]], entry: &Entry) {
+        let at = entry.number;
         let mut enrol = |id: &DeviceId, owner, level, authority: Option<&[u8]>| {
             let device = Device {
                 owner,
@@ -575,7 +582,7 @@ impl Directory {
         match s {
             Statement::Organisation { key, again, .. } => {
                 self.key = Some(keys[0].to_vec());
-                self.open = !again;
+                self.restorer = again.then(|| entry.device.clone());
                 self.keys.insert(*key);
             }
             Statement::Person { person, own, recovery } => {
@@ -600,7 +607,7 @@ impl Directory {
                 self.keys.insert(*key);
             }
             Statement::Revocation(target) => self.revoke(target, at),
-            Statement::Checkpoint(_) => self.open = true,
+            Statement::Checkpoint(_) => self.restorer = None,
         }
     }
 
@@ -658,6 +665,9 @@ pub enum Rejected {
     Unknown,
     /// An attached key that is not the one the line names.
     Key,
+    /// Between the lines of an earlier directory, from another device than the
+    /// one that posts them again.
+    Early,
     /// These signers may not sign this.
     Signer,
     /// The line of another organisation, or for another log.
@@ -673,13 +683,14 @@ pub enum Rejected {
 }
 
 impl Rejected {
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
         Self::Kind,
         Self::Format,
         Self::Framing,
         Self::Malformed,
         Self::Unknown,
         Self::Key,
+        Self::Early,
         Self::Signer,
         Self::Organisation,
         Self::Taken,
@@ -696,6 +707,7 @@ impl Rejected {
             Self::Malformed => "malformed",
             Self::Unknown => "unknown",
             Self::Key => "key",
+            Self::Early => "early",
             Self::Signer => "signer",
             Self::Organisation => "organisation",
             Self::Taken => "taken",
