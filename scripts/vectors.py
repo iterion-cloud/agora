@@ -1253,8 +1253,8 @@ EVERY = {"send": "ask", "ask": ["wider_audience", "first_contact", "secret"], "d
 def config(**settings): return {"version": "agora.config/0", **settings}
 
 
-def active(file, channels=(), by="desk", replaces=None, agent="bot"):
-    return {"agent": who(agent), "config": file, "channels": {c: who(c) for c in channels}, "by": who(by), **({"replaces": replaces} if replaces else {})}
+def active(file, channels=(), by="desk", agent="bot", after=None):
+    return {"agent": who(agent), "config": file, "channels": {c: who(c) for c in channels}, "by": who(by), "after": after or {"number": 9, "digest": ORG}}
 
 
 def config_cases():
@@ -1290,6 +1290,10 @@ def config_cases():
     yield "file, Config, short person", "Config", config(people={"robin": {"person": who("bob")[1:]}}), bad
     yield "file, Config, short agent", "Config", config(people={"robin": {"person": who("bob"), "agents": {"helper": who("bob bot")[1:]}}}), bad
     for n in ("a", "a" * 24, "x-2"): yield f"file, Config, someone called {n!r}", "Config", config(people={n: {"person": who("bob"), "agents": {n: who("bob bot")}}}, wake=[{"from": n, "do": "keep"}, {"from": f"{n}/{n}", "do": "keep"}]), ok
+    twice = "a schema does not compare two settings"
+    yield "file, Config, two names for one person", "Config", config(people={"robin": {"person": who("bob")}, "bob": {"person": who("bob"), "agents": {"helper": who("bob bot")}}}), bad, twice
+    yield "file, Config, two names for one agent", "Config", config(people={"robin": {"person": who("bob"), "agents": {"helper": who("bob bot"), "aide": who("bob bot")}}}), bad, twice
+    yield "file, Config, one agent of two people", "Config", config(people={"robin": {"person": who("bob"), "agents": {"helper": who("bob bot")}}, "camille": {"person": who("ada"), "agents": {"helper": who("bob bot")}}}), bad, twice
     for n in ("", "a" * 25, "Robin", "2x", "robin/helper", "robin b"):
         yield f"file, Config, nobody called {n!r}", "Config", config(people={n: {"person": who("bob")}}), bad
         yield f"file, Config, no agent called {n!r}", "Config", config(people={"robin": {"person": who("bob"), "agents": {n: who("bob bot")}}}), bad
@@ -1299,7 +1303,7 @@ def config_cases():
     for k in ("note", "action", "other"): yield f"file, Config, a rule for {k}", "Config", config(wake=[{"kind": k, "do": "notify"}]), ok
     for t in ("me", "everyone"): yield f"file, Config, a rule to {t}", "Config", config(wake=[{"to": t, "do": "deliver", "prefer": []}]), ok
     for k, v in (("kind", "claim"), ("to", "robin"), ("do", "answer"), ("channel", "Release"), ("prefer", ["codex", "codex"]), ("prefer", ["Claude Code"])): yield f"file, Config, a rule with {k} {json.dumps(v)}", "Config", config(wake=[{"do": "keep", k: v}]), bad
-    for c in ("a", "a" * 32, "release-room.3f2b"): yield f"file, Config, limits of the channel {c!r}", "Config", config(limits={"channels": {c: {}}}), ok
+    for c in ("a", "a" * 32, "release-room.3f2b", "release-room.3f2b0c9d"): yield f"file, Config, limits of the channel {c!r}", "Config", config(limits={"channels": {c: {}}}), ok
     for c in ("", "a" * 33, "Release", "release-room.3f2", "#release"): yield f"file, Config, limits of no channel {c!r}", "Config", config(limits={"channels": {c: {}}}), bad
     for f in ("/a", "~/a", "/srv/site 2/.git", "~/été/..a", "~/a..", "/" + "a" * 1023, "/" + "é" * 1023): yield f"file, Config, limits of the folder {f!r}", "Config", config(limits={"projects": {f: {}}}), ok
     for f in ("", "/", "~", "~/", "a", "a/b", "./a", "~robin/a", "/a/", "//a", "/a//b", "/a/./b", "/a/../b", "/..", "~/a/.", "/a\nb", "/a\u007fb", "/a\u0085b", "/" + "a" * 1024): yield f"file, Config, limits of no folder {f!r}", "Config", config(limits={"projects": {f: {}}}), bad
@@ -1314,16 +1318,19 @@ def config_cases():
     yield "file, Project, with levels", "Project", config(limits={"default": {}}), bad
 
     used = ("release-room", "watch", "watch.3f2b")
-    first, confirmed = active(whole, used), active(whole, used, replaces=ORG)
+    confirmed = active(whole, used)
     yield "confirmed", "Active", confirmed, ok
-    yield "confirmed, the first", "Active", first, ok
+    for n in (0, SAFE): yield f"confirmed after {n}", "Active", with_(confirmed, after__number=n), ok
+    for n in (-1, SAFE + 1): yield f"confirmed after {n}, refused", "Active", with_(confirmed, after__number=n), bad
+    yield "confirmed, a position with another field", "Active", with_(confirmed, after__time=1), bad
     yield "confirmed, a file that names no channel", "Active", active(config()), ok
     yield "confirmed, a field of a later version", "Active", {**confirmed, "later": 1}, bad
     yield "confirmed, a setting that does not exist", "Active", with_(confirmed, config__later=1), bad
     yield "confirmed, a rule about nobody", "Active", active(config(wake=[{"from": "alex", "do": "keep"}])), bad, other
-    shallow = {**active(config(), ["watch"], replaces=ORG)}
-    for at, how, new in damaged(shallow, ("replaces", "channels.watch")): yield f"confirmed, {at or 'the document'} {how}", "Active", new, bad
-    for k in ("agent", "by", "replaces"): yield f"confirmed, short {k}", "Active", {**confirmed, k: confirmed[k][1:]}, bad
+    shallow = active(config(), ["watch"])
+    for at, how, new in damaged(shallow, ("channels.watch",)): yield f"confirmed, {at or 'the document'} {how}", "Active", new, bad
+    yield "confirmed, short digest", "Active", with_(confirmed, after__digest=ORG[1:]), bad
+    for k in ("agent", "by"): yield f"confirmed, short {k}", "Active", {**confirmed, k: confirmed[k][1:]}, bad
     yield "confirmed, a short channel", "Active", with_(confirmed, channels__watch=who("watch")[1:]), bad
     yield "confirmed, a channel without a name", "Active", {**confirmed, "channels": {**confirmed["channels"], "Watch": who("other")}}, bad
     match_ = "a schema does not compare two settings"
@@ -1352,7 +1359,7 @@ def setting_cases():
 
     def at(channel, where, limits, project=None): return {"channel": channel, "path": where, **({"project": config(limits=project)} if project is not None else {}), "limits": limits}
 
-    def vector(name, file, wakes=(), places=()): return {"name": f"settings, {name}", "home": me, "config": file, "wakes": looks(*wakes), "places": list(places)}
+    def vector(name, file, wakes=(), places=(), home=me, links=None): return {"name": f"settings, {name}", "home": home, "links": links or {}, "config": file, "wakes": looks(*wakes), "places": list(places)}
 
     each = lambda agent, owner, everyone: [("note", talk, None, "agent", agent), ("note", talk, None, "me", owner), ("note", talk, None, "everyone", everyone)]
     yield vector("nothing but a version", config(), each("deliver", "notify", "keep"), [at(talk, me, applies())])
@@ -1391,54 +1398,75 @@ def setting_cases():
     folders = config(limits={"projects": {"~/work": {"hops": 1}, "/srv/site": {"hops": 1}}})
     yield vector("folders", folders, places=[at(talk, p, inside) for p in (me + "/work", me + "/work/a/b", "/srv/site", "/srv/site/src")]
                  + [at(talk, p, outside) for p in (me, me + "/workshop", me + "/other/work", "/srv", "/srv/site2", "/work", "/home/eve/work", "/mnt/srv/site", "/")])
+    yield vector("folders, a link to the root", folders, places=[at(talk, p, inside) for p in ("/", "/opt", me)], links={me + "/work": "/"})
+    yield vector("folders, a home at the root", folders, places=[at(talk, "/work/a", inside), at(talk, "/workshop", outside)], home="/")
 
 
-class Follower:
-    """The configurations that a client is given one after another."""
-    def __init__(self, name): self.name, self.digest, self.steps = name, None, []
+class Home:
+    """The home of an agent as one client reads it: configurations and stops, in
+    the order of the log."""
+    def __init__(self, name, start=1): self.name, self.start, self.at, self.stopped, self.steps = name, start, start, True, []
 
-    def give(self, doc, verdict="ok", k="desk/authority", size=4627, content=None, owner="ada", authority=True, revoked=False, known=True):
-        text = doc if isinstance(doc, bytes) else json.dumps(doc, separators=(",", ":")).encode()
-        signed = fields("agora.config/0 active", text)
-        if content is None: content = [b64(fields("agora.config/0", text) + size.to_bytes(8, "big")), {**toy(key(k), signed), "size": size}]
-        if verdict == "ok": self.digest = hashlib.sha384(signed).hexdigest()
-        by = next((n for n in RUNS if not isinstance(doc, bytes) and who(n) == doc.get("by")), "desk")
-        device = {"owner": OWNERS[RUNS[by]], "authority": [key(by + "/authority")] if authority else None, "revoked": revoked}
-        self.steps.append({"content": content, "device": device if known else None, "verdict": verdict, "digest": self.digest})
+    def digest(self, number): return hashlib.sha384(f"home {number}".encode()).hexdigest()
+
+    def after(self, number): return {"number": number, "digest": self.digest(number)}
+
+    def give(self, after, verdict="ok", file=None, k=None, by="desk", size=4627, content=None, author=None, authority=True, revoked=False, known=True, skip=0, text=None, **more):
+        """`after`: how far the owner had read, or the whole document."""
+        doc = after if isinstance(after, (dict, list)) else active(file or config(), by=by, after=self.after(after), **more)
+        text = text(doc) if text else json.dumps(doc, separators=(",", ":")).encode()
+        if content is None: content = [b64(fields("agora.config/0", text) + size.to_bytes(8, "big")), {**toy(key(k or by + "/authority"), fields("agora.config/0 active", text)), "size": size}]
+        self.at += 1 + skip
+        author = author or by
+        if verdict == "ok": self.stopped = False
+        device = {"owner": OWNERS[RUNS[author]], "authority": [key(author + "/authority")] if authority else None, "revoked": revoked}
+        self.steps.append({"number": self.at, "author": who(author), "content": content, "device": device if known else None, "verdict": verdict, "stopped": self.stopped})
         return self
 
-    def done(self): return {"name": f"configuration, {self.name}", "agent": who("bot"), "owner": who("ada"), "steps": self.steps}
+    def stop(self):
+        self.at, self.stopped = self.at + 1, True
+        self.steps.append({"number": self.at, "stop": True, "stopped": True})
+        return self
+
+    def done(self): return {"name": f"home, {self.name}", "agent": who("bot"), "owner": who("ada"), "start": self.start, "digests": [self.digest(n) for n in range(self.at + 1)], "steps": self.steps}
 
 
-def confirmation_cases():
+def home_cases():
     quiet, open_ = config(preset="quiet"), config(preset="autonomous")
-    f = Follower("one after another")
-    f.give(active(quiet)); old = f.digest
-    f.give(active(open_, by="phone", replaces=old), k="phone/authority")
-    f.give(active(quiet), "replaces").give(active(quiet, replaces=old), "replaces")
-    # Starting again after a stop: the same file, confirmed again.
-    yield f.give(active(open_, by="phone", replaces=f.digest), k="phone/authority").give(json.dumps(active(quiet, replaces=f.digest), indent=1).encode()).give(active(open_, replaces=f.digest)).done()
-    yield Follower("the first replaces nothing").give(active(quiet, replaces=ORG), "replaces").give(active(quiet)).done()
+    # Two of them confirmed at the same time: the first in the log holds. Then
+    # one written another way, and one that comes late with nothing in between.
+    yield (Home("one after another").give(1, file=quiet).give(2, file=open_, by="phone").give(2, "after", file=quiet).give(1, "after", file=quiet).give(3, file=quiet, by="phone")
+           .give(6, text=lambda doc: json.dumps(doc, indent=1).encode()).give(9, skip=3).done())
+    # What the owner confirmed before a stop does not start the agent again.
+    yield Home("a stop").give(1).stop().give(2, "after").give(3).stop().stop().give(6, "after").give(7).give(9, file=open_).stop().done()
+    yield Home("stopped before anything").stop().give(1, "after").give(2).done()
+    # A client that comes in cannot tell what happened before.
+    yield Home("a newcomer", start=20).give(18, "after").give(19, "after").give(20).done()
+    yield Home("what follows").give(2, "after").give(4, "after").give(1).done()
+    h = Home("another log")
+    yield h.give(active(quiet, after={"number": 1, "digest": h.digest(2)}), "after").give(active(quiet, after={"number": 0, "digest": h.digest(0)}), "after").done()
 
-    f = Follower("not confirmed by the owner")
-    f.give(active(quiet, agent="bob bot"), "agent").give(active(quiet, by="bob desk"), "signer", k="bob desk/authority").give(active(quiet, by="server"), "signer", k="server").give(active(quiet, by="server"), "signer", k="server", authority=False)
-    f.give(active(quiet), "signer", revoked=True).give(active(quiet), "signer", known=False).give(active(quiet), "signer", authority=False)
-    f.give(active(quiet), "signature", size=4626).give(active(quiet), "signature", size=4628).give(active(quiet), "signature", k="desk").give(active(quiet), "signature", k="phone/authority")
-    text = json.dumps(active(quiet), separators=(",", ":")).encode()
+    h = Home("not confirmed by the owner")
+    h.give(1, "agent", agent="bob bot").give(1, "signer", by="bob desk").give(1, "signer", by="server").give(1, "signer", by="server", authority=False)
+    h.give(1, "signer", author="phone").give(1, "signer", known=False).give(1, "signer", authority=False)
+    h.give(1, "signature", size=4626).give(1, "signature", size=4628).give(1, "signature", k="desk").give(1, "signature", k="phone/authority")
+    text = json.dumps(active(quiet, after=h.after(1)), separators=(",", ":")).encode()
     head = b64(fields("agora.config/0", text) + (4627).to_bytes(8, "big"))
-    f.give(active(quiet), "signature", content=[head, toy(key("desk/authority"), text)]).give(active(quiet), "signature", content=[head, toy(key("desk/authority"), fields("agora.config/0", text))])
-    yield f.give(active(quiet)).done()
+    h.give(1, "signature", content=[head, toy(key("desk/authority"), text)]).give(1, "signature", content=[head, toy(key("desk/authority"), fields("agora.config/0", text))])
+    yield h.give(1).done()
+    # The home says who is still a member: what a device wrote before stays.
+    yield Home("a device revoked since").give(1, revoked=True).give(2, by="phone").done()
 
-    f = Follower("not a configuration")
+    h = Home("not a configuration")
     for how, content in (("framing", [b64(b"config")]), ("framing", [b64(fields("agora.policy/0", text, bytes(4627)))]), ("framing", [b64(fields("agora.config/0", text))]), ("framing", [b64(fields("agora.config/0", text, bytes(4627)) + b"x")]), ("framing", []),
-                         ("format", [b64(fields("agora.config/1", b"anything"))])):
-        f.give(active(quiet), how, content=content)
-    f.give(b"[]", "malformed").give(active({**quiet, "later": 1}), "malformed").give(active(config(wake=[{"from": "alex", "do": "keep"}])), "malformed").give(active(quiet, ["watch"]), "channels")
-    yield f.done()
+                         ("format", [b64(fields("agora.config/1", b"anything"))]), ("format", [b64(fields("agora.config/1", b"anything") + b"x")])):
+        h.give(1, how, content=content)
+    h.give([], "malformed").give(1, "malformed", file={**quiet, "later": 1}).give(1, "malformed", file=config(wake=[{"from": "alex", "do": "keep"}])).give(1, "channels", channels=["watch"])
+    yield h.done()
 
-    f = Follower("the first reason that applies")
-    yield (f.give({**active(quiet, ["watch"]), "by": 7}, "malformed").give(active(quiet, ["watch"], agent="bob bot"), "channels").give(active(quiet, by="bob desk", agent="bob bot"), "agent")
-           .give(active(quiet, by="bob desk", replaces=ORG), "signer").give(active(quiet, replaces=ORG), "replaces", size=1).done())
+    h = Home("the first reason that applies")
+    yield (h.give({**active(quiet, ["watch"], after=h.after(1)), "by": 7}, "malformed").give(1, "channels", channels=["watch"], agent="bob bot").give(1, "agent", by="bob desk", agent="bob bot")
+           .give(0, "signer", by="bob desk").give(0, "after", size=1).done())
 
 
 def case(names, name, extra, doc, verdict, blind=None, reads_as=None):
@@ -1469,14 +1497,14 @@ def files():
     n = set(); harness = [case(n, x[0], {"type": x[1]}, x[2], *x[3:]) for x in harness_cases()]
     events = [{"name": name, "event": event, "line": line} for name, event, line in event_lines()]
     n = set(); configs = [case(n, x[0], {"type": x[1]} if x[1] != "Config" else {}, x[2], *x[3:]) for x in config_cases()]
-    settings, confirmations = list(setting_cases()), list(confirmation_cases())
-    for named in (settings, confirmations): assert len({c["name"] for c in named}) == len(named)
+    settings, homes = list(setting_cases()), list(home_cases())
+    for named in (settings, homes): assert len({c["name"] for c in named}) == len(named)
     chain_ = {"log": ID["log"], "origin": origin, "entries": ENTRIES, "digests": DIGESTS[1:]}
     return {"relay.json": relay, "cursors.json": cursors, "chain.json": chain_, "message.json": message, "introductions.json": list(line_cases()),
             "tidy.json": list(tidy_cases()), "claims.json": list(claim_cases()), "frame-headers.json": headers, "frames.json": frames,
             "directory-lines.json": lines, "directory.json": directory,
             "policies.json": policies, "channels.json": channels, "harness.json": harness, "events.json": events,
-            "configs.json": configs, "settings.json": settings, "confirmations.json": confirmations}
+            "configs.json": configs, "settings.json": settings, "homes.json": homes}
 
 
 def main():

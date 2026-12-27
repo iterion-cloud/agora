@@ -10,13 +10,13 @@ use crate::{
     frame::SIGNATURE_BYTES,
     harness::Asked,
     ids::{
-        Address, AgentId, ChannelId, ChannelLabel, DeviceId, Digest, Folder, Nickname, PersonId,
-        Program,
+        Address, AgentId, ChannelId, ChannelLabel, DeviceId, Digest, Folder, Nickname, Number,
+        PersonId, Program,
     },
     json,
     message::HOPS,
     present,
-    relay::sha384,
+    relay::Position,
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -103,7 +103,7 @@ pub struct Rule {
     pub to: Option<To>,
     #[serde(rename = "do")]
     pub act: Act,
-    /// Which program first, among those the limits allow.
+    /// Which program first. The others that the limits allow come after.
     #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
     pub prefer: Option<Each<Program>>,
 }
@@ -336,8 +336,16 @@ impl Config {
         Ok(config)
     }
 
-    /// A rule about someone that `people` does not name would never apply.
+    /// A rule about someone that `people` does not name would never apply. With
+    /// two names for the same one, which rule fits would depend on the name that
+    /// the client picks.
     fn check(&self) -> Result<(), Malformed> {
+        let people: BTreeSet<_> = self.people.values().map(|known| &known.person).collect();
+        let agents = || self.people.values().flat_map(|known| known.agents.values());
+        let each: BTreeSet<_> = agents().collect();
+        if people.len() != self.people.len() || each.len() != agents().count() {
+            return Err(Malformed("`people` gives two names to the same one".into()));
+        }
         let named = |from: &Address| {
             let (person, agent) =
                 from.as_str().split_once('/').map_or((from.as_str(), None), |(p, a)| (p, Some(a)));
@@ -396,12 +404,15 @@ impl Folder {
     /// Its path, for the owner of this home.
     pub fn path(&self, home: &str) -> String {
         let path = self.as_str();
+        let home = home.strip_suffix('/').unwrap_or(home);
         path.strip_prefix('~').map_or(path.to_owned(), |rest| format!("{home}{rest}"))
     }
 }
 
-/// Whether a path is this folder, or is under it. Both are without links.
+/// Whether a path is this folder, or is under it. Both are without links. A
+/// link can lead to `/`, which holds everything.
 pub fn under(folder: &str, path: &str) -> bool {
+    let folder = folder.strip_suffix('/').unwrap_or(folder);
     path.strip_prefix(folder).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }
 
@@ -431,9 +442,8 @@ pub struct Active {
     pub channels: BTreeMap<ChannelLabel, ChannelId>,
     /// The device whose owner confirmed it.
     pub by: DeviceId,
-    /// The one that this one takes the place of. Absent from the first.
-    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
-    pub replaces: Option<Digest>,
+    /// How far this device had read the home of the agent.
+    pub after: Position,
 }
 
 impl Active {
@@ -458,47 +468,78 @@ impl Active {
         Fields::new(ACTIVE).bytes(active).done()
     }
 
-    pub fn digest(active: &[u8]) -> Digest {
-        sha384(&Self::to_sign(active))
-    }
-
-    /// The bytes a client keeps.
+    /// The bytes that the home carries.
     pub fn seal(active: &[u8], signature: &[u8]) -> Vec<u8> {
         Fields::new(FORMAT).bytes(active).bytes(signature).done()
     }
+}
 
-    /// Takes the place of `now`, the digest of the one in force, when the owner
-    /// of the agent signed it for that. `device` gives a device of the directory.
-    /// `holds` checks one signature: the key, what is signed, the signature.
-    pub fn open<'a>(
+/// The home of an agent, as far as a client has read it: who decides there, and
+/// whether the agent may act. The entries come in the order of the log, without
+/// those that count for nothing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Home {
+    agent: AgentId,
+    owner: PersonId,
+    /// The last configuration that took effect, or the last stop. At first, the
+    /// entry where this client starts.
+    last: Number,
+    stopped: bool,
+}
+
+impl Home {
+    /// Without a configuration that its owner confirmed, an agent does not act.
+    pub fn new(agent: AgentId, owner: PersonId, start: Number) -> Self {
+        Self { agent, owner, last: start, stopped: true }
+    }
+
+    pub fn stopped(&self) -> bool {
+        self.stopped
+    }
+
+    /// Any member stops the agent.
+    pub fn stop(&mut self, at: Number) {
+        self.last = at;
+        self.stopped = true;
+    }
+
+    /// Follows the configuration of the entry `at`, that `author` wrote. `digest`
+    /// gives the digest of this log at a number, and `device` a device of the
+    /// directory. `holds` checks one signature: the key, what is signed, the
+    /// signature.
+    pub fn follow<'a>(
+        &mut self,
+        (at, author): (Number, &DeviceId),
         content: &[u8],
-        (agent, owner): (&AgentId, &PersonId),
-        now: Option<Digest>,
+        digest: impl Fn(Number) -> Option<Digest>,
         device: impl Fn(&DeviceId) -> Option<&'a directory::Device>,
         holds: impl Fn(&[u8], &[u8], &[u8]) -> bool,
-    ) -> Result<(Self, Digest), Rejected> {
+    ) -> Result<Active, Rejected> {
         let (format, rest) = encode::first(content).ok_or(Rejected::Framing)?;
         if format != FORMAT.as_bytes() {
             let ours = format.starts_with(b"agora.config/");
             return Err(if ours { Rejected::Format } else { Rejected::Framing });
         }
         let [bytes, signature] = encode::split(rest).ok_or(Rejected::Framing)?;
-        let active = Self::read(bytes)?;
-        if active.agent != *agent {
+        let active = Active::read(bytes)?;
+        if active.agent != self.agent {
             return Err(Rejected::Agent);
         }
-        let device = device(&active.by).ok_or(Rejected::Signer)?;
+        let device = device(author).filter(|_| active.by == *author).ok_or(Rejected::Signer)?;
         let key = match (&device.owner, &device.authority) {
-            (Owner::Person(p), Some(key)) if p == owner && device.revoked.is_none() => key,
+            (Owner::Person(p), Some(key)) if *p == self.owner => key,
             _ => return Err(Rejected::Signer),
         };
-        if active.replaces != now {
-            return Err(Rejected::Replaces);
+        let Position { number, digest: read } = active.after;
+        if !(self.last..at).contains(&number) || digest(number) != Some(read) {
+            return Err(Rejected::After);
         }
-        if signature.len() != SIGNATURE_BYTES || !holds(key, &Self::to_sign(bytes), signature) {
+        if signature.len() != SIGNATURE_BYTES || !holds(key, &Active::to_sign(bytes), signature) {
             return Err(Rejected::Signature);
         }
-        Ok((active, Self::digest(bytes)))
+        self.last = at;
+        self.stopped = false;
+        Ok(active)
     }
 }
 
@@ -507,33 +548,33 @@ impl Active {
 /// `docs/config.md`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Rejected {
-    /// Not the list that holds a configuration.
-    Framing,
     /// Another version of the format.
     Format,
+    /// Not the list that holds a configuration.
+    Framing,
     /// Not strict JSON, or a field unknown, missing, null or not of its type.
     Malformed,
     /// The channels are not exactly those that the file names, each another one.
     Channels,
     /// Confirmed for another agent.
     Agent,
-    /// Confirmed on something else than a device of the owner.
+    /// Its author did not confirm it, or is not a device of the owner.
     Signer,
-    /// Not written to take the place of the one in force.
-    Replaces,
+    /// Another configuration or a stop came after what the owner had read.
+    After,
     /// A signature that does not hold.
     Signature,
 }
 
 impl Rejected {
     pub const ALL: [Self; 8] = [
-        Self::Framing,
         Self::Format,
+        Self::Framing,
         Self::Malformed,
         Self::Channels,
         Self::Agent,
         Self::Signer,
-        Self::Replaces,
+        Self::After,
         Self::Signature,
     ];
 
@@ -545,7 +586,7 @@ impl Rejected {
             Self::Channels => "channels",
             Self::Agent => "agent",
             Self::Signer => "signer",
-            Self::Replaces => "replaces",
+            Self::After => "after",
             Self::Signature => "signature",
         }
     }

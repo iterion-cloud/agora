@@ -4,7 +4,7 @@
 use agora_contract::{
     Malformed,
     claims::{Claims, Effect, Holder},
-    config::{self, Active, Arriving, Config, Limits, Project},
+    config::{self, Active, Arriving, Config, Home, Limits, Project},
     directory::{self, Checkpoint, Directory, Line, Statement},
     frame::{self, Envelope, Frame, Header},
     harness,
@@ -306,7 +306,7 @@ fn every_character_of_a_short_text() {
     let directory = "agora.directory.0.json";
     let harness = "agora.harness.0.json";
     let signer = |s: &str| directory::Signer::try_from(s.to_owned()).is_ok();
-    let cases: [(&str, &str, Reads, &str); 22] = [
+    let cases: [(&str, &str, Reads, &str); 23] = [
         (directory, "/$defs/Id", shape::<LogId>, "0123456789abcdef0123456789abcdef"),
         (directory, "/$defs/Digest", |s| Digest::try_from(s.to_owned()).is_ok(), DIGEST),
         (directory, "/$defs/Signers/items", signer, "0123456789abcdef0123456789abcdef"),
@@ -323,6 +323,7 @@ fn every_character_of_a_short_text() {
         (message, "/$defs/Introduction/properties/model", shape::<Model>, "Az0._/:-9"),
         (message, "/properties/kind", kind, "ab-z"),
         (harness, "/$defs/Channel/properties/channel", shape::<ChannelLabel>, "ab-0.09af"),
+        ("agora.config.0.json", "/$defs/Channel", shape::<ChannelLabel>, "ab-0.09af"),
         (harness, "/$defs/MessageName", shape::<MessageName>, "ab-0.09af#19"),
         (harness, "/$defs/MessageName", shape::<MessageName>, "ab#20.19"),
         (harness, "/$defs/Address", shape::<Address>, "a0.b-c/9"),
@@ -1388,6 +1389,7 @@ fn settings() {
     struct Settings {
         name: String,
         home: String,
+        links: BTreeMap<String, String>,
         config: Value,
         wakes: Vec<Wake>,
         places: Vec<Place>,
@@ -1401,7 +1403,10 @@ fn settings() {
             failures.same(&case.name, &format!("message {}", i + 1), got, (w.act, &w.prefer[..]));
         }
         for (i, place) in case.places.into_iter().enumerate() {
-            let inside = |f: &Folder| config::under(&f.path(&case.home), &place.path);
+            let inside = |f: &Folder| {
+                let path = f.path(&case.home);
+                config::under(case.links.get(&path).unwrap_or(&path), &place.path)
+            };
             let got = config.limits(&place.channel, inside, place.project.as_ref());
             failures.same(&case.name, &format!("place {}", i + 1), sorted(&got), place.limits);
         }
@@ -1479,7 +1484,7 @@ fn wider(a: &Limits, b: &Limits) -> bool {
 }
 
 #[test]
-fn confirmations() {
+fn homes() {
     #[derive(Deserialize)]
     struct By {
         owner: Someone,
@@ -1488,68 +1493,69 @@ fn confirmations() {
     }
     #[derive(Deserialize)]
     struct Step {
+        number: Number,
+        #[serde(default)]
+        stop: bool,
+        author: Option<DeviceId>,
+        #[serde(default)]
         content: Vec<Piece>,
         device: Option<By>,
-        verdict: String,
-        digest: Option<Digest>,
+        verdict: Option<String>,
+        stopped: bool,
     }
     #[derive(Deserialize)]
-    struct Follower {
+    struct Read {
         name: String,
         agent: AgentId,
         owner: PersonId,
+        start: Number,
+        digests: Vec<Digest>,
         steps: Vec<Step>,
     }
     let mut failures = Failures::default();
     let mut reasons = BTreeSet::new();
-    let number = EntryNumber::try_from(1).unwrap();
-    for follower in vectors::<Vec<Follower>>("confirmations.json") {
-        let mut now = None;
-        for (i, step) in follower.steps.into_iter().enumerate() {
-            let device = step.device.map(|by| directory::Device {
-                owner: by.owner.owner(),
-                key: vec![],
-                authority: by.authority.map(joined),
-                level: None,
-                enrolled: number,
-                revoked: by.revoked.then_some(number),
-            });
-            let content = joined(step.content);
-            let whose = (&follower.agent, &follower.owner);
-            let verdict = match Active::open(&content, whose, now, |_| device.as_ref(), toy) {
-                Ok((active, digest)) => {
-                    let what = format!("configuration {}, sealed again", i + 1);
-                    let bytes = split(&content);
-                    failures.same(
-                        &follower.name,
-                        &what,
-                        Active::seal(bytes.0, bytes.1),
-                        content.clone(),
-                    );
-                    failures.same(
-                        &follower.name,
-                        &format!("{what}, read"),
-                        Active::read(bytes.0),
-                        Ok(active),
-                    );
-                    now = Some(digest);
-                    "ok"
-                }
-                Err(e) => e.as_str(),
-            };
-            failures.same(
-                &follower.name,
-                &format!("configuration {}", i + 1),
-                verdict,
-                &step.verdict,
-            );
-            failures.same(
-                &follower.name,
-                &format!("configuration {}, digest", i + 1),
-                now,
-                step.digest,
-            );
-            reasons.insert(step.verdict);
+    let enrolled = EntryNumber::try_from(1).unwrap();
+    for case in vectors::<Vec<Read>>("homes.json") {
+        let mut home = Home::new(case.agent, case.owner, case.start);
+        failures.same(&case.name, "stopped at first", home.stopped(), true);
+        let digest = |n: Number| case.digests.get(usize::try_from(n.get()).unwrap()).copied();
+        for step in case.steps {
+            let what = format!("entry {}", step.number.get());
+            if step.stop {
+                home.stop(step.number);
+            } else {
+                let device = step.device.map(|by| directory::Device {
+                    owner: by.owner.owner(),
+                    key: vec![],
+                    authority: by.authority.map(joined),
+                    level: None,
+                    enrolled,
+                    revoked: by.revoked.then_some(enrolled),
+                });
+                let content = joined(step.content);
+                let entry = (step.number, &step.author.unwrap());
+                let of = |_: &DeviceId| device.as_ref();
+                let verdict = match home.follow(entry, &content, digest, of, toy) {
+                    Ok(active) => {
+                        let bytes = split(&content);
+                        let again = Active::seal(bytes.0, bytes.1);
+                        failures.same(
+                            &case.name,
+                            &format!("{what}, sealed again"),
+                            &again,
+                            &content,
+                        );
+                        let read = Active::read(bytes.0);
+                        failures.same(&case.name, &format!("{what}, read"), read, Ok(active));
+                        "ok"
+                    }
+                    Err(e) => e.as_str(),
+                };
+                let want = step.verdict.unwrap();
+                failures.same(&case.name, &what, verdict, &want);
+                reasons.insert(want);
+            }
+            failures.same(&case.name, &format!("{what}, stopped"), home.stopped(), step.stopped);
         }
     }
     for r in config::Rejected::ALL {
