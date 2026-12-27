@@ -1,7 +1,10 @@
 //! Every check, by the name that the report gives it.
 
 use crate::{
-    bench::{Bench, Seat, Tokens, entries, entry, fresh, numbers, payload, role_of, same},
+    bench::{
+        Bench, PATIENCE, Seat, Tokens, Watch, entries, entry, fresh, numbers, payload, role_of,
+        same,
+    },
     wire::{Request, Wire},
 };
 use Seat::{Administrator, First, FirstAgain, Outsider, Second, Third};
@@ -18,7 +21,10 @@ use serde::Deserialize;
 use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet},
-    sync::Mutex,
+    sync::{
+        Mutex,
+        atomic::{AtomicBool, Ordering::SeqCst},
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -582,10 +588,16 @@ fn wait_answers(b: &Bench) -> Outcome {
     let one =
         |last: u8| Ready { logs: BTreeMap::from([(log.clone(), last.into())]), ..Ready::default() };
     for after in [0, 2] {
-        let ready: Ready = b.post(First, "/v0/wait", &wait(after))?;
+        let ready = b.wait(First, &wait(after))?;
         same(&format!("a wait after {after}, with 1 entry"), ready, one(1))?;
     }
     // Every log that has something to say is named, up to 256 of them.
+    let other = b.log(First, Audience::Members)?;
+    b.fill(First, &other, &[Kind::Checkpoint; 2])?;
+    let mut both = wait(0);
+    both.after.insert(other.clone(), 0u8.into());
+    let want = BTreeMap::from([(log.clone(), 1u8.into()), (other, 2u8.into())]);
+    same("two logs that have more", b.wait(First, &both)?.logs, want)?;
     let absent = || LogId::try_from(fresh().as_str()).expect("32 hexadecimal digits");
     let mut many = Wait { after: (0..255).map(|_| (absent(), 0u8.into())).collect() };
     let unavailable: BTreeSet<_> = many.after.keys().cloned().collect();
@@ -598,14 +610,26 @@ fn wait_answers(b: &Bench) -> Outcome {
     // wait of a second or two shows nothing.
     let most = (b.seat(First).limits.wait_seconds.get() as f64 * 0.75).max(2.0);
     let during = |who: Seat, wait: Wait, act: &dyn Fn() -> Outcome| {
-        let start = Instant::now();
-        let ready = thread::scope(|s| {
-            let waiting = s.spawn(move || b.wait(who, &wait));
+        let (watch, acted) = (Watch::start(), AtomicBool::new(false));
+        let (ready, held) = thread::scope(|s| {
+            let waiting = s.spawn(|| {
+                let watch = Watch::start();
+                loop {
+                    // When the relay holds the act back for longer than a wait, it
+                    // takes another wait.
+                    let last = acted.load(SeqCst);
+                    let ready = b.wait(who, &wait)?;
+                    if last || ready != Ready::default() {
+                        return Ok::<_, String>((ready, watch.held()));
+                    }
+                }
+            });
             thread::sleep(Duration::from_millis(300));
-            act()?;
-            waiting.join().expect("no check panics")
+            let done = act();
+            acted.store(true, SeqCst);
+            done.and(waiting.join().expect("no check panics"))
         })?;
-        let took = start.elapsed().as_secs_f64();
+        let took = watch.took().saturating_sub(held).as_secs_f64();
         if took > most {
             return Err(format!("something came after 0.3 s, and the answer after {took:.1} s"));
         }
@@ -625,10 +649,10 @@ fn wait_answers(b: &Bench) -> Outcome {
 fn wait_ends(b: &Bench) -> Outcome {
     let log = b.log(First, Audience::Members)?;
     let wait = Wait { after: BTreeMap::from([(log, 0u8.into())]) };
-    let (start, most) = (Instant::now(), b.seat(First).limits.wait_seconds.get());
+    let (watch, most) = (Watch::start(), b.seat(First).limits.wait_seconds.get());
     let ready: Ready = b.post(First, "/v0/wait", &wait)?;
     same("a wait on a quiet log", ready, Ready::default())?;
-    let took = start.elapsed().as_secs_f64();
+    let took = watch.took().as_secs_f64();
     let (least, most) = (most as f64 * 0.9, most as f64 + 10.0);
     if took < least {
         // A server about to stop does it too.
@@ -739,13 +763,17 @@ fn shut_out(b: &Bench) -> Outcome {
 
 fn directory(b: &Bench) -> Outcome {
     let log = &b.seat(First).directory;
-    let appended = b.append(First, log, &entry(Kind::Statement, 0))?;
-    let sent = b.append(Second, log, &entry(Kind::Statement, 0))?;
-    if sent.number <= appended.number {
+    let line = entry(Kind::Statement, 0);
+    let appended = b.append(First, log, &line)?;
+    let next = b.append(Second, log, &entry(Kind::Statement, 0))?;
+    if next.number <= appended.number {
         return Err("a later line has a lower number".into());
     }
     let read = b.page(Third, log, u64::from(appended.number) - 1)?;
-    same("the first line read", read.entries.first().map(|e| e.number()), Some(appended.number))?;
+    let Some(Slot::Entry(first)) = read.entries.first() else {
+        return Err("the line is not there for a colleague".into());
+    };
+    same("the first line read", (first.number, sent(first)), (appended.number, line))?;
     b.unreadable(Outsider, log)?;
     b.append_refused(Outsider, log, &entry(Kind::Statement, 0), Code::UnknownLog)?;
     for by in [First, Administrator] {
@@ -803,8 +831,9 @@ fn packages(b: &Bench) -> Outcome {
     same("the same request", take(First, &request)?, first.clone())?;
     let left: Stock = b.get(Second, PACKAGES)?;
     same("the stock after one", left, Stock { available: 1u8.into(), last_resort: true })?;
-    // The same identifier from another device is another request.
-    let second = take(Third, &request)?;
+    // The same identifier from another device is another request, even when both
+    // belong to one account.
+    let second = take(FirstAgain, &request)?;
     let given: BTreeSet<_> = [&first, &second].map(|t| t.package.as_bytes()).into();
     let published = [&one, &two].map(|p| p.package.as_bytes()).into();
     same("the two packages", given, published)?;
@@ -851,25 +880,41 @@ fn published_again(b: &Bench) -> Outcome {
 fn expiry(b: &Bench) -> Outcome {
     unused(b, Third)?;
     let now = clock(b)?;
-    let start = Instant::now();
-    let past = [package(now, -1, false), package(now, -1, true)];
-    b.post::<Stock>(Third, PACKAGES, &Publish { packages: past.to_vec() })?;
-    // Long enough for the few requests that come before it expires.
-    let lasts = 3 + start.elapsed().as_secs() * 8;
-    let (short, long) = (package(now, lasts as i64, false), package(now, 3600, false));
-    let stock: Stock = b.post(Third, PACKAGES, &Publish { packages: vec![short.clone()] })?;
-    same("the stock, one past", stock, Stock { available: 1u8.into(), last_resort: false })?;
-    let take = Take { request: fresh(), device: b.seat(Third).device.clone() };
+    let past = package(now, -1, false);
+    let publish = |packages: Vec<KeyPackage>| -> Result<Stock, String> {
+        b.post(Third, PACKAGES, &Publish { packages })
+    };
     let path = format!("{PACKAGES}/take");
-    let taken: Taken = b.post(First, &path, &take)?;
-    same("the one still valid", &taken.package, &short.package)?;
-    b.post::<Stock>(Third, PACKAGES, &Publish { packages: vec![long.clone()] })?;
-    thread::sleep(Duration::from_secs(lasts + 1).saturating_sub(start.elapsed()));
-    let taken: Taken = b.post(First, &path, &take)?;
-    same("the same request, once its package expired", &taken.package, &long.package)?;
-    let other = Take { request: fresh(), ..take };
-    let other = serde_json::to_vec(&other).expect("a request is JSON");
-    b.refused(First, "POST", &path, Some(&other), Code::NoKeyPackage).map(drop)
+    let device = &b.seat(Third).device;
+    publish(vec![past.clone(), package(now, -1, true)])?;
+    let mut lasts = 3;
+    for _ in 0..PATIENCE {
+        let start = Instant::now();
+        let expires = Number::try_from(clock(b)? + lasts).expect("a time");
+        let read = Instant::now();
+        // The relay has forgotten the bytes that expired.
+        let stock = publish(vec![KeyPackage { expires, ..past.clone() }]);
+        let take = Take { request: fresh(), device: device.clone() };
+        let taken = b.post::<Taken>(First, &path, &take);
+        let took = start.elapsed().as_secs() + 1;
+        thread::sleep(Duration::from_secs(lasts + 1).saturating_sub(read.elapsed()));
+        if took >= lasts {
+            // The relay is slow, or asked to wait: the package may have expired
+            // before the request came. Another one lasts longer.
+            lasts = took * 2;
+            continue;
+        }
+        same("the stock, one past", stock?, Stock { available: 1u8.into(), last_resort: false })?;
+        same("the one still valid", &taken?.package, &past.package)?;
+        let long = package(now, 3600, false);
+        publish(vec![long.clone()])?;
+        let taken: Taken = b.post(First, &path, &take)?;
+        same("the same request, once its package expired", &taken.package, &long.package)?;
+        let other = serde_json::to_vec(&Take { request: fresh(), ..take });
+        let other = other.expect("a request is JSON");
+        return b.refused(First, "POST", &path, Some(&other), Code::NoKeyPackage).map(drop);
+    }
+    Err(format!("a package that lasts {lasts} s expires before the relay hands it out"))
 }
 
 fn no_package(b: &Bench) -> Outcome {

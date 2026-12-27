@@ -11,15 +11,39 @@ use agora_contract::{
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{
+    cell::Cell,
     collections::BTreeMap,
     sync::Mutex,
     thread::sleep,
-    time::{Duration, SystemTime},
+    time::{Duration, Instant, SystemTime},
 };
 
 /// How often a refusal for the rate is waited out, for one request, and how often
 /// a server that lags is asked again.
-const PATIENCE: usize = 5;
+pub const PATIENCE: usize = 5;
+
+thread_local! {
+    /// How long this thread slept because the relay asked it to.
+    static HELD: Cell<Duration> = const { Cell::new(Duration::ZERO) };
+}
+
+/// The time that a relay takes, without the time that it asked to wait.
+pub struct Watch(Instant, Duration);
+
+impl Watch {
+    pub fn start() -> Self {
+        Self(Instant::now(), HELD.get())
+    }
+
+    /// How long this thread was asked to wait since the start.
+    pub fn held(&self) -> Duration {
+        HELD.get() - self.1
+    }
+
+    pub fn took(&self) -> Duration {
+        self.0.elapsed().saturating_sub(self.held())
+    }
+}
 
 /// The device tokens of an organisation made for one run, and of another one.
 #[derive(Clone, Deserialize)]
@@ -199,7 +223,9 @@ impl<'a> Bench<'a> {
             if tries > PATIENCE {
                 return Err(fault(format!("still too fast after {PATIENCE} waits")));
             }
-            sleep(Duration::from_secs(delay));
+            let delay = Duration::from_secs(delay);
+            sleep(delay);
+            HELD.set(HELD.get() + delay);
         }
     }
 
@@ -340,12 +366,18 @@ impl<'a> Bench<'a> {
         Ok(page)
     }
 
-    /// Waits like a client: a last number below the one it gave comes from a
-    /// server that lags.
+    /// Waits like a client that knows every entry the relay took: an answer that
+    /// does not count them all comes from a server that lags.
     pub fn wait(&self, by: Seat, wait: &Wait) -> Result<Ready, String> {
-        let lags =
-            |ready: &Ready| ready.logs.iter().any(|(log, last)| wait.after.get(log) > Some(last));
-        self.settled(|| self.post(by, "/v0/wait", wait), |ready| !lags(ready))
+        let up_to_date = |ready: &Ready| {
+            let given = self.given.lock().expect("no check panics");
+            wait.after.iter().all(|(log, after)| {
+                // A log that is not named still has the number that was asked about.
+                let last = ready.logs.get(log).unwrap_or(after).get();
+                ready.unavailable.contains(log) || given.get(log).is_none_or(|g| last >= *g)
+            })
+        };
+        self.settled(|| self.post(by, "/v0/wait", wait), up_to_date)
     }
 
     /// Every entry of a log that nothing emptied.

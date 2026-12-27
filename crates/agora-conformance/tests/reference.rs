@@ -9,8 +9,8 @@ use agora_conformance::{
     wire::{Answer, Request, Wire},
 };
 use agora_contract::{
-    ids::{AccountId, DeviceId},
-    relay::Limits,
+    ids::{AccountId, DeviceId, LogId},
+    relay::{Limits, Wait},
 };
 use serde_json::{Value, json};
 use std::{
@@ -77,6 +77,12 @@ fn the_reference_passes() {
     assert!(failed.is_empty(), "checks that fail");
 }
 
+fn too_fast(retry_after: Option<&str>) -> Answer {
+    let refusal = json!({ "error_code": "rate_exceeded", "error": "Wait.", "setting": "rate" });
+    let retry_after = retry_after.map(str::to_owned);
+    Answer { status: 429, retry_after, body: refusal.to_string().into() }
+}
+
 /// A relay that answers a request the second time it comes, and says so or not.
 struct Hurried {
     relay: Reference,
@@ -87,10 +93,7 @@ struct Hurried {
 impl Wire for Hurried {
     fn send(&self, request: &Request) -> Result<Answer, String> {
         if self.seen.lock().unwrap().insert(format!("{request:?}")) {
-            let refusal =
-                json!({ "error_code": "rate_exceeded", "error": "Wait.", "setting": "rate" });
-            let retry_after = self.retry_after.map(str::to_owned);
-            return Ok(Answer { status: 429, retry_after, body: refusal.to_string().into() });
+            return Ok(too_fast(self.retry_after));
         }
         self.relay.send(request)
     }
@@ -118,7 +121,8 @@ fn passes(wire: &dyn Wire) {
 /// A relay that follows the page in other ways than the one in memory: a page
 /// holds one entry, lists come in another order, answers have a field of a later
 /// version, key packages take a second, and the first look at a log after an
-/// append comes from a server that has not seen it yet.
+/// append comes from a server that has not seen it yet. A wait too: it names a
+/// number of before, or one log of two.
 struct Other {
     relay: Reference,
     /// The last number that each reading path showed.
@@ -157,6 +161,21 @@ impl Wire for Other {
             entries.retain(|entry| !lags || entry["number"].as_u64().unwrap() <= last);
             entries.truncate(1);
         }
+        if request.path == "/v0/wait" {
+            let asked: Wait = serde_json::from_slice(request.body.unwrap()).unwrap();
+            let logs = body["logs"].as_object_mut().unwrap();
+            let several = logs.len() > 1;
+            logs.retain(|log, last| {
+                let after = asked.after[&LogId::try_from(&log[..]).unwrap()].get();
+                let now = last.as_u64().unwrap();
+                // Without this entry, there was nothing to say of the log.
+                let silent = after + 1 == now;
+                if silent && !several {
+                    return true;
+                }
+                !(self.lags(format!("{seat} wait {log}"), last) && silent)
+            });
+        }
         for list in ["logs", "accounts", "unavailable"] {
             let Some(list) = body.get_mut(list).and_then(Value::as_array_mut) else { continue };
             list.reverse();
@@ -173,6 +192,48 @@ impl Wire for Other {
 #[test]
 fn another_relay_that_is_right_passes() {
     passes(&Other { relay: reference(), shown: Mutex::default() });
+}
+
+/// A relay that asks to wait for a while, once for each key that `held` gives.
+struct Busy {
+    relay: Reference,
+    held: fn(&Request) -> Option<String>,
+    seen: Mutex<BTreeSet<String>>,
+}
+
+impl Wire for Busy {
+    fn send(&self, request: &Request) -> Result<Answer, String> {
+        if let Some(key) = (self.held)(request)
+            && self.seen.lock().unwrap().insert(key)
+        {
+            return Ok(too_fast(Some("4")));
+        }
+        self.relay.send(request)
+    }
+}
+
+/// The delay is longer than a wait, and than the life of the package that a check
+/// sees expire.
+#[test]
+fn a_delay_for_the_rate_is_no_fault() {
+    let held: [fn(&Request) -> Option<String>; 3] = [
+        |r| r.path.ends_with("/take").then(|| text(r)).filter(|t| t.contains(r#""device":"0505"#)),
+        |r| (r.path == "/v0/wait").then(|| text(r)).filter(|t| t.contains(":1")),
+        // What the wait is there to see.
+        |r| {
+            let again = r.authorization == Some("Bearer iag_first-again");
+            (r.method == "POST" && again).then(|| r.path.to_owned())
+        },
+    ];
+    std::thread::scope(|s| {
+        for held in held {
+            s.spawn(move || passes(&Busy { relay: reference(), held, seen: Mutex::default() }));
+        }
+    });
+}
+
+fn text(request: &Request) -> String {
+    String::from_utf8_lossy(request.body.unwrap_or_default()).into_owned()
 }
 
 /// A relay that refuses everything past a first path, and repeats the token.

@@ -16,7 +16,7 @@ use agora_contract::{
 };
 use serde::{Serialize, de::DeserializeOwned};
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, HashMap},
     sync::{Condvar, Mutex, MutexGuard},
     time::{Duration, Instant, SystemTime},
 };
@@ -47,8 +47,8 @@ struct State {
     logs: BTreeMap<LogId, Journal>,
     created: HashMap<(DeviceId, RequestId), (Audience, LogId)>,
     packages: BTreeMap<DeviceId, Vec<KeyPackage>>,
-    /// Every package that a device ever published.
-    published: HashSet<(DeviceId, Vec<u8>)>,
+    /// Every package that a device published, until it expires.
+    published: HashMap<(DeviceId, Vec<u8>), Number>,
     taken: HashMap<(DeviceId, RequestId), (DeviceId, KeyPackage)>,
 }
 
@@ -385,10 +385,13 @@ impl Reference {
         let mut state = self.state();
         let State { packages, published, .. } = &mut *state;
         let packages = packages.entry(who.device.clone()).or_default();
+        published.retain(|_, expires| *expires > now());
         for package in new.packages {
-            if !published.insert((who.device.clone(), package.package.as_bytes().to_vec())) {
+            let bytes = (who.device.clone(), package.package.as_bytes().to_vec());
+            if published.contains_key(&bytes) {
                 continue;
             }
+            published.insert(bytes, package.expires);
             if package.last_resort {
                 packages.retain(|p| !p.last_resort);
             }

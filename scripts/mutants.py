@@ -607,6 +607,7 @@ MUTANTS = [
     (REFERENCE, "Ok(journal) if journal.last() == *after => {}", "Ok(journal) if journal.last() <= *after => {}", "wait: it answers"),
     (REFERENCE, "Err(_) => ready.unavailable.push(log.clone()),", "Err(_) => {}", "logs: one that an account cannot read"),
     (REFERENCE, "ready.logs.insert(log.clone(), journal.last())", "ready.logs.insert(log.clone(), *after)", "wait: it answers"),
+    (REFERENCE, "Ok(journal) if journal.last() == *after => {}", "Ok(journal) if journal.last() == *after || !ready.logs.is_empty() => {}", "wait: it answers"),
     (REFERENCE, "if ready != Ready::default() || left.is_zero() {", "if true || left.is_zero() {", "wait: it ends"),
     (REFERENCE, "Duration::from_secs(self.limits.wait_seconds.get())", "Duration::from_secs(self.limits.wait_seconds.get() + 12)", "wait: it ends"),
     (REFERENCE, "        self.news.notify_all();\n        answer(&Appended", "        answer(&Appended", "wait: it answers"),
@@ -627,6 +628,7 @@ MUTANTS = [
     (REFERENCE, "Some(Audience::Organisation) => place != Some(&Role::ShutOut),", "Some(Audience::Organisation) => place.is_some_and(|r| *r != Role::ShutOut),", "access: a log open"),
     (REFERENCE, "if journal.audience.is_none() { Err(refuse(Code::NotAllowed)) } else { Ok(journal) }", "Ok(journal)", "directory: "),
     (REFERENCE, "None => true,\n            }", "None => who.administrator,\n            }", "directory: "),
+    (REFERENCE, "            payload: new.payload,\n        });", "            payload: if new.kind == Kind::Statement { agora_contract::ids::Payload::try_from(vec![0]).unwrap() } else { new.payload },\n        });", "directory: "),
 
     (REFERENCE, "packages.filter(|p| p.expires > now).partition", "packages.partition", "key packages: none after"),
     (REFERENCE, "partition(|p| p.last_resort)", "partition(|p| p.last_resort && now.get() == 0)", "key packages: each once"),
@@ -636,6 +638,7 @@ MUTANTS = [
     (REFERENCE, "answer(&Taken { account: owner.account.clone()", "answer(&Taken { account: who.account.clone()", "key packages: each once"),
     (REFERENCE, "package, last_resort: p.last_resort })", "package, last_resort: false })", "key packages: each once"),
     (REFERENCE, "let request = (who.device.clone(), take.request);", "let request = (take.device.clone(), take.request);", "key packages: each once"),
+    (REFERENCE, "let request = (who.device.clone(), take.request);", "let one = self.holders.values().find(|h| h.account == who.account).unwrap();\n        let request = (one.device.clone(), take.request);", "key packages: each once"),
     (REFERENCE, "\n            && package.expires > now\n", "\n", "key packages: none after"),
     (REFERENCE, "return if *device == take.device {", "return if true || *device == take.device {", "key packages: each once"),
     (REFERENCE, "        packages.retain(|p| p.expires > now);\n", "", "key packages: none after"),
@@ -666,7 +669,8 @@ MUTANTS = [
     (REFERENCE, "let account = self.colleague(who, account)?;\n        if account", "let Ok(account) = self.colleague(who, account) else { return Ok(None) };\n        if account", "access: anyone on the list"),
     (REFERENCE, "if !plain && !journal.administered(who) {", "if !plain && (!journal.administered(who) || role == Role::Member && account == who.account) {", "access: an administrator removes"),
     (REFERENCE, "        let packages = packages.entry(who.device.clone())", "        if new.packages.len() > 2 {\n            return Err(refuse(Code::Malformed));\n        }\n        let packages = packages.entry(who.device.clone())", "key packages: 64 at once"),
-    (REFERENCE, "as_bytes().to_vec())) {\n                continue;", "as_bytes().to_vec())) && false {\n                continue;", "key packages: 64 at once"),
+    (REFERENCE, "if published.contains_key(&bytes) {", "if false {", "key packages: 64 at once"),
+    (REFERENCE, "        published.retain(|_, expires| *expires > now());\n", "", "key packages: none after"),
     (REFERENCE, "\n            && package.expires > now\n", "\n            && package.expires > now\n            && !package.last_resort\n", "key packages: each once"),
 ]
 
