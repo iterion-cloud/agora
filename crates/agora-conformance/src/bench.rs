@@ -22,9 +22,9 @@ use std::{
 /// a server that lags is asked again.
 pub const PATIENCE: usize = 5;
 
-/// The time during which the relay had one request in hand. One that it refuses
-/// for the rate is sent again: that makes another trip, and the time between the
-/// two is in neither.
+/// The time during which the relay had one request in hand, up to its answer. One
+/// that it refuses for the rate is sent again: neither that trip nor the time
+/// before the next one is here, since no answer was due yet.
 #[derive(Clone, Copy)]
 pub struct Trip {
     left: Instant,
@@ -208,7 +208,7 @@ impl<'a> Bench<'a> {
         loop {
             let left = Instant::now();
             let answer = self.wire.send(r)?;
-            TRIPS.with_borrow_mut(|all| all.push(Trip { left, came: Instant::now() }));
+            let came = Instant::now();
             let reply = match answer.status {
                 200 => Reply::Body(answer.body),
                 204 if answer.body.is_empty() => Reply::Nothing,
@@ -225,6 +225,7 @@ impl<'a> Bench<'a> {
                 }
             };
             let Reply::Refused(Refusal { error_code: Code::RateExceeded, .. }) = &reply else {
+                TRIPS.with_borrow_mut(|all| all.push(Trip { left, came }));
                 return Ok(reply);
             };
             let delay = answer.retry_after.as_deref().and_then(delay);

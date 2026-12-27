@@ -578,6 +578,9 @@ fn positions(b: &Bench) -> Outcome {
     Ok(())
 }
 
+/// Whether what a wait is there for can be read already.
+type Seen<'a> = dyn Fn() -> bool + Sync + 'a;
+
 fn wait_answers(b: &Bench) -> Outcome {
     let (log, quiet) = (b.log(First, Audience::Members)?, b.log(First, Audience::Members)?);
     b.grant(First, &log, Second, "member")?;
@@ -609,9 +612,9 @@ fn wait_answers(b: &Bench) -> Outcome {
     // answer must not wait for the end. A relay may look only now and then, so a
     // wait of a second or two shows nothing.
     let most = (b.seat(First).limits.wait_seconds.get() as f64 / 2.0).max(2.0);
-    let during = |who: Seat, wait: Wait, act: &dyn Fn() -> Outcome| {
+    let during = |who: Seat, wait: Wait, act: &dyn Fn() -> Outcome, seen: &Seen| {
         let acted = AtomicBool::new(false);
-        let ((ready, trips), done) = thread::scope(|s| {
+        let ((ready, trips), done, shown) = thread::scope(|s| {
             let waiting = s.spawn(|| {
                 trips(|| {
                     loop {
@@ -626,22 +629,39 @@ fn wait_answers(b: &Bench) -> Outcome {
                 })
             });
             thread::sleep(Duration::from_millis(300));
+            // A relay can do the act long before it says so. Whoever reads meanwhile
+            // sees it done.
+            let witness = s.spawn(|| {
+                while !acted.load(SeqCst) {
+                    if seen() {
+                        return Some(Instant::now());
+                    }
+                    thread::sleep(Duration::from_millis(100));
+                }
+                None
+            });
             let done = act().map(|()| Instant::now());
             acted.store(true, SeqCst);
-            (waiting.join().expect("no check panics"), done)
+            let shown = witness.join().expect("no check panics");
+            (waiting.join().expect("no check panics"), done, shown)
         });
         // How long the relay had both in hand: the wait, and what it is there for.
         let done = done?;
-        let took = trips.iter().map(|trip| trip.after(done)).sum::<Duration>().as_secs_f64();
+        let there = shown.map_or(done, |shown| shown.min(done));
+        let took = trips.iter().map(|trip| trip.after(there)).sum::<Duration>().as_secs_f64();
         if took > most {
             return Err(format!("the wait answered {took:.1} s after there was something to say"));
         }
         ready
     };
-    let ready = during(First, wait(1), &|| b.fill(FirstAgain, &log, &[Kind::Checkpoint]))?;
+    let act = || b.fill(FirstAgain, &log, &[Kind::Checkpoint]);
+    let seen = || b.page(First, &log, 1).is_ok_and(|page| page.last.get() > 1);
+    let ready = during(First, wait(1), &act, &seen)?;
     same("an entry during the wait", ready, one(2))?;
     let alone = Wait { after: BTreeMap::from([(log.clone(), 2u8.into())]) };
-    let ready = during(Second, alone, &|| b.remove(First, &log, Second))?;
+    let act = || b.remove(First, &log, Second);
+    let seen = || b.unreadable(Second, &log).is_ok();
+    let ready = during(Second, alone, &act, &seen)?;
     same(
         "removed during the wait",
         ready,

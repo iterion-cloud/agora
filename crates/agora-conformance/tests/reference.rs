@@ -281,6 +281,47 @@ impl Wire for Tardy {
     }
 }
 
+/// A relay that takes its time, in seconds: to refuse a wait for the rate, to do
+/// what the wait is there to see, to say that it did, and to answer that wait.
+struct Slow {
+    relay: Reference,
+    /// The number that the wait names: 1 when an entry comes during it, 2 when an
+    /// access ends.
+    after: &'static str,
+    refuses: u64,
+    does: u64,
+    says: u64,
+    answers: u64,
+    seen: Mutex<BTreeSet<String>>,
+}
+
+impl Wire for Slow {
+    fn send(&self, request: &Request) -> Result<Answer, String> {
+        let sleep = |seconds| std::thread::sleep(std::time::Duration::from_secs(seconds));
+        let body = text(request);
+        let waits = request.path == "/v0/wait" && body.contains(self.after);
+        let first = waits && self.seen.lock().unwrap().insert(body);
+        if first && self.refuses > 0 {
+            sleep(self.refuses);
+            return Ok(too_fast(Some("0")));
+        }
+        let again = request.authorization == Some("Bearer iag_first-again");
+        let acts = (again && request.method == "POST" && request.path.ends_with("/entries"))
+            || (request.method == "DELETE" && request.path.contains("/access/"));
+        if acts {
+            sleep(self.does);
+        }
+        let answer = self.relay.send(request)?;
+        if acts {
+            sleep(self.says);
+        }
+        if first {
+            sleep(self.answers);
+        }
+        Ok(answer)
+    }
+}
+
 /// The checks on waits that fail, with what they say.
 fn faults(wire: &dyn Wire) -> Vec<(&'static str, String)> {
     let tokens = tokens();
@@ -300,17 +341,33 @@ fn a_wait_that_keeps_its_answer_or_comes_empty_is_a_fault() {
     let relay = Busy { relay: reference(), held, seen: Mutex::default() };
     let tardy = Tardy { relay, late: Mutex::default() };
     let hasty = Hasty(reference());
-    let (hasty, tardy) = std::thread::scope(|s| {
+    let slow = &|after, refuses, does, says, answers| {
+        let (relay, seen) = (reference(), Mutex::default());
+        faults(&Slow { relay, after, refuses, does, says, answers, seen })
+    };
+    let (hasty, silent, right, tardy) = std::thread::scope(|s| {
         let hasty = s.spawn(|| faults(&hasty));
+        let silent = [":1", ":2"].map(|after| s.spawn(move || slow(after, 0, 0, 4, 3)));
+        let right = [(":1", 3, 0, 0), (":2", 3, 0, 0), (":1", 0, 3, 0), (":1", 0, 0, 4)].map(
+            |(after, refuses, does, says)| s.spawn(move || slow(after, refuses, does, says, 0)),
+        );
         let tardy = faults(&tardy);
-        (hasty.join().unwrap(), tardy)
+        let right = right.map(|faults| faults.join().unwrap());
+        let silent = silent.map(|faults| faults.join().unwrap());
+        (hasty.join().unwrap(), silent, right, tardy)
     });
     let names = |faults: &[(&'static str, String)]| faults.iter().map(|f| f.0).collect::<Vec<_>>();
-    println!("{hasty:?}\n{tardy:?}");
+    println!("{hasty:?}\n{tardy:?}\n{silent:?}\n{right:?}");
     let waits =
         ["wait: it ends empty when nothing comes", "wait: it answers when another number is there"];
     assert_eq!(names(&hasty), waits);
     assert_eq!(names(&tardy), waits[1..]);
+    // It does the act at once, says so four seconds later, and has kept the answer
+    // to the wait for three of them.
+    assert_eq!(silent.map(|faults| names(&faults)), [&waits[1..]; 2]);
+    // Slow to refuse, to do the act, or to say that it did: none of these keeps an
+    // answer that is due.
+    assert!(right.iter().all(Vec::is_empty), "{right:?}");
 }
 
 fn text(request: &Request) -> String {
