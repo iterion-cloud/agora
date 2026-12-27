@@ -44,6 +44,9 @@ change it. A setting that names a channel keeps its identifier beside the name.
 | An agent, `public` | Any device of the directory | None |
 | An agent, `internal` or `restricted` | None | None |
 
+- **Any member lets in a device of an administrator**, an agent included, whatever the class.
+  The policy already names that person. Someone who lost their only device comes back that
+  way, with the one that their recovery code let into the directory.
 - **An agent never has the rights of its owner**, not even when its owner is an administrator.
 - Any member can remove a device that a `revocation` shut out, when it came before in this log.
   No policy takes that right away.
@@ -57,7 +60,9 @@ change it. A setting that names a channel keeps its identifier beside the name.
 by any member. To keep a person out, revoke them, or change the class.
 
 The log of a `public` channel has the audience `organisation` on the relay, and the others
-have `members`. That list protects no content: the group does.
+have `members`. That list protects no content: the group does. **A log keeps its audience**, so
+a policy moves a channel between `internal` and `restricted`, never into `public` or out of
+it: that takes another channel.
 
 ## Changing the policy
 
@@ -90,8 +95,9 @@ nothing after the last:
 **The policy in force before the change judges it**, for its additions, its removals and the
 policy it brings. The new policy judges the next one.
 
-The first policy comes with the group, signed too. A newcomer takes it from the member who
-lets it in, like the rest of the group.
+The policy of a group comes with it. A newcomer takes it from the member who lets it in, like
+the rest of the group, and checks its signature under the `authority` key that the directory
+gave to `by`. That device may be revoked since, and its owner no longer an administrator.
 
 ## What is refused
 
@@ -103,11 +109,13 @@ first that applies in this order:
 | `adds` | The author may not let one of these devices in |
 | `removes` | The author may not remove one of these devices |
 | `rights` | The change brings a policy, and its author is not a device of an administrator |
-| `framing` | Not the list above |
 | `format` | Another version: the first field starts with `agora.policy/`. **The client pauses** |
+| `framing` | Not the list above |
 | `malformed` | Not strict JSON, or a field that is missing, null, or not of its type |
-| `signer` | `by` is not the author of the change |
+| `signer` | `by` is not the author of the change; for the first policy, not a person's device |
 | `channel` | The policy of another channel |
+| `class` | It goes into `public`, or out of it |
+| `admins` | None of its administrators has a device in the group once the change is made |
 | `replaces` | Not written to take the place of the policy in force |
 | `signature` | Not 4627 bytes, or it does not hold |
 | `unknown` | A field that this version does not know. **The client pauses** |
@@ -132,4 +140,5 @@ revoked it, the devices let in are in the directory.
   something read in a `restricted` channel goes to a wider one.
 - Nothing here proves where a key runs, nor which model reads.
 - When every administrator is revoked, nobody can change the policy any more. Naming two
-  avoids that.
+  avoids that. One who hands over names someone who is there, or lets them in by the same
+  change.

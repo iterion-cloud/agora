@@ -1049,6 +1049,7 @@ fn channels() {
         authority: Option<Vec<Piece>>,
         adds: Vec<Someone>,
         removes: Vec<Removed>,
+        staying: Vec<Someone>,
         policy: Option<Vec<Piece>>,
         verdict: String,
         pauses: bool,
@@ -1060,8 +1061,14 @@ fn channels() {
         may: bool,
     }
     #[derive(Deserialize)]
+    struct Known {
+        device: DeviceId,
+        authority: Vec<Piece>,
+    }
+    #[derive(Deserialize)]
     struct Channel {
         name: String,
+        known: Vec<Known>,
         policy: Vec<Piece>,
         opens: String,
         digest: Digest,
@@ -1072,9 +1079,13 @@ fn channels() {
     let mut reasons = BTreeSet::new();
     for channel in vectors::<Vec<Channel>>("channels.json") {
         let name = &channel.name;
-        let opened = InForce::open(&joined(channel.policy));
+        let known: Vec<_> =
+            channel.known.into_iter().map(|k| (k.device, joined(k.authority))).collect();
+        let authority = |id: &DeviceId| known.iter().find(|k| k.0 == *id).map(|k| k.1.clone());
+        let opened = InForce::open(&joined(channel.policy), authority, toy);
         let verdict = opened.as_ref().map_or_else(|e| e.as_str(), |_| "ok");
         failures.same(name, "opens", verdict, &channel.opens);
+        reasons.insert(channel.opens);
         let Ok(mut now) = opened else { continue };
         failures.same(name, "digest", now.digest, channel.digest);
         for (i, w) in channel.writes.into_iter().enumerate() {
@@ -1095,6 +1106,7 @@ fn channels() {
             let adds: Vec<_> = step.adds.into_iter().map(Someone::owner).collect();
             let removes: Vec<_> =
                 step.removes.into_iter().map(|r| (r.owner.owner(), r.revoked)).collect();
+            let staying: Vec<_> = step.staying.into_iter().map(Someone::owner).collect();
             let content = step.policy.map(joined);
             let change = Change {
                 author: &step.author,
@@ -1104,6 +1116,7 @@ fn channels() {
                     .iter()
                     .map(|(owner, revoked)| Leaver { owner, revoked: *revoked })
                     .collect(),
+                staying: staying.iter().collect(),
                 policy: content.as_deref(),
             };
             let (verdict, pauses) = match now.judge(&change, toy) {
@@ -1116,7 +1129,7 @@ fn channels() {
                     );
                     if let Some(new) = new {
                         // A newcomer reads in the group what this change put there.
-                        let opened = InForce::open(content.as_deref().unwrap());
+                        let opened = InForce::open(content.as_deref().unwrap(), authority, toy);
                         failures.same(name, &format!("{what}, opened"), opened, Ok(new.clone()));
                         now = new;
                     }
@@ -1142,7 +1155,9 @@ fn channels() {
 fn a_policy_is_written_whole() {
     let channel = &vectors::<Vec<Value>>("channels.json")[0];
     let content = joined(serde_json::from_value(channel["policy"].clone()).unwrap());
-    let read = InForce::open(&content).unwrap();
+    let key: Vec<Piece> = serde_json::from_value(channel["known"][0]["authority"].clone()).unwrap();
+    let key = joined(key);
+    let read = InForce::open(&content, |_| Some(key.clone()), toy).unwrap();
     let mut failures = Failures::default();
     let bytes = read.policy.write().unwrap();
     let signature = &content[content.len() - frame::SIGNATURE_BYTES..];

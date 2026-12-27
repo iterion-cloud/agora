@@ -971,37 +971,40 @@ RUNS = {"desk": "ada", "phone": "ada", "server": "bot", "bob desk": "bob", "bob 
 
 class Channel:
     """The policy of a channel, and the changes of its group one after another."""
-    def __init__(self, name, writers="everyone", first=None, opens="ok", writes=None, **options):
+    def __init__(self, name, writers="everyone", first=None, opens="ok", writes=None, signed="desk/authority", size=4627, **options):
         text = json.dumps(policy(writers, **options), separators=(",", ":")).encode()
         self.name, self.first, self.opens, self.writes, self.steps = name, first, opens, writes or {}, []
-        if first is None: self.first = self.sealed(text, "desk/authority")
+        if first is None: self.first = self.sealed(text, signed, size)
         self.start = self.digest = hashlib.sha384(fields("agora.policy/0 policy", text)).hexdigest()
 
     def sealed(self, text, k, size=4627):
         signature = {**toy(key(k), fields("agora.policy/0 policy", text)), "size": size}
         return [b64(fields("agora.policy/0", text) + size.to_bytes(8, "big")), signature]
 
-    def change(self, author, verdict="ok", adds=(), removes=(), revoked=(), new=None, k=None, size=4627, content=None, pauses=False):
-        """`new`: a policy, or its bytes. `k`: the key that signs it."""
+    def change(self, author, verdict="ok", adds=(), removes=(), revoked=(), new=None, k=None, size=4627, content=None, pauses=False, staying=("ada", "bob", "bot", "bob bot")):
+        """`new`: a policy, or its bytes. `k`: the key that signs it. `staying`:
+        whose devices the group holds after the change."""
         if new is not None:
             text = new if isinstance(new, bytes) else json.dumps(new, separators=(",", ":")).encode()
             content = self.sealed(text, k or author + "/authority", size)
             if verdict == "ok": self.digest = hashlib.sha384(fields("agora.policy/0 policy", text)).hexdigest()
         self.steps.append({"author": who(author), "owner": OWNERS[RUNS[author]], "authority": None if "server" in author else [key(author + "/authority")],
-                           "adds": [OWNERS[a] for a in adds], "removes": [{"owner": OWNERS[r], "revoked": r in revoked} for r in removes],
+                           "adds": [OWNERS[a] for a in adds], "removes": [{"owner": OWNERS[r], "revoked": r in revoked} for r in removes], "staying": [OWNERS[s] for s in staying],
                            "policy": content, "verdict": verdict, "pauses": pauses, "digest": self.digest})
         return self
 
     def done(self):
-        return {"name": self.name, "policy": self.first, "opens": self.opens, "digest": self.start, "writes": [{"owner": OWNERS[k], "may": v} for k, v in self.writes.items()], "steps": self.steps}
+        # What the directory says of the devices that sign a policy.
+        known = [{"device": who(d), "authority": [key(d + "/authority")]} for d in ("desk", "phone", "bob desk")]
+        return {"name": self.name, "known": known, "policy": self.first, "opens": self.opens, "digest": self.start, "writes": [{"owner": OWNERS[k], "may": v} for k, v in self.writes.items()], "steps": self.steps}
 
 
 def channel_cases():
     # Who lets whom in: an administrator, their agent, someone else, theirs.
     c = Channel("channel, restricted: who lets in")
-    c.change("desk", adds=["eve", "eve bot", "bob"]).change("server", "adds", adds=["bob"]).change("server", "adds", adds=["ada"]).change("server", "adds", adds=["bot"])
+    c.change("desk", adds=["eve", "eve bot", "bob"]).change("server", "adds", adds=["bob"]).change("server", adds=["ada"]).change("server", "adds", adds=["bot"])
     c.change("bob desk", "adds", adds=["eve"]).change("bob desk", "adds", adds=["bot"]).change("bob desk", adds=["bob", "bob bot"]).change("bob desk", "adds", adds=["bob", "eve"])
-    yield c.change("bob server", "adds", adds=["bob"]).change("bob server", "adds", adds=["bob bot"]).change("bob server", "adds", adds=["eve"]).done()
+    yield c.change("bob server", "adds", adds=["bob"]).change("bob server", "adds", adds=["bob bot"]).change("bob server", "adds", adds=["eve"]).change("bob desk", adds=["ada"]).change("bob server", "adds", adds=["ada", "bot"]).done()
     c = Channel("channel, internal: who lets in", **{"class": "internal"})
     c.change("desk", adds=["eve", "eve bot"]).change("server", "adds", adds=["bob"]).change("bob desk", adds=["eve", "bot", "bob"])
     yield c.change("bob server", "adds", adds=["bob"]).change("bob server", "adds", adds=["eve"]).done()
@@ -1027,8 +1030,21 @@ def channel_cases():
     c.change("bob desk", adds=["eve"], removes=["ada"], new=policy("people", admins=["bob"], by="bob desk", replaces=c.digest))
     c.change("desk", "adds", adds=["eve"]).change("desk", "rights", new=policy(replaces=c.digest))
     yield c.change("bob desk", "replaces", new=policy("people", admins=["bob"], by="bob desk", replaces=old)).done()
-    c = Channel("channel, a class that closes behind its author", admins=["ada", "bob"], **{"class": "public"})
+    c = Channel("channel, a class that closes behind its author", admins=["ada", "bob"], **{"class": "internal"})
     yield c.change("desk", adds=["eve"], new=policy(replaces=c.digest)).change("bob desk", "adds", adds=["eve"]).change("server", "adds", adds=["eve"]).done()
+    c = Channel("channel, a class that opens", **{"class": "restricted"})
+    yield c.change("desk", new=policy(replaces=c.digest, **{"class": "internal"})).change("bob desk", adds=["eve"]).done()
+    c = Channel("channel, no way into public", **{"class": "internal"})
+    yield c.change("desk", "class", new=policy(replaces=c.digest, **{"class": "public"})).done()
+    c = Channel("channel, no way out of public", **{"class": "public"})
+    yield c.change("desk", "class", new=policy(replaces=c.digest)).change("desk", new=policy("people", replaces=c.digest, **{"class": "public"})).done()
+    # Someone who administers has to be there.
+    c = Channel("channel, an administrator hands over")
+    gone = policy(admins=["eve"], replaces=c.digest)
+    c.change("desk", "admins", new=gone).change("desk", "admins", new=gone, adds=["eve bot"], staying=["ada", "bob", "eve bot"]).change("desk", "admins", new=policy(admins=["bot"], replaces=c.digest))
+    yield c.change("desk", new=gone, adds=["eve"], staying=["ada", "bob", "eve"]).done()
+    c = Channel("channel, one administrator there is enough")
+    yield c.change("desk", new=policy(admins=["eve", "ada"], replaces=c.digest)).done()
     c = Channel("channel, a new name")
     yield c.change("phone", new=policy(by="phone", replaces=c.digest, name="new-name")).change("desk", new=policy(replaces=c.digest)).done()
 
@@ -1057,6 +1073,7 @@ def channel_cases():
     c.change("bob desk", "adds", adds=["eve"], removes=["ada"], new=b"[]").change("bob desk", "removes", removes=["ada"], new=b"[]").change("bob desk", "rights", new=b"[]")
     c.change("desk", "malformed", new={**fine, "by": who("phone"), "class": 1}).change("desk", "signer", new={**fine, "by": who("phone"), "channel": who("another")})
     c.change("desk", "channel", new=policy("people", channel=who("another"))).change("desk", "replaces", new=policy("people"), k="desk")
+    c.change("desk", "channel", new=policy("people", channel=who("another"), **{"class": "public"})).change("desk", "class", new=policy(admins=["eve"], **{"class": "public"})).change("desk", "admins", new=policy(admins=["eve"]))
     yield c.change("desk", "signature", new={**fine, "later": 1}, size=4626).done()
 
     c = Channel("channel, a policy with spaces")
@@ -1068,8 +1085,13 @@ def channel_cases():
     for name, first, opens in (
             ("another format", [b64(fields("agora.frame/0", text, bytes(4627)))], "framing"), ("a later version", [b64(fields("agora.policy/1", text, bytes(4627)))], "format"),
             ("no signature", [b64(fields("agora.policy/0", text))], "framing"), ("nothing", [], "framing"), ("an empty list", [b64(fields("agora.policy/0", b"[]", bytes(4627)))], "malformed"),
-            ("a field of a later version", [b64(fields("agora.policy/0", json.dumps(policy(later=1)).encode(), bytes(4627)))], "unknown")):
+            ("a field of a later version", [b64(fields("agora.policy/0", json.dumps(policy(later=1)).encode()) + (4627).to_bytes(8, "big")), toy(key("desk/authority"), fields("agora.policy/0 policy", json.dumps(policy(later=1)).encode()))], "unknown")):
         yield Channel(f"channel, opened with {name}", first=first, opens=opens).done()
+    for name, opens, options in (("a short signature", "signature", {"size": 4626}), ("a long signature", "signature", {"size": 4628}), ("the key that signs all day", "signature", {"signed": "desk"}),
+                                 ("the policy of someone unknown", "signer", {"by": "eve desk", "signed": "eve desk/authority"}), ("the policy of an agent", "signer", {"by": "server", "signed": "server/authority"}),
+                                 ("a later field and a wrong signature", "signature", {"later": 1, "signed": "desk"})):
+        yield Channel(f"channel, opened with {name}", opens=opens, **options).done()
+    yield Channel("channel, opened long after its administrator left", admins=["bob"]).change("bob desk", adds=["eve"]).done()
 
 
 def case(names, name, extra, doc, verdict, blind=None, reads_as=None):

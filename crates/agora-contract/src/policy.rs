@@ -108,9 +108,11 @@ impl Policy {
         matches!(owner, Owner::Person(p) if self.admins.contains(p))
     }
 
-    /// Whether the author may let this device in.
+    /// Whether the author may let this device in. The one of an administrator
+    /// always comes back: the policy already says that they belong here.
     pub fn lets_in(&self, author: &Owner, newcomer: &Owner) -> bool {
         self.administers(author)
+            || self.administers(newcomer)
             || match author {
                 Owner::Person(p) => p == newcomer.person() || self.class != Class::Restricted,
                 Owner::Agent(..) => self.class == Class::Public,
@@ -139,6 +141,8 @@ pub struct Change<'a> {
     pub device: &'a Device,
     pub adds: Vec<&'a Owner>,
     pub removes: Vec<Leaver<'a>>,
+    /// Whose devices the group holds once the change is made.
+    pub staying: Vec<&'a Owner>,
     /// The content of the extension, when the change brings another one.
     pub policy: Option<&'a [u8]>,
 }
@@ -159,10 +163,19 @@ pub struct InForce {
 }
 
 impl InForce {
-    /// The policy of a group that this device creates or is let into.
-    pub fn open(content: &[u8]) -> Result<Self, Rejected> {
-        let (bytes, _) = unseal(content)?;
-        Ok(Self { policy: Policy::read(bytes)?, digest: sha384(&Policy::to_sign(bytes)) })
+    /// The policy of a group that this device is let into. `authority` gives the
+    /// key named so of a person's device, revoked since or not.
+    pub fn open(
+        content: &[u8],
+        authority: impl Fn(&DeviceId) -> Option<Vec<u8>>,
+        holds: impl Fn(&[u8], &[u8], &[u8]) -> bool,
+    ) -> Result<Self, Rejected> {
+        let (bytes, signature) = unseal(content)?;
+        let (policy, known) = Policy::parse(bytes)?;
+        let key = authority(&policy.by).ok_or(Rejected::Signer)?;
+        Self::confirmed(policy, known, bytes, |signed| {
+            signature.len() == SIGNATURE_BYTES && holds(&key, signed, signature)
+        })
     }
 
     /// Whether the change may be made under this policy, and the one it puts in
@@ -194,17 +207,35 @@ impl InForce {
         if policy.channel != self.policy.channel {
             return Err(Rejected::Channel);
         }
+        if (policy.class == Class::Public) != (self.policy.class == Class::Public) {
+            return Err(Rejected::Class);
+        }
+        if !change.staying.iter().any(|owner| policy.administers(owner)) {
+            return Err(Rejected::Admins);
+        }
         if policy.replaces != Some(self.digest) {
             return Err(Rejected::Replaces);
         }
+        Self::confirmed(policy, known, bytes, |signed| {
+            signature.len() == SIGNATURE_BYTES && holds(key, signed, signature)
+        })
+        .map(Some)
+    }
+
+    fn confirmed(
+        policy: Policy,
+        known: bool,
+        bytes: &[u8],
+        holds: impl Fn(&[u8]) -> bool,
+    ) -> Result<Self, Rejected> {
         let signed = Policy::to_sign(bytes);
-        if signature.len() != SIGNATURE_BYTES || !holds(key, &signed, signature) {
+        if !holds(&signed) {
             return Err(Rejected::Signature);
         }
         if !known {
             return Err(Rejected::Unknown);
         }
-        Ok(Some(Self { policy, digest: sha384(&signed) }))
+        Ok(Self { policy, digest: sha384(&signed) })
     }
 }
 
@@ -230,16 +261,21 @@ pub enum Rejected {
     Removes,
     /// The author is not a device of an administrator, and brings a policy.
     Rights,
-    /// Not the list that holds a policy.
-    Framing,
     /// Another version of the format.
     Format,
+    /// Not the list that holds a policy.
+    Framing,
     /// Not strict JSON, or a field missing, null or not of its type.
     Malformed,
-    /// Confirmed on another device than the one that makes the change.
+    /// Confirmed on another device than the one that makes the change, or on
+    /// one that the directory does not give to a person.
     Signer,
     /// The policy of another channel.
     Channel,
+    /// Into `public` or out of it: the log keeps the audience it was made with.
+    Class,
+    /// None of its administrators has a device in the group.
+    Admins,
     /// Not written to take the place of the policy in force.
     Replaces,
     /// A signature that does not hold.
@@ -249,15 +285,17 @@ pub enum Rejected {
 }
 
 impl Rejected {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 13] = [
         Self::Adds,
         Self::Removes,
         Self::Rights,
-        Self::Framing,
         Self::Format,
+        Self::Framing,
         Self::Malformed,
         Self::Signer,
         Self::Channel,
+        Self::Class,
+        Self::Admins,
         Self::Replaces,
         Self::Signature,
         Self::Unknown,
@@ -279,6 +317,8 @@ impl Rejected {
             Self::Malformed => "malformed",
             Self::Signer => "signer",
             Self::Channel => "channel",
+            Self::Class => "class",
+            Self::Admins => "admins",
             Self::Replaces => "replaces",
             Self::Signature => "signature",
             Self::Unknown => "unknown",
