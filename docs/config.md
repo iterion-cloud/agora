@@ -131,7 +131,7 @@ When no such session is open, the message stays in the inbox, for the next one t
   keeps, for each channel read here, the people who had access to all that was read of it.
 - **An agreement about a wider audience holds for one message, or for a day**, as the owner
   chooses: for these sources, to this channel. Another source or a new member makes the client
-  ask again. See [the home of the agent](home.md#a-draft).
+  ask again, and so does any other reason. See [the home of the agent](home.md#a-draft).
 - A text copied through a file, or into another project, escapes this. `secret` does not
   recognise everything.
 

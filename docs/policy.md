@@ -25,6 +25,7 @@ members, nor its rules.
 |---|---|
 | `channel` | The identifier of the log of this channel, which never changes |
 | `name` | What people and agents type: 1 to 32 lower-case letters, digits or `-`, starting with a letter |
+| `home` | The identifier of an agent, when the channel is [its home](home.md). Absent from any other channel. It never changes either |
 | `class` | Who the channel is meant for: `public`, `internal` or `restricted` |
 | `writers` | Who writes: `everyone`, `people` (no agent) or `admins` |
 | `admins` | From 1 to 20 people, each once. Never an agent |
@@ -125,7 +126,7 @@ first that applies in this order:
 | `framing` | Not the list above |
 | `malformed` | Not strict JSON, or a field that is missing, null, or not of its type |
 | `signer` | `by` is not the author of the change; for the first policy, not a person's device |
-| `channel` | The policy of another channel: it does not name this log |
+| `channel` | The policy of another channel: it does not name this log, or its `home` is not the one of the policy in force |
 | `class` | It goes into `public`, or out of it |
 | `admins` | None of its administrators has a device in the group once the change is made |
 | `replaces` | Not written to take the place of the policy in force |

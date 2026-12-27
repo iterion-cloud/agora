@@ -164,10 +164,16 @@
       "properties": {
         "channel": { "$ref": "#/$defs/Id" },
         "kind": { "enum": ["note", "question", "action"] },
-        "why": { "enum": ["wider_audience", "first_contact", "secret", "always"] },
+        "why": {
+          "description": "Every reason that holds.",
+          "type": "array",
+          "items": { "enum": ["wider_audience", "first_contact", "secret", "always"] },
+          "minItems": 1,
+          "uniqueItems": true
+        },
         "sources": { "type": "array", "items": { "$ref": "#/$defs/Id" }, "maxItems": 64, "uniqueItems": true }
       },
-      "if": { "properties": { "why": { "const": "wider_audience" } } },
+      "if": { "properties": { "why": { "contains": { "const": "wider_audience" } } } },
       "then": { "required": ["sources"], "properties": { "sources": { "minItems": 1 } } },
       "else": { "properties": { "sources": { "maxItems": 0 } } }
     },

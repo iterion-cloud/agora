@@ -256,7 +256,7 @@ RECEIPT = {**NOTE, "kind": "receipt", "body": {"of": OTHER, "state": "read"}}
 ALONE = {k: v for k, v in NOTE.items() if k != "session"}
 CONFIGURATION = {**ALONE, "kind": "configuration", "body": {"active": b64(b"the list of agora.config/0")}}
 STOP = {**ALONE, "kind": "stop"}
-DRAFT = {**NOTE, "kind": "draft", "body": {"channel": ID["log"], "kind": "note", "why": "wider_audience", "sources": [ID["log2"]]}}
+DRAFT = {**NOTE, "kind": "draft", "body": {"channel": ID["log"], "kind": "note", "why": ["wider_audience"], "sources": [ID["log2"]]}}
 APPROVAL = {**ALONE, "kind": "approval", "body": {"of": OTHER, "scope": "once", "signature": b64(b"signature")}}
 DECLINE = {**ALONE, "kind": "decline", "body": {"of": OTHER}}
 AUTHOR = "who wrote it comes from the key, not from the document"
@@ -445,10 +445,15 @@ def message_cases():
     for k in ("question", "action"): yield f"draft of {k}", a, with_(DRAFT, body__kind=k), ok
     yield "draft of a claim", a, with_(DRAFT, body__kind="claim"), "body"
     for w in ("first_contact", "secret", "always"):
-        yield f"draft held for {w}", a, with_(DRAFT, body__why=w, body__sources=drop), ok
-        yield f"draft held for {w}, with sources", a, with_(DRAFT, body__why=w), "body"
-    yield "draft held for secret, no source, said", a, with_(DRAFT, body__why="secret", body__sources=[]), ok, None, with_(DRAFT, body__why="secret", body__sources=drop)
-    yield "draft held for a reason that is not known", a, with_(DRAFT, body__why="mood", body__sources=drop), "body"
+        yield f"draft held for {w}", a, with_(DRAFT, body__why=[w], body__sources=drop), ok
+        yield f"draft held for {w}, with sources", a, with_(DRAFT, body__why=[w]), "body"
+    yield "draft held for secret, no source, said", a, with_(DRAFT, body__why=["secret"], body__sources=[]), ok, None, with_(DRAFT, body__why=["secret"], body__sources=drop)
+    yield "draft held for every reason", a, with_(DRAFT, body__why=["always", "secret", "wider_audience", "first_contact"]), ok
+    yield "draft held for two reasons, one a wider audience, no source", a, with_(DRAFT, body__why=["secret", "wider_audience"], body__sources=drop), "body"
+    yield "draft held for nothing", a, with_(DRAFT, body__why=[], body__sources=drop), "body"
+    for how, why in (("the same reason twice", ["wider_audience", "secret", "wider_audience"]), ("one reason, not in a list", "wider_audience"), ("a reason that is null", ["wider_audience", None])):
+        yield f"draft held for {how}", a, with_(DRAFT, body__why=why), "body"
+    yield "draft held for a reason that is not known", a, with_(DRAFT, body__why=["wider_audience", "mood"]), "body"
     yield "draft for a wider audience, no source", a, with_(DRAFT, body__sources=[]), "body"
     yield "draft, 64 sources", a, with_(DRAFT, body__sources=[f"{i:032x}" for i in range(64)]), ok
     yield "draft, 65 sources", a, with_(DRAFT, body__sources=[f"{i:032x}" for i in range(65)]), "body"
@@ -1015,6 +1020,8 @@ def policy_cases():
     yield "policy, 21 administrators", {**whole, "admins": [who(str(i)) for i in range(21)]}, bad
     yield "policy, an administrator given twice", {**whole, "admins": [who("ada"), who("bob"), who("ada")]}, bad
     for k in ("channel", "by", "replaces"): yield f"policy, short {k}", {**whole, k: whole[k][1:]}, bad
+    yield "policy, the home of an agent", {**whole, "home": who("bot")}, ok
+    for how, v in (("null", None), ("short", who("bot")[1:]), ("not text", 7)): yield f"policy, home {how}", {**whole, "home": v}, bad
     yield "policy, short administrator", {**whole, "admins": [who("ada")[1:]]}, bad
     for n in ("a", "a" * 32, "x2-3", "a-"): yield f"policy, named {n!r}", {**whole, "name": n}, ok
     for n in ("", "a" * 33, "Release", "2x", "-a", "release room", "équipe", "a\n"): yield f"policy, not named {n!r}", {**whole, "name": n}, bad
@@ -1119,10 +1126,16 @@ def channel_cases():
     c.change("desk", "signature", new=fine, size=4626).change("desk", "signature", new=fine, size=4628).change("desk", "signature", new=fine, k="desk").change("desk", "signature", new=fine, k="bob desk/authority")
     c.change("desk", "signature", content=[b64(fields("agora.policy/0", text) + (4627).to_bytes(8, "big")), toy(key("desk/authority"), text)])
     c.change("desk", "signature", content=[b64(fields("agora.policy/0", text) + (4627).to_bytes(8, "big")), toy(key("desk/authority"), fields("agora.policy/0", text))])
+    c.change("desk", "channel", new={**fine, "home": who("bot")})
     c.change("desk", "malformed", new=b"[]").change("desk", "malformed", new={**fine, "admins": []})
     c.change("desk", "framing", content=[b64(b"policy")]).change("desk", "framing", content=[b64(fields("agora.frame/0", text, bytes(4627)))])
     c.change("desk", "framing", content=[b64(fields("agora.policy/0", text))]).change("desk", "framing", content=[b64(fields("agora.policy/0", text, bytes(4627)) + b"x")])
     yield c.change("desk", new=fine).done()
+
+    c = Channel("channel, a home stays the one of its agent", home=who("bot"))
+    kept = policy("people", replaces=c.digest, home=who("bot"))
+    c.change("desk", "channel", new={k: v for k, v in kept.items() if k != "home"}).change("desk", "channel", new={**kept, "home": who("ada bot")})
+    yield c.change("desk", new=kept).done()
 
     c = Channel("channel, policies of a later version")
     fine = policy("people", replaces=c.digest)
@@ -1537,14 +1550,15 @@ def home_cases():
 
 def home_policy_cases():
     """Whether a channel is the home of an agent: its policy, and who is there."""
-    home = policy(channel=who("bot"), name="helper")
+    home = policy(home=who("bot"), name="helper")
     there = ("ada", "bot")
     for name, change, members, is_home in (("its owner and it", {}, there, True), ("its owner alone", {}, ("ada",), True), ("another name", {"name": "ada"}, there, True),
-                                           ("another channel", {"channel": CHANNEL}, there, False), ("the home of another agent", {"channel": who("bob bot")}, there, False),
+                                           ("another channel", {"channel": who("another")}, there, True), ("no agent named", {"home": None}, there, False),
+                                           ("no agent named, its identifier for a channel", {"home": None, "channel": who("bot")}, there, False), ("the home of another agent", {"home": who("bob bot")}, there, False),
                                            ("internal", {"class": "internal"}, there, False), ("where only people write", {"writers": "people"}, there, False),
                                            ("another administrator", {"admins": [who("bob")]}, there, False), ("a second administrator", {"admins": [who("ada"), who("bob")]}, there, False),
                                            ("someone else in it", {}, (*there, "bob"), False), ("another agent in it", {}, (*there, "bob bot"), False), ("another agent of the owner in it", {}, (*there, "ada bot"), False)):
-        yield {"name": f"home of an agent, {name}", "agent": who("bot"), "owner": who("ada"), "policy": {**home, **change}, "members": [OWNERS[m] for m in members], "home": is_home}
+        yield {"name": f"home of an agent, {name}", "agent": who("bot"), "owner": who("ada"), "policy": {k: v for k, v in {**home, **change}.items() if v is not None}, "members": [OWNERS[m] for m in members], "home": is_home}
 
 
 def approval_cases():

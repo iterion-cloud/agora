@@ -8,9 +8,12 @@ they are asked goes through it. The rules are in `crates/agora-contract/src/conf
 
 ## Which channel it is
 
-**Its `channel` is the identifier of the agent.** So every machine finds it, and nobody can
-choose another one for it. It is a home when [its policy](policy.md) says all of this:
+**Its [policy](policy.md) names the agent, in `home`.** So every machine that is let in knows
+whose home it is, and the name stays with the channel for good. Its `channel` is drawn like
+any other, so a message of one home is never taken for one of another. It is the home of the
+agent when its policy says all of this:
 
+- `home` is the identifier of the agent;
 - `class` is `restricted`, and `writers` is `everyone`;
 - `admins` holds the owner of the agent, by the directory, and nobody else;
 - every device in the group belongs to that owner or to that agent. Another agent of the same
@@ -66,7 +69,7 @@ the same configuration, whatever came to it first.
 ### After a restore
 
 [The log of the home is gone](policy.md#when-the-log-is-gone) with the others. A device of the
-owner opens the home again, lets in every device of the owner and of the agent, and confirms the
+owner opens a new home, lets in every device of the owner and of the agent, and confirms the
 configuration in the same gesture: what was confirmed before names a position of the old log.
 
 **An agent that is in two homes is stopped.** Two devices of the owner may each have opened one.
@@ -83,8 +86,8 @@ of the message to send. The body says the rest:
 |---|---|
 | `channel` | The identifier of the channel it would go to |
 | `kind` | `note`, `question` or `action` |
-| `why` | `wider_audience`, `first_contact`, `secret`, or `always` when the owner asks to see everything |
-| `sources` | For `wider_audience`, and only then: from 1 to 64 channels, each once, that were read and that someone in `channel` had no access to |
+| `why` | Every reason to ask, each once, at least one: `wider_audience`, `first_contact`, `secret`, and `always` when the owner asks to see everything |
+| `sources` | With `wider_audience`, and never without it: from 1 to 64 channels, each once, that were read and that someone in `channel` had no access to |
 
 - **An approval is signed.** The signature is the one of the key named `authority` in
   [the directory](directory.md), which signs only what its owner has just confirmed. The key
@@ -94,19 +97,22 @@ of the message to send. The body says the rest:
   `agora.message/0 approval`, the identifier of the agent as text, `scope` as text, and the
   SHA-384 of the message that carries the draft, byte for byte. So it is about one draft of one
   agent, with the text and the channel that the owner saw.
-- **`scope` is `once` or `day`.** `once` lets this draft go, and nothing else. `day` is offered for
-  a wider audience only. It also lets the next messages go without asking, for 24 hours from the
-  time of its entry, while all of this holds: they go to the same channel, what they draw on is
-  among the `sources` of this draft, nobody is in the channel who was not there when the draft was
-  written, and no stop and no other configuration came since. Only the machine that wrote the
-  draft applies it: the others do not know who was there. For a draft held for another reason,
-  `day` is worth `once`.
+- **`scope` is `once` or `day`.** Both let this draft go, whatever held it, and `once` does
+  nothing else. `day` is offered when `wider_audience` is among the reasons.
+- **A day answers one question: the wider audience.** For 24 hours from the time of the entry,
+  that reason holds no other message while all of this is true: it goes to the same channel, what
+  it draws on is among the `sources` of this draft, nobody is in the channel who was not there
+  when the draft was written, and no stop and no other configuration came since. **Any other
+  reason is looked at for each message, and makes a new draft**: what looks like a secret, a first
+  contact, or a `send: ask`, such as the one that the file of a project asked for in the meantime.
+- Only the machine that wrote the draft applies a day: the others do not know who was there. For
+  a draft whose `why` does not hold `wider_audience`, `day` is worth `once`.
 - An approval counts when its author is a device of the owner and the signature holds. Any
   other counts for nothing: `signer`, then `signature`, as [for a configuration](config.md#what-is-refused).
 - **The first answer in the log holds**: an `approval` that counts, or a `decline` of the owner.
 - **The machine that wrote the draft sends the message**, and no other does. If it is gone, the
   draft stays, and the owner sees that nothing left.
 - **An approval lifts an "ask", never a "never".** Before it sends, the machine looks at the
-  limits and at the members of the channel again. When someone came in since, it writes a new
-  draft for the wider audience.
+  limits and at the members of the channel again. When it finds a reason to ask that the draft did
+  not give, or someone who came in since, it writes a new draft.
 - A stop holds the drafts back, those that were approved too. They go on with the agent.

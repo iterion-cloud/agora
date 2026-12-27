@@ -2,7 +2,7 @@
 
 use crate::{
     Fields,
-    harness::{Held, Sent},
+    harness::{Held, Reasons, Sent},
     ids::{AgentId, Harness, LogId, MessageId, Model, Number, Payload, PersonId, Session},
     json, present,
     relay::sha384,
@@ -277,9 +277,9 @@ pub struct Configuration {
 pub struct Draft {
     pub channel: LogId,
     pub kind: Sent,
-    pub why: Held,
-    /// For [`Held::WiderAudience`] and nothing else: the channels read here that
-    /// someone in `channel` had no access to, each once.
+    pub why: Reasons,
+    /// With [`Held::WiderAudience`] and never without it: the channels read here
+    /// that someone in `channel` had no access to, each once.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub sources: Vec<LogId>,
 }
@@ -288,7 +288,7 @@ pub struct Draft {
 struct RawDraft {
     channel: LogId,
     kind: Sent,
-    why: Held,
+    why: Reasons,
     #[serde(default)]
     sources: Vec<LogId>,
 }
@@ -296,8 +296,8 @@ struct RawDraft {
 impl TryFrom<RawDraft> for Draft {
     type Error = &'static str;
     fn try_from(r: RawDraft) -> Result<Self, Self::Error> {
-        if (r.why == Held::WiderAudience) == r.sources.is_empty() {
-            return Err("sources go with a wider audience, and with nothing else");
+        if r.why.contains(&Held::WiderAudience) == r.sources.is_empty() {
+            return Err("sources go with a wider audience, and never without it");
         }
         let each_once = r.sources.iter().collect::<BTreeSet<_>>().len() == r.sources.len();
         if r.sources.len() > SOURCES || !each_once {
@@ -321,8 +321,9 @@ pub struct Approval {
 pub enum Scope {
     /// This draft.
     Once,
-    /// This one, and for a day those that take the same sources, or fewer, to
-    /// the same channel, while nobody came in.
+    /// This one. And for a day, a wider audience is no reason to hold those that
+    /// take the same sources, or fewer, to the same channel, while nobody came
+    /// in. Any other reason still holds them.
     Day,
 }
 

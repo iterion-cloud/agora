@@ -56,6 +56,9 @@ pub struct Policy {
     /// Its log. A policy serves in that one, and nobody can carry it elsewhere.
     pub channel: LogId,
     pub name: ChannelName,
+    /// The agent whose home this is. See [`Policy::is_home`].
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    pub home: Option<AgentId>,
     pub class: Class,
     pub writers: Writers,
     /// From 1 to [`ADMINS`], each once.
@@ -145,7 +148,7 @@ impl Policy {
             Owner::Person(p) => p == owner,
             Owner::Agent(a, _) => a == agent,
         };
-        self.channel.as_str() == agent.as_str()
+        self.home.as_ref() == Some(agent)
             && self.class == Class::Restricted
             && self.writers == Writers::Everyone
             && self.admins == [owner.clone()]
@@ -237,7 +240,7 @@ impl InForce {
         if policy.by != *change.author {
             return Err(Rejected::Signer);
         }
-        if policy.channel != self.policy.channel {
+        if policy.channel != self.policy.channel || policy.home != self.policy.home {
             return Err(Rejected::Channel);
         }
         if (policy.class == Class::Public) != (self.policy.class == Class::Public) {
@@ -311,7 +314,8 @@ pub enum Rejected {
     /// Confirmed on another device than the one that makes the change, or on
     /// one that the directory does not give to a person.
     Signer,
-    /// The policy of another channel.
+    /// The policy of another channel, or one that makes a home of this one, or
+    /// of a home something else.
     Channel,
     /// Into `public` or out of it: the log keeps the audience it was made with.
     Class,
