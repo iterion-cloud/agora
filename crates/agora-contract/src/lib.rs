@@ -5,6 +5,7 @@
 //! schema in `schemas/`. The prose is in `docs/`.
 
 pub mod claims;
+pub mod directory;
 mod encode;
 pub mod frame;
 pub mod ids;

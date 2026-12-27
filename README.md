@@ -22,6 +22,7 @@ The formats written so far, at version 0, which may still break:
 
 - [`agora.relay/0`](docs/relay.md): what a client and a relay say to each other.
 - [`agora.frame/0`](docs/frame.md): what an entry of a log holds, and what its author signs.
+- [`agora.directory/0`](docs/directory.md): which key speaks for whom in an organisation.
 - [`agora.message/0`](docs/message.md): what a message holds once decrypted.
 
 `devbox run -- task check` runs every check.

@@ -4,8 +4,12 @@
 use agora_contract::{
     Malformed,
     claims::{Claims, Effect, Holder},
+    directory::{self, Checkpoint, Directory, Line, Statement},
     frame::{self, Envelope, Frame, Header},
-    ids::{AccountId, AgentId, Digest, Harness, LogId, Model, Number, Payload, PersonId, Session},
+    ids::{
+        AccountId, AgentId, DeviceId, Digest, EntryNumber, Harness, LogId, Model, Number, Payload,
+        PersonId, Session,
+    },
     message::{Content, Identity, Introduction, Language, Message, Reference, Rejected, tidy},
     relay::{self, BadPage, Chain, Cursor, Entry, Kind, Progress},
 };
@@ -145,8 +149,15 @@ fn loosened(node: &Value, at: &str, names: bool) -> Vec<(String, Value)> {
 
 /// These rules repeat what the ones beside them already refuse, for people and
 /// for the programs that write types from a schema. No document tells them apart.
-const SAID_TWICE: [&str; 4] =
-    ["/$defs/Address/type", "/$defs/Reference/type", "/properties/text/type", "/required/kind"];
+const SAID_TWICE: [(&str, &str); 7] = [
+    ("agora.message.0.json", "/$defs/Address/type"),
+    ("agora.message.0.json", "/$defs/Reference/type"),
+    ("agora.message.0.json", "/properties/text/type"),
+    ("agora.message.0.json", "/required/kind"),
+    ("agora.relay.0.json", "/required/kind"),
+    ("agora.directory.0.json", "/$defs/Revocation/type"),
+    ("agora.directory.0.json", "/required/kind"),
+];
 
 /// A rule that no vector needs could leave the schema unseen.
 fn every_rule_counts(name: &str, vectors_of: &str) {
@@ -169,7 +180,7 @@ fn every_rule_counts(name: &str, vectors_of: &str) {
     let mut failures = Failures::default();
     for (rule, less) in loosened(&whole, "", false) {
         let noticed = want.iter().any(|(of, want)| verdicts(&less, of) != *want);
-        let want = !SAID_TWICE.contains(&rule.as_str());
+        let want = !SAID_TWICE.contains(&(name, rule.as_str()));
         failures.same(&format!("{name}{rule}"), "noticed", noticed, want);
     }
     failures.done();
@@ -188,6 +199,11 @@ fn every_rule_counts_in_the_message_schema() {
 #[test]
 fn every_rule_counts_in_the_frame_schema() {
     every_rule_counts("agora.frame.0.json", "frame-headers.json");
+}
+
+#[test]
+fn every_rule_counts_in_the_directory_schema() {
+    every_rule_counts("agora.directory.0.json", "directory-lines.json");
 }
 
 /// Whether the types and one part of a schema agree on a text.
@@ -267,7 +283,14 @@ fn every_character_of_a_short_text() {
     let kind = |s: &str| message_with(|note| note["kind"] = s.into());
     type Reads = fn(&str) -> bool;
     let frame = "agora.frame.0.json";
-    let cases: [(&str, &str, Reads, &str); 11] = [
+    let directory = "agora.directory.0.json";
+    let signer = |s: &str| directory::Signer::try_from(s.to_owned()).is_ok();
+    let cases: [(&str, &str, Reads, &str); 16] = [
+        (directory, "/$defs/Id", shape::<LogId>, "0123456789abcdef0123456789abcdef"),
+        (directory, "/$defs/Digest", |s| Digest::try_from(s.to_owned()).is_ok(), DIGEST),
+        (directory, "/$defs/Signers/items", signer, "0123456789abcdef0123456789abcdef"),
+        (directory, "/$defs/Signers/items", signer, "organisation"),
+        (directory, "/$defs/Signers/items", signer, "recovery"),
         (relay, "/$defs/Id", shape::<LogId>, "0123456789abcdef0123456789abcdef"),
         (message, "/$defs/Id", shape::<PersonId>, "0123456789abcdef0123456789abcdef"),
         (relay, "/$defs/Digest", |s| Digest::try_from(s.to_owned()).is_ok(), DIGEST),
@@ -478,7 +501,8 @@ fn frame_headers() {
 #[serde(untagged)]
 enum Piece {
     Base64(String),
-    Repeat { byte: u8, times: usize },
+    Byte { byte: u8, times: usize },
+    Repeat { repeat: String, size: usize },
 }
 
 fn joined(pieces: Vec<Piece>) -> Vec<u8> {
@@ -486,7 +510,10 @@ fn joined(pieces: Vec<Piece>) -> Vec<u8> {
         .into_iter()
         .flat_map(|p| match p {
             Piece::Base64(b) => STANDARD.decode(b).unwrap(),
-            Piece::Repeat { byte, times } => vec![byte; times],
+            Piece::Byte { byte, times } => vec![byte; times],
+            Piece::Repeat { repeat, size } => {
+                STANDARD.decode(repeat).unwrap().into_iter().cycle().take(size).collect()
+            }
         })
         .collect()
 }
@@ -621,6 +648,165 @@ fn no_frame_leaves_that_readers_would_ignore() {
     let draft = envelope(2).draft(&change, content("frame, change")).unwrap();
     let short = draft.seal(&[7; frame::SIGNATURE_BYTES - 1]).err().map(|e| e.as_str());
     failures.same("draft, a short signature", "refused", short, Some("signature"));
+    failures.done();
+}
+
+#[test]
+fn directory_lines() {
+    let schema = schema("agora.directory.0.json");
+    let mut failures = Failures::default();
+    for case in vectors::<Vec<Case>>("directory-lines.json") {
+        let of = case.of.as_deref().unwrap();
+        let validator = jsonschema::draft202012::new(
+            &json!({ "$ref": format!("#/$defs/{of}"), "$defs": schema["$defs"] }),
+        )
+        .unwrap();
+        case.check_schema(&validator, &mut failures);
+        match Line::read(&case.bytes()) {
+            Ok(line) => {
+                failures.same(&case.name, "types", "ok", &case.verdict);
+                let back = serde_json::from_slice(&line.write()).unwrap();
+                case.check_meaning(&back, &mut failures);
+            }
+            Err(e) => failures.same(&case.name, "types", e.as_str(), &case.verdict),
+        }
+    }
+    failures.done();
+}
+
+/// Not a signature: a digest of the key and of what is signed, repeated. The
+/// vectors hold the same, so a reader that checks another key or other bytes
+/// sees it fail.
+fn toy(key: &[u8], signed: &[u8], signature: &[u8]) -> bool {
+    let digest = directory::fingerprint(&[key, signed].concat());
+    signature.iter().eq(digest.as_bytes().iter().cycle().take(signature.len()))
+}
+
+/// Whole directories, line after line.
+#[test]
+fn directories() {
+    #[derive(Deserialize)]
+    struct Step {
+        kind: Kind,
+        device: Option<DeviceId>,
+        payload: Vec<Piece>,
+        verdict: String,
+        settled: bool,
+        lines: Number,
+        digest: Digest,
+        standing: BTreeSet<DeviceId>,
+    }
+    #[derive(Deserialize)]
+    struct History {
+        name: String,
+        organisation: Digest,
+        log: LogId,
+        steps: Vec<Step>,
+    }
+    let entry = |number: usize, kind, payload: Vec<u8>| -> Entry {
+        let cites = json!({ "number": 0, "digest": DIGEST });
+        serde_json::from_value(json!({ "number": number, "time": 1, "device": "0".repeat(32),
+            "request": "0".repeat(32), "kind": kind, "cites": cites,
+            "payload": STANDARD.encode(payload) }))
+        .unwrap()
+    };
+    let mut failures = Failures::default();
+    let mut reasons = BTreeSet::new();
+    for history in vectors::<Vec<History>>("directory.json") {
+        let name = &history.name;
+        let mut directory = Directory::new(history.organisation, history.log);
+        let mut standing: Vec<(EntryNumber, BTreeSet<DeviceId>)> = Vec::new();
+        let mut everyone = BTreeSet::new();
+        for (i, step) in history.steps.into_iter().enumerate() {
+            let mut entry = entry(i + 1, step.kind, joined(step.payload));
+            entry.device = step.device.unwrap_or(entry.device);
+            let what = format!("line {}", i + 1);
+            let before = standing.last().map(|(_, s)| s.clone()).unwrap_or_default();
+            let read = directory.read(&entry, toy);
+            let verdict = read.as_ref().map_or_else(|e| e.as_str(), |_| "ok");
+            failures.same(name, &what, verdict, &step.verdict);
+            failures.same(name, &format!("{what}, settled"), directory.settled(), step.settled);
+            let want = Checkpoint { lines: step.lines, digest: step.digest };
+            failures.same(name, &format!("{what}, digest"), directory.checkpoint(), want);
+            if let Ok(Statement::Revocation(_)) = read {
+                let gone: BTreeSet<_> = directory.revoked_by(entry.number).cloned().collect();
+                let want = before.difference(&step.standing).cloned().collect();
+                failures.same(name, &format!("{what}, revokes"), gone, want);
+            }
+            everyone.extend(step.standing.iter().cloned());
+            standing.push((entry.number, step.standing));
+            reasons.insert(step.verdict);
+        }
+        // The answer about a number stays the same, whatever came later.
+        for (at, want) in standing {
+            let there = |id: &&DeviceId| directory.device(id, at).is_some();
+            let got = everyone.iter().filter(there).cloned().collect();
+            failures.same(name, &format!("devices at line {}", at.get()), got, want);
+        }
+        let now = directory.checkpoint();
+        failures.same(name, "digest after", directory.digest_after(now.lines), Some(now.digest));
+    }
+    for r in directory::Rejected::ALL {
+        assert!(reasons.contains(r.as_str()), "no line is refused as {}", r.as_str());
+    }
+    failures.done();
+}
+
+/// What a device is known for, and a line written the way it was read.
+#[test]
+fn a_directory_answers() {
+    let history = &vectors::<Vec<Value>>("directory.json")[0];
+    let organisation: Digest = serde_json::from_value(history["organisation"].clone()).unwrap();
+    let log: LogId = serde_json::from_value(history["log"].clone()).unwrap();
+    let mut directory = Directory::new(organisation, log);
+    let mut failures = Failures::default();
+    let steps = history["steps"].as_array().unwrap();
+    for (i, step) in steps.iter().enumerate() {
+        let payload = joined(serde_json::from_value(step["payload"].clone()).unwrap());
+        let mut fields = Vec::new();
+        let mut rest = &payload[..];
+        while !rest.is_empty() {
+            let (len, more) = rest.split_first_chunk::<8>().unwrap();
+            let (field, more) = more.split_at(u64::from_be_bytes(*len) as usize);
+            fields.push(field);
+            rest = more;
+        }
+        let entry: Entry = serde_json::from_value(json!({ "number": i + 1, "time": 1,
+            "device": "0".repeat(32), "request": "0".repeat(32), "kind": "statement",
+            "cites": { "number": 0, "digest": DIGEST }, "payload": STANDARD.encode(&payload) }))
+        .unwrap();
+        directory.read(&entry, toy).unwrap();
+        let line = Line::read(fields[1]).unwrap();
+        failures.same("a line written again", "bytes", &line.write()[..], fields[1]);
+        let cut = fields.len() - line.by.len();
+        let sealed = Line::seal(&line.write(), &fields[2..cut], &fields[cut..]);
+        failures.same("a line sealed again", "payload", sealed.as_bytes(), &payload[..]);
+        let last = EntryNumber::try_from(i as u64 + 1).unwrap();
+        let device = |id: &DeviceId| directory.device(id, last).unwrap();
+        match line.statement {
+            Statement::Person { person, own, .. } | Statement::Device { person, own, .. } => {
+                let d = device(&own.device);
+                failures.same("a person's device", "owner", d.owner.person(), &person);
+                failures.same("a person's device", "level", d.level, Some(own.level));
+                let keys = [Some(d.key.clone()), d.authority.clone()];
+                let named = keys.map(|k| k.map(|k| directory::fingerprint(&k)));
+                failures.same(
+                    "a person's device",
+                    "keys",
+                    named,
+                    [own.key, own.authority].map(Some),
+                );
+            }
+            Statement::Agent { agent, person, device: id, key } => {
+                let d = device(&id);
+                let owner = directory::Owner::Agent(agent, person);
+                failures.same("an agent's device", "owner", &d.owner, &owner);
+                failures.same("an agent's device", "key", directory::fingerprint(&d.key), key);
+                failures.same("an agent's device", "authority", &d.authority, &None);
+            }
+            _ => {}
+        }
+    }
     failures.done();
 }
 
@@ -798,7 +984,12 @@ fn the_prose_is_complete() {
         assert!(prose.contains(&row), "docs/message.md lacks {row}");
     }
     // Readers name the first reason that applies: the order is part of the format.
-    let prose = file("../../docs/frame.md");
-    let rows = frame::Rejected::ALL.map(|r| prose.find(&format!("| `{}` | ", r.as_str())));
-    assert!(rows.iter().all(Option::is_some) && rows.is_sorted(), "docs/frame.md: {rows:?}");
+    let ordered = |page: &str, reasons: &[&str]| {
+        let whole = file(page);
+        let (_, prose) = whole.split_once("## What is refused").unwrap();
+        let rows: Vec<_> = reasons.iter().map(|r| prose.find(&format!("| `{r}` | "))).collect();
+        assert!(rows.iter().all(Option::is_some) && rows.is_sorted(), "{page}: {rows:?}");
+    };
+    ordered("../../docs/frame.md", &frame::Rejected::ALL.map(frame::Rejected::as_str));
+    ordered("../../docs/directory.md", &directory::Rejected::ALL.map(directory::Rejected::as_str));
 }

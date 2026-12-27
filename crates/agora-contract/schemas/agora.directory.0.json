@@ -1,0 +1,96 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/iterion-cloud/agora/main/crates/agora-contract/schemas/agora.directory.0.json",
+  "title": "agora.directory/0",
+  "description": "The lines of an organisation's directory, one definition per kind. An unknown field is ignored, and signed all the same. docs/directory.md says who may sign what, and what a line needs from those before it.",
+  "$defs": {
+    "Id": { "type": "string", "pattern": "^[0-9a-f]{32}$" },
+    "Digest": { "type": "string", "pattern": "^[0-9a-f]{96}$" },
+    "Number": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+    "Signers": {
+      "description": "In the order of the signatures.",
+      "type": "array",
+      "items": { "type": "string", "pattern": "^(organisation|recovery|[0-9a-f]{32})$" }
+    },
+    "Level": { "enum": ["shared", "separate"] },
+    "Organisation": {
+      "type": "object",
+      "required": ["kind", "by", "key", "log"],
+      "properties": {
+        "kind": { "const": "organisation" },
+        "by": { "$ref": "#/$defs/Signers" },
+        "key": { "$ref": "#/$defs/Digest" },
+        "log": { "$ref": "#/$defs/Id" },
+        "restorers": {
+          "description": "After a restore: every device named so far to post the earlier lines, the last one in charge.",
+          "type": "array",
+          "items": { "$ref": "#/$defs/Id" }
+        }
+      }
+    },
+    "Person": {
+      "type": "object",
+      "required": ["kind", "by", "person", "device", "level", "key", "authority", "recovery"],
+      "properties": {
+        "kind": { "const": "person" },
+        "by": { "$ref": "#/$defs/Signers" },
+        "person": { "$ref": "#/$defs/Id" },
+        "device": { "$ref": "#/$defs/Id" },
+        "level": { "$ref": "#/$defs/Level" },
+        "key": { "$ref": "#/$defs/Digest" },
+        "authority": { "$ref": "#/$defs/Digest" },
+        "recovery": { "$ref": "#/$defs/Digest" }
+      }
+    },
+    "Device": {
+      "type": "object",
+      "required": ["kind", "by", "person", "device", "level", "key", "authority"],
+      "properties": {
+        "kind": { "const": "device" },
+        "by": { "$ref": "#/$defs/Signers" },
+        "person": { "$ref": "#/$defs/Id" },
+        "device": { "$ref": "#/$defs/Id" },
+        "level": { "$ref": "#/$defs/Level" },
+        "key": { "$ref": "#/$defs/Digest" },
+        "authority": { "$ref": "#/$defs/Digest" },
+        "recovery": { "$ref": "#/$defs/Digest" }
+      }
+    },
+    "Agent": {
+      "type": "object",
+      "required": ["kind", "by", "agent", "person", "device", "key"],
+      "properties": {
+        "kind": { "const": "agent" },
+        "by": { "$ref": "#/$defs/Signers" },
+        "agent": { "$ref": "#/$defs/Id" },
+        "person": { "$ref": "#/$defs/Id" },
+        "device": { "$ref": "#/$defs/Id" },
+        "key": { "$ref": "#/$defs/Digest" }
+      }
+    },
+    "Revocation": {
+      "description": "Of a person, an agent or a device: exactly one.",
+      "type": "object",
+      "required": ["kind", "by"],
+      "properties": {
+        "kind": { "const": "revocation" },
+        "by": { "$ref": "#/$defs/Signers" },
+        "person": { "$ref": "#/$defs/Id" },
+        "agent": { "$ref": "#/$defs/Id" },
+        "device": { "$ref": "#/$defs/Id" }
+      },
+      "oneOf": [{ "required": ["person"] }, { "required": ["agent"] }, { "required": ["device"] }]
+    },
+    "Checkpoint": {
+      "type": "object",
+      "required": ["kind", "by", "log", "lines", "digest"],
+      "properties": {
+        "kind": { "const": "checkpoint" },
+        "by": { "$ref": "#/$defs/Signers" },
+        "log": { "$ref": "#/$defs/Id" },
+        "lines": { "$ref": "#/$defs/Number" },
+        "digest": { "$ref": "#/$defs/Digest" }
+      }
+    }
+  }
+}

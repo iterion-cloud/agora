@@ -344,7 +344,7 @@ impl Chain {
     }
 }
 
-fn sha384(bytes: &[u8]) -> Digest {
+pub(crate) fn sha384(bytes: &[u8]) -> Digest {
     let out: [u8; 48] = Sha384::digest(bytes).into();
     out.into()
 }

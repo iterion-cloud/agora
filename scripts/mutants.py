@@ -3,10 +3,12 @@
 
 A mutant is caught when a vector whose name holds the expected text fails. A
 mutant that does not compile, or that fails on something else, is an error of
-this list. The schemas have their own test, `every_rule_counts`. Nothing is written outside a temporary directory and `target/`.
+this list. The schemas have their own test, `every_rule_counts`. Nothing is
+written outside a temporary directory and `target/`.
 
 `--shard 1/3` runs one third of the list, with a build directory of its own, so
-that three runs can go side by side.
+that three runs can go side by side. `--only directory` keeps the rules of one
+source file.
 """
 import functools, os, pathlib, shutil, subprocess, sys, tempfile
 
@@ -14,8 +16,8 @@ print = functools.partial(print, flush=True)
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 CRATE = "crates/agora-contract/"
-SRC = {n: CRATE + f"src/{n}.rs" for n in ("ids", "relay", "message", "encode", "json", "claims", "frame")}
-IDS, RELAY, MESSAGE, ENCODE, JSON, CLAIMS, FRAME = SRC.values()
+SRC = {n: CRATE + f"src/{n}.rs" for n in ("ids", "relay", "message", "encode", "json", "claims", "frame", "directory")}
+IDS, RELAY, MESSAGE, ENCODE, JSON, CLAIMS, FRAME, DIRECTORY = SRC.values()
 DENY = "#[serde(deny_unknown_fields)]\n"
 
 MUTANTS = [
@@ -23,6 +25,7 @@ MUTANTS = [
     (ENCODE, "self.0.extend_from_slice(&(field.len() as u64).to_be_bytes());", "", "chain, entry"),
     (ENCODE, "bytes.is_empty().then_some(out)", "Some(out)", "frame, a byte after the signature"),
     (ENCODE, "rest.split_at_checked(usize::try_from(u64::from_be_bytes(*len)).ok()?)", "Some(rest.split_at(usize::try_from(u64::from_be_bytes(*len)).ok()?.min(rest.len())))", "frame, a signature one byte short"),
+    (ENCODE, "let (field, rest) = first(bytes)?;", "let Some((field, rest)) = first(bytes) else { break };", "directory, payloads that are not a line"),
 
     (JSON, "std::str::from_utf8(bytes).map_err(|e| Malformed(e.to_string()))?", "&String::from_utf8_lossy(bytes)", "appended, invalid UTF-8 in an ignored field"),
     (JSON, "if out.contains_key(&key) {", "if false {", "wait, a log given twice"),
@@ -207,6 +210,131 @@ MUTANTS = [
     (FRAME, "if entry.kind != Kind::Note {", "if false {", "note reader, given a change"),
     (FRAME, "if !entry.payload.as_bytes().starts_with(&PRIVATE_MESSAGE) {", "if false {", "frame, note that is a public message"),
     (FRAME, "data.strip_prefix(&bound[..])", "data.get(bound.len()..)", "frame, note encrypted for another log"),
+
+    *[(DIRECTORY, f'deserialize_with = "present", skip_serializing_if = "Option::is_none")]\n    {f}', f'skip_serializing_if = "Option::is_none")]\n    {f}', v) for f, v in (
+        ("recovery: Option<Digest>", "line, device, recovery null"), ("person: Option<PersonId>", "line, revocation of an agent, person null"),
+        ("agent: Option<AgentId>", "line, revocation of a person, agent null"), ("device: Option<DeviceId>", "line, revocation of a person, device null"))],
+    (DIRECTORY, "(Some(p), None, None) => Target::Person(p)", "(Some(p), _, None) => Target::Person(p)", "line, revocation of a person and an agent"),
+    (DIRECTORY, "(Some(p), None, None) => Target::Person(p)", "(Some(p), None, _) => Target::Person(p)", "line, revocation of a person and a device"),
+    (DIRECTORY, "(None, Some(a), None) => Target::Agent(a)", "(None, Some(a), _) => Target::Agent(a)", "line, revocation of an agent and a device"),
+    (DIRECTORY, "_ => return Err(Rejected::Unknown)", "_ => return Err(Rejected::Malformed)", "directory, payloads that are not a line"),
+    (DIRECTORY, "if entry.kind != Kind::Statement {", "if false {", "directory, payloads that are not a line"),
+    (DIRECTORY, "if format != FORMAT.as_bytes() {", "if false {", "directory, payloads that are not a line"),
+    (DIRECTORY, "if ours { Rejected::Format } else { Rejected::Framing }", "if ours { Rejected::Format } else { Rejected::Format }", "directory, payloads that are not a line"),
+    (DIRECTORY, "if ours { Rejected::Format } else { Rejected::Framing }", "if ours { Rejected::Framing } else { Rejected::Framing }", "directory, payloads that are not a line"),
+    (DIRECTORY, "if fields.len() != attached.len() + line.by.len() {", "if fields.len() < attached.len() + line.by.len() {", "directory, payloads that are not a line"),
+    (DIRECTORY, "if fields.len() != attached.len() + line.by.len() {", "if fields.len() < attached.len() || fields.len() > attached.len() + line.by.len() {", "directory, payloads that are not a line"),
+    (DIRECTORY, "key.len() == KEY_BYTES && ", "", "directory, keys that are not the ones named"),
+    (DIRECTORY, " && name.is_none_or(|name| fingerprint(key) == name)", "", "directory, keys that are not the ones named"),
+    (DIRECTORY, "signature.len() == SIGNATURE_BYTES && ", "", "directory, signatures that do not hold"),
+    (DIRECTORY, "signature.len() == SIGNATURE_BYTES && holds(key, &signed, signature)", "signature.len() == SIGNATURE_BYTES", "directory, signatures that do not hold"),
+    (DIRECTORY, "signers.iter().zip(signatures).all(holds)", "signers.iter().zip(signatures).any(holds)", "directory, signatures that do not hold"),
+    (DIRECTORY, "vec![Some(own.key), Some(own.authority)]", "vec![Some(own.authority), Some(own.key)]", "directory, keys that are not the ones named"),
+    (DIRECTORY, "Fields::new(LINE).bytes(organisation.as_bytes()).bytes(line)", "Fields::new(LINE).bytes(line)", "directory, people, an agent and a second device"),
+    (DIRECTORY, "Fields::new(LINE).bytes(organisation.as_bytes()).bytes(line)", "Fields::new(LINE).bytes(organisation.as_bytes())", "directory, people, an agent and a second device"),
+    (DIRECTORY, 'LINE: &str = "agora.directory/0 line"', 'LINE: &str = "agora.directory/0"', "directory, people, an agent and a second device"),
+
+    # Who signs what.
+    (DIRECTORY, "(Statement::Organisation { .. }, [Signer::Organisation])", "(Statement::Organisation { .. }, [_])", "directory, an organisation signed by a device"),
+    *[(DIRECTORY, "(Statement::Person { .. } | Statement::Checkpoint { .. }, [Signer::Organisation])", f"(Statement::Person {{ .. }}, {a}) | (Statement::Checkpoint {{ .. }}, {b})", f"directory, refused: {v}") for a, b, v in (
+        ("[_]", "[Signer::Organisation]", "a person by a device"), ("[_]", "[Signer::Organisation]", "a person by a recovery code"),
+        ("[Signer::Organisation, ..]", "[Signer::Organisation]", "a person by the organisation and a device"),
+        ("[Signer::Organisation]", "[_]", "a checkpoint by a device"))],
+    (DIRECTORY, "            (Statement::Revocation(_), [Signer::Organisation]) => organisation(),\n", "", "directory, a device revoked by the organisation"),
+    (DIRECTORY, "Target::Person(_) => None,", "Target::Person(p) => Some(p),", "directory, refused: a revocation of a person by themselves"),
+    (DIRECTORY, "self.agents.get(a).map(|(p, _)| p)", "self.agents.get(a).map(|_| person)", "directory, refused: a revocation of someone else's agent"),
+    (DIRECTORY, "self.devices.get(d).map(|d| d.owner.person())", "self.devices.get(d).map(|_| person)", "directory, refused: a revocation by someone else"),
+    (DIRECTORY, "if whose == Some(person) {", "if whose.is_none_or(|w| w == person) {", "directory, revocations of what is not there"),
+    (DIRECTORY, "if whose == person { Ok", "if true { Ok", "directory, refused: an agent by someone else"),
+    (DIRECTORY, "if whose == person && level == Level::Separate {", "if level == Level::Separate {", "directory, refused: a device by the separate one of someone else"),
+    (DIRECTORY, "if whose == person && level == Level::Separate {", "if whose == person {", "directory, refused: a device by a shared one"),
+    (DIRECTORY, "(Statement::Device { person, recovery: Some(_), .. }, [Signer::Recovery])", "(Statement::Device { person, .. }, [Signer::Recovery])", "directory, refused: a device by the code, without a new one"),
+    (DIRECTORY, "if known == Some(fingerprint(code)) {", "if known.is_some() {", "directory, refused: a device by the code of someone else"),
+    (DIRECTORY, "if known == Some(fingerprint(code)) {", "if self.keys.contains(&fingerprint(code)) {", "directory, refused: a device by the first code, replaced since"),
+    (DIRECTORY, "Statement::Device { person, recovery: Some(_), .. },\n", "Statement::Device { person, .. },\n", "directory, refused: a device by two members, without a new code"),
+    (DIRECTORY, "[Signer::Device(one), Signer::Device(two)],", "[Signer::Device(one), Signer::Device(two), ..],", "directory, refused: a device by three members"),
+    (DIRECTORY, "if a != b && earlier(a)", "if earlier(a)", "directory, refused: a device by one member twice"),
+    (DIRECTORY, "a != b && earlier(a) &&", "a != b &&", "directory, refused: a device by two members, the first came later"),
+    (DIRECTORY, "self.people[id].at < p.at", "self.people[id].at <= p.at", "directory, refused: a device by its own person"),
+    (DIRECTORY, " && earlier(b) {", " {", "directory, refused: a device by two members, the second came later"),
+    (DIRECTORY, "is_none_or(|p| self.people[id].at < p.at)", "is_none_or(|p| self.people[id].at != p.at)", "directory, two members that the organisation has just invented"),
+    (DIRECTORY, "self.devices.get(id).filter(|d| d.revoked.is_none()).ok_or", "self.devices.get(id).ok_or", "directory, a device revoked by itself"),
+    (DIRECTORY, "self.devices.get(id).filter(|d| d.revoked.is_none()).ok_or", "self.devices.get(id).ok_or", "directory, two members, one of them revoked"),
+
+    # What has a place after the lines before.
+    (DIRECTORY, "self.people.get(person).is_some_and(|p| !p.revoked);", "self.people.contains_key(person);", "directory, a person revoked"),
+    (DIRECTORY, "self.people.get(person).is_some_and(|p| !p.revoked);", "self.people.get(person).is_none_or(|p| !p.revoked);", "directory, two members for a stranger"),
+    (DIRECTORY, "        let fields = encode::all(rest).ok_or(Rejected::Framing)?;\n        let line = Line::read(bytes)?;\n", "        let line = Line::read(bytes)?;\n        let fields = encode::all(rest).ok_or(Rejected::Framing)?;\n", "directory, the first reason that applies"),
+    (DIRECTORY, "let new = each_once && keys", "let new = keys", "directory, identifiers and keys that served"),
+    (DIRECTORY, "each_once && keys.iter().all(|k| !self.keys.contains(k))", "each_once", "directory, identifiers and keys that served"),
+    (DIRECTORY, "let new = each_once && ids", "let new = ids", "directory, identifiers that served in another role"),
+    (DIRECTORY, "each_once && ids.iter().all(|id| !self.ids.contains(*id))", "each_once", "directory, identifiers and keys that served"),
+    (DIRECTORY, "*key != self.organisation || ", "", "directory, the line of another organisation"),
+    (DIRECTORY, " || *log != self.log", "", "directory, the first line of an earlier directory"),
+    (DIRECTORY, "unused(&[person.as_str(), own.device.as_str()])?;", "unused(&[person.as_str()])?;", "directory, identifiers and keys that served"),
+    (DIRECTORY, "unused(&[person.as_str(), own.device.as_str()])?;", "unused(&[own.device.as_str()])?;", "directory, identifiers and keys that served"),
+    (DIRECTORY, "unused(&[person.as_str(), own.device.as_str()])?;", "unused(&[person.as_str()])?;\n                unused(&[own.device.as_str()])?;", "directory, identifiers that served in another role"),
+    (DIRECTORY, "                unused(&[own.device.as_str()])?;\n                let mut keys", "                let mut keys", "directory, identifiers and keys that served"),
+    (DIRECTORY, "whose == person => unused(&[device.as_str()])?,", "whose == person => {}", "directory, identifiers that served in another role"),
+    (DIRECTORY, "_ => unused(&[agent.as_str(), device.as_str()])?,", "_ => unused(&[device.as_str()])?,", "directory, identifiers that served in another role"),
+    (DIRECTORY, "_ => unused(&[agent.as_str(), device.as_str()])?,", "_ => unused(&[agent.as_str()])?,", "directory, identifiers and keys that served"),
+    (DIRECTORY, "fresh(&[own.key, own.authority, *recovery])", "fresh(&[own.key, own.authority])", "directory, identifiers and keys that served"),
+    (DIRECTORY, "                keys.extend(recovery);\n", "", "directory, identifiers and keys that served"),
+    (DIRECTORY, "Some((whose, _)) if whose == person => unused", "Some(_) => unused", "directory, identifiers and keys that served"),
+    (DIRECTORY, "Some((whose, _)) if whose == person => unused(&[device.as_str()])?,\n", "", "directory, an agent on a second machine"),
+    (DIRECTORY, "            self.ids.insert(id.as_str().to_owned());\n", "", "directory, identifiers and keys that served"),
+    (DIRECTORY, "                self.ids.insert(person.as_str().to_owned());\n", "", "directory, identifiers and keys that served"),
+    (DIRECTORY, "                self.ids.insert(agent.as_str().to_owned());\n", "", "directory, identifiers that served in another role"),
+    (DIRECTORY, "if known.is_some_and(|(_, revoked)| *revoked) {", "if false {", "directory, an agent revoked"),
+    (DIRECTORY, "Target::Person(p) => self.people.get(p).is_some_and(|p| !p.revoked)", "Target::Person(p) => self.people.contains_key(p)", "directory, a person revoked"),
+    (DIRECTORY, "is_some_and(|(_, revoked)| !revoked)", "is_some()", "directory, an agent revoked"),
+    (DIRECTORY, "self.devices.get(d).is_some_and(|d| d.revoked.is_none())", "self.devices.contains_key(d)", "directory, a device revoked by its person"),
+    (DIRECTORY, "                };\n                if there { Ok(()) }", "                };\n                if there || true { Ok(()) }", "directory, revocations of what is not there"),
+    (DIRECTORY, "if *read == self.checkpoint() {", "if read.lines == self.checkpoint().lines {", "directory, restored, with a line missing"),
+    (DIRECTORY, "if *read == self.checkpoint() {", "if read.digest == self.checkpoint().digest {", "directory, restored, with a line missing"),
+    (DIRECTORY, "if *read == self.checkpoint() {", "if self.digest_after(read.lines) == Some(read.digest) {", "directory, restored, with a line too many"),
+    (DIRECTORY, "if *log != self.log {", "if false {", "directory, restored, with the checkpoints of the earlier log"),
+
+    # What a line leaves behind.
+    (DIRECTORY, "if !of_this_log {", "if !matches!(line.statement, Statement::Organisation { .. }) {", "directory, a checkpoint with nothing to close"),
+    (DIRECTORY, "if !of_this_log {", "if !matches!(line.statement, Statement::Checkpoint { .. }) {", "directory, restored in another log, the same lines"),
+    (DIRECTORY, 'Fields::new("agora.directory/0").bytes(organisation.as_bytes())', 'Fields::new("agora.directory/0")', "directory, people, an agent and a second device"),
+    (DIRECTORY, "Fields::new(LINE).bytes(last.as_bytes()).bytes(bytes)", "Fields::new(LINE).bytes(bytes)", "directory, people, an agent and a second device"),
+    (DIRECTORY, "Fields::new(LINE).bytes(last.as_bytes()).bytes(bytes)", "Fields::new(LINE).bytes(last.as_bytes()).bytes(&line.write())", "directory, a line with spaces and a later field"),
+    (DIRECTORY, "                self.restorers.clone_from(restorers);\n", "", "directory, restored, then closed"),
+    (DIRECTORY, "self.key.is_some() && self.restorers", "self.restorers", "directory, nothing before the organisation"),
+    (DIRECTORY, "|d| *d != entry.device", "|_| false", "directory, restored, while another device posts"),
+    (DIRECTORY, "|d| *d != entry.device", "|_| true", "directory, restored, then closed"),
+    (DIRECTORY, "if !of_this_log && self", "if self", "directory, restored, while another device posts"),
+    (DIRECTORY, "if !of_this_log && self", "if !matches!(line.statement, Statement::Checkpoint { .. }) && self", "directory, restored, and the device that posts is lost"),
+    (DIRECTORY, "self.restorers.last()", "self.restorers.first()", "directory, restored, and the device that posts is lost"),
+    (DIRECTORY, " || !goes_on", "", "directory, restored, and the first line that was signed comes late"),
+    (DIRECTORY, "[] => self.restorers.is_empty(),", "[] => true,", "directory, restored, and the device that posts is lost"),
+    (DIRECTORY, "[named @ .., _] => named == self.restorers,", "[named @ .., _] => named.len() >= self.restorers.len(),", "directory, restored, and the device that posts is lost"),
+    (DIRECTORY, "[named @ .., _] => named == self.restorers,", "[named @ .., _] => named.starts_with(&self.restorers),", "directory, restored, and the device that posts is lost"),
+    (DIRECTORY, "[named @ .., _] => named == self.restorers,", "[named @ .., _] => self.restorers.starts_with(named),", "directory, restored, and the device that posts is lost"),
+    (DIRECTORY, "if self.restorers.is_empty() { fresh(&[*key]) } else { Ok(()) }", "Ok(())", "directory, a restore of what was not lost"),
+    (DIRECTORY, "if self.restorers.is_empty() { fresh(&[*key]) } else { Ok(()) }", "Ok(())", "directory, identifiers and keys that served"),
+    (DIRECTORY, "if self.restorers.is_empty() { fresh(&[*key]) } else { Ok(()) }", "fresh(&[*key])", "directory, restored, and the device that posts is lost"),
+    (DIRECTORY, "Statement::Checkpoint { .. } => self.restorers.clear(),", "Statement::Checkpoint { .. } => {}", "directory, restored, then closed"),
+    (DIRECTORY, "clone_from(restorers);\n                self.keys.insert(*key);", "clone_from(restorers);", "directory, identifiers and keys that served"),
+    (DIRECTORY, "[own.key, own.authority, *recovery]);\n            }", "[own.key, own.authority]);\n            }", "directory, identifiers and keys that served"),
+    (DIRECTORY, "self.keys.extend([own.key, own.authority]);", "self.keys.extend([own.key]);", "directory, identifiers and keys that served"),
+    (DIRECTORY, "self.keys.extend([own.key, own.authority]);", "self.keys.extend([own.authority]);", "directory, identifiers and keys that served"),
+    (DIRECTORY, "                    self.keys.insert(*new);\n", "", "directory, identifiers and keys that served"),
+    (DIRECTORY, "                self.agents.insert(agent.clone(), (person.clone(), false));\n                self.keys.insert(*key);", "                self.agents.insert(agent.clone(), (person.clone(), false));", "directory, identifiers and keys that served"),
+    (DIRECTORY, "                    p.recovery = *new;\n", "", "directory, the recovery code serves once"),
+    (DIRECTORY, "                    person.revoked = true;\n", "", "directory, a person revoked"),
+    (DIRECTORY, "                self.agents.values_mut().filter(|(whose, _)| whose == p).for_each(|a| a.1 = true);\n", "", "directory, a person revoked"),
+    (DIRECTORY, "                    agent.1 = true;\n", "", "directory, an agent revoked"),
+    (DIRECTORY, "Target::Person(p) => device.owner.person() == p,", "Target::Person(p) => matches!(&device.owner, Owner::Person(q) if p == q),", "directory, a person revoked"),
+    (DIRECTORY, "matches!(&device.owner, Owner::Agent(b, _) if a == b)", "false", "directory, an agent revoked"),
+    (DIRECTORY, "if gone && device.revoked.is_none() {", "if gone {", "directory, a device revoked before its person keeps its first line"),
+    (DIRECTORY, "d.enrolled <= at && ", "", "directory, people, an agent and a second device: devices"),
+    (DIRECTORY, "d.enrolled <= at", "d.enrolled < at", "directory, people, an agent and a second device: devices"),
+    (DIRECTORY, "is_none_or(|r| r > at)", "is_none_or(|r| r >= at)", "directory, a device revoked by its person: devices"),
+    (DIRECTORY, "is_none_or(|r| r > at)", "is_none()", "directory, a device revoked by its person: devices"),
+    (DIRECTORY, "authority: authority.map(<[u8]>::to_vec),", "authority: authority.map(|_| keys[0].to_vec()),", "a person's device"),
 ]
 
 
@@ -217,17 +345,20 @@ def run(tree, env):
 
 def main():
     shard, of = map(int, sys.argv[sys.argv.index("--shard") + 1].split("/")) if "--shard" in sys.argv else (1, 1)
-    mutants, wrong = MUTANTS[shard - 1::of], 0
+    kept = [m for m in MUTANTS if "--only" not in sys.argv or m[0] == SRC[sys.argv[sys.argv.index("--only") + 1]]]
+    mutants, wrong = kept[shard - 1::of], 0
     with tempfile.TemporaryDirectory(prefix="agora-mutants-") as tmp:
         tree = pathlib.Path(tmp) / "agora"
         for part in ("Cargo.toml", "Cargo.lock"):
             tree.mkdir(exist_ok=True); shutil.copy(ROOT / part, tree / part)
-        for part in ("crates", "docs"): shutil.copytree(ROOT / part, tree / part)
+        # Files dated now: cargo would take an older build for the one of this copy.
+        for part in ("crates", "docs"): shutil.copytree(ROOT / part, tree / part, copy_function=shutil.copyfile)
         env = {**os.environ, "CARGO_TARGET_DIR": str(ROOT / f"target/mutants-{shard}")}
         code, seen, out = run(tree, env)
         if code: sys.exit(f"the vectors already fail without any change:\n{out[-3000:]}")
         for file, old, new, vector in mutants:
-            path, source = tree / file, (ROOT / file).read_text()
+            path = tree / file
+            source = path.read_text()
             if source.count(old) != 1:
                 print(f"STALE   {file}: found {source.count(old)} times: {old!r}"); wrong += 1; continue
             path.write_text(source.replace(old, new))

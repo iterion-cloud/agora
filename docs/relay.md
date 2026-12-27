@@ -119,7 +119,9 @@ The list protects no content: it says who can fetch ciphertext and add to it.
 
 **The directory** is one more log, whose identifier `GET /v0/relay` gives. Every current
 account of the organisation reads it and adds to it. It has no access list, and its
-entries are never emptied.
+entries are never emptied. So one account has a ceiling of its own there, counted over the
+whole life of the log: `volume_exceeded`. Administrators of the organisation are not held to
+it: after a restore, one of them posts every line again.
 
 **Key packages.**
 
@@ -146,8 +148,8 @@ content.
 | `checkpoint` | A signed "this is the log I have read" |
 | `statement` | A line of the organisation's directory |
 
-The bytes inside each kind are in [`agora.frame/0`](frame.md), except those of a `statement`,
-which are not written yet.
+The bytes inside each kind are in [`agora.frame/0`](frame.md), and those of a `statement` in
+[`agora.directory/0`](directory.md).
 
 ## The digest of a log
 
