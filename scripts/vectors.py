@@ -1176,7 +1176,7 @@ def harness_cases():
     room = {"channel": "release-room", "class": "internal", "can_write": True, "members": ["camille", "robin/helper"]}
     head = {"message": name, "kind": "action", "from": helper, "standing": "information"}
     letter = {**head, "to": ["robin/helper:release-7k3q"], "answers": "release-room#120", "text": "Review it, please.", "taken": {"by": helper, "until": 1798300800}}
-    held = {"state": "held", "draft": 3, "why": "wider_audience"}
+    held = {"state": "held", "draft": 3, "why": ["wider_audience"]}
     answers = {"Joined": {"session": me, "channels": [room]}, "Waiting": {"messages": [head], "more": False, "drafts": [held]}, "Letter": letter, "Claimed": {"generation": 1, "until": 1798300800},
                "Refusal": {"error": "taken", "hint": "robin/helper holds it until 14:00. Choose something else."}}
     may = {"Letter": ("answers", "taken")}
@@ -1209,7 +1209,7 @@ def harness_cases():
     yield "answer, Waiting, a draft in every state", "Waiting", {"messages": [], "more": False, "drafts": [held, {"state": "queued", "draft": 4}, {"state": "sent", "message": name, "draft": 1}, {"state": "declined", "draft": 2}]}, ok
     yield "answer, Waiting, a draft in no known state", "Waiting", {"messages": [], "more": False, "drafts": [{"state": "lost", "draft": 3}]}, bad
     yield "answer, Outcome, sent at once", "Outcome", {"state": "sent", "message": name}, ok
-    states = {"sent": {"message": name, "draft": 3}, "queued": {"draft": 3}, "held": {"draft": 3, "why": "wider_audience"}, "declined": {"draft": 5}}
+    states = {"sent": {"message": name, "draft": 3}, "queued": {"draft": 3}, "held": {"draft": 3, "why": ["wider_audience"]}, "declined": {"draft": 5}}
     for state, rest in states.items():
         whole = {"state": state, **rest}
         yield f"answer, Outcome, {state}", "Outcome", whole, ok
@@ -1217,8 +1217,10 @@ def harness_cases():
         for at, how, doc in damaged(whole, ("draft",) if state == "sent" else ()):
             if at or state == "sent": yield f"answer, Outcome, {state}, {at or 'the answer'} {how}", "Outcome", doc, bad
     yield "answer, Outcome, unknown state", "Outcome", {"state": "lost", "draft": 3}, bad
-    for w in ("first_contact", "secret", "always"): yield f"answer, Outcome, held for {w}", "Outcome", {"state": "held", "draft": 3, "why": w}, ok
-    yield "answer, Outcome, held for no known reason", "Outcome", {"state": "held", "draft": 3, "why": "because"}, bad
+    for w in ("first_contact", "secret", "always"): yield f"answer, Outcome, held for {w}", "Outcome", {"state": "held", "draft": 3, "why": [w]}, ok
+    yield "answer, Outcome, held for every reason", "Outcome", {"state": "held", "draft": 3, "why": ["always", "secret", "first_contact", "wider_audience"]}, ok
+    for how, why in (("no known reason", ["because"]), ("no reason", []), ("a reason given twice", ["secret", "secret"])):
+        yield f"answer, Outcome, held for {how}", "Outcome", {"state": "held", "draft": 3, "why": why}, bad
     for d in (0, SAFE + 1): yield f"answer, Outcome, draft {d}", "Outcome", {"state": "queued", "draft": d}, bad
 
     for name_, doc, _ in event_lines(): yield name_, "Event", doc, ok

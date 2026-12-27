@@ -14,7 +14,7 @@ use crate::{
     present,
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
-use std::num::NonZeroU32;
+use std::{collections::BTreeSet, num::NonZeroU32};
 
 pub const FORMAT: &str = "agora.harness/0";
 
@@ -191,13 +191,13 @@ pub enum Outcome {
     /// The relay is out of reach. It leaves on its own when the relay is back.
     Queued { draft: EntryNumber },
     /// The owner has to agree first. An event says what they answered.
-    Held { draft: EntryNumber, why: Held },
+    Held { draft: EntryNumber, why: Reasons },
     /// The owner does not want it sent.
     Declined { draft: EntryNumber },
 }
 
 /// Why the owner is asked.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Held {
     /// Someone there had no access to what this agent has read.
@@ -207,6 +207,32 @@ pub enum Held {
     Secret,
     /// The owner asks to see everything that goes there.
     Always,
+}
+
+/// Every reason that holds, each once. An owner who agrees knows them all.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "Vec<Held>", into = "Vec<Held>")]
+pub struct Reasons(Vec<Held>);
+
+impl TryFrom<Vec<Held>> for Reasons {
+    type Error = &'static str;
+    fn try_from(v: Vec<Held>) -> Result<Self, Self::Error> {
+        let each_once = v.iter().collect::<BTreeSet<_>>().len() == v.len();
+        if v.is_empty() || !each_once { Err("one reason or more, each once") } else { Ok(Self(v)) }
+    }
+}
+
+impl From<Reasons> for Vec<Held> {
+    fn from(r: Reasons) -> Self {
+        r.0
+    }
+}
+
+impl std::ops::Deref for Reasons {
+    type Target = [Held];
+    fn deref(&self) -> &[Held] {
+        &self.0
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

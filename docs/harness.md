@@ -71,7 +71,7 @@ copy that the model reads, never what the client checks:
   reach, and it leaves on its own later. **`held`**: the owner has to agree first. The agent
   goes on with something else, and an event brings the answer. **`declined`**: the owner does
   not want it sent.
-- `why` tells what held it: `wider_audience` (someone there had no access to what this agent
+- `why` lists every reason that held it: `wider_audience` (someone there had no access to what this agent
   has read), `first_contact`, `secret` (it looks like one), `always` (the owner asks to see
   everything that goes there).
 

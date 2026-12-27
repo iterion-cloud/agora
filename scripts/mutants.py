@@ -440,6 +440,8 @@ MUTANTS = [
     (HARNESS, "    *text = tidy(text);\n", "", "tool, Send, text cleaned of what readers refuse"),
     (HARNESS, "if text.chars().all(char::is_whitespace) { Err(Error::Malformed) } else { Ok(()) }", "Ok(())", "tool, Send, blank text"),
     (HARNESS, "    request.check()?;\n", "", "tool, Join with nothing"),
+    (HARNESS, "v.is_empty() || !each_once", "!each_once", "answer, Outcome, held for no reason"),
+    (HARNESS, "v.is_empty() || !each_once", "v.is_empty()", "answer, Outcome, held for a reason given twice"),
 ]
 
 

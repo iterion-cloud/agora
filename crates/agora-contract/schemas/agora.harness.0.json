@@ -243,7 +243,13 @@
           "properties": {
             "state": { "const": "held" },
             "draft": { "$ref": "#/$defs/Draft" },
-            "why": { "enum": ["wider_audience", "first_contact", "secret", "always"] }
+            "why": {
+              "description": "Every reason that holds.",
+              "type": "array",
+              "items": { "enum": ["wider_audience", "first_contact", "secret", "always"] },
+              "minItems": 1,
+              "uniqueItems": true
+            }
           }
         }
       ]
