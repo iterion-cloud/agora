@@ -4,7 +4,9 @@
 //! while a thief posts all that was ever signed, from every other device.
 
 use agora_contract::{
-    directory::{Checkpoint, Directory, Level, Line, Own, Signer, Statement, Target, fingerprint},
+    directory::{
+        Checkpoint, Directory, Level, Line, Own, Rejected, Signer, Statement, Target, fingerprint,
+    },
     ids::{DeviceId, Digest, LogId, Number},
     relay::Entry,
 };
@@ -95,14 +97,36 @@ fn closes(log: &str, read: Checkpoint) -> Signed {
     line(format!("{} lines of {log}", read.lines.get()), statement, "org", &[])
 }
 
-/// Whether the line counts.
 fn post(directory: &mut Directory, number: u64, by: &str, signed: &Signed) -> bool {
+    read_entry(directory, number, by, signed).is_ok()
+}
+
+fn read_entry(
+    directory: &mut Directory,
+    number: u64,
+    by: &str,
+    signed: &Signed,
+) -> Result<Statement, Rejected> {
     let entry: Entry = serde_json::from_value(json!({
         "number": number, "time": 1, "device": id::<DeviceId>(by), "request": "0".repeat(32),
         "kind": "statement", "cites": { "number": 0, "digest": "0".repeat(96) },
         "payload": signed.payload }))
     .unwrap();
-    directory.read(&entry, holds).is_ok()
+    directory.read(&entry, holds)
+}
+
+/// What the next restore posts again: the lines of this log that counted, but for
+/// those that name it.
+fn counted(log: &str, entries: &[(&str, Signed)]) -> Vec<Signed> {
+    let mut directory = Directory::new(organisation(), id::<LogId>(log));
+    let mut lines = vec![];
+    for (number, (by, line)) in (1..).zip(entries) {
+        if read_entry(&mut directory, number, by, line).is_ok_and(|s| !s.of_one_log()) {
+            lines.push(line.clone());
+        }
+    }
+    assert!(directory.settled());
+    lines
 }
 
 /// The checkpoint after each of these lines, the first one of the log apart.
@@ -194,7 +218,7 @@ impl Restore<'_> {
 
 #[test]
 fn a_restored_directory_is_the_earlier_one() {
-    let mut earlier = vec![
+    let earlier = vec![
         person("ada", "desk"),
         person("bob", "bob desk"),
         device("ada", "phone", "desk"),
@@ -212,7 +236,11 @@ fn a_restored_directory_is_the_earlier_one() {
     ];
     kept.extend(after.iter().map(|read| closes("log one", *read)));
     // New lines, that wait for the end.
-    let new = [agent("bot", "ada", "server", "phone"), revoke("bob phone", "bob desk")];
+    let new = [
+        agent("bot", "ada", "server", "phone"),
+        revoke("bob phone", "bob desk"),
+        agent("helper", "bob", "tower", "bob desk"),
+    ];
     kept.extend(new.iter().cloned());
 
     let restore = |log, restorers: &'static [&'static str], earlier: &[Signed], kept: &[Signed]| {
@@ -227,7 +255,17 @@ fn a_restored_directory_is_the_earlier_one() {
         Restore { log, earlier, after, restorers, opens, closes, kept, seen, settled: 0 }.run()
     };
     let kept = restore("log two", &["phone", "bob desk", "bob phone"], &earlier, &kept);
-    // Once more, with new lines, by the same devices in another order.
-    earlier.extend(new);
-    restore("log three", &["bob desk", "phone"], &earlier, &kept);
+
+    // Once more, from what the log holds: the last of the new lines had come too
+    // early, and came again at the end. The same devices, in another order.
+    let [bot, gone, helper] = new;
+    let mut log = vec![("phone", opens("log two", &["phone"]))];
+    log.extend(earlier.iter().map(|line| ("phone", line.clone())));
+    log.insert(3, ("bob desk", helper.clone()));
+    log.push(("phone", closes("log two", *after.last().unwrap())));
+    log.extend([("phone", bot.clone()), ("bob desk", gone.clone()), ("bob desk", helper.clone())]);
+    let earlier = [earlier, vec![bot, gone, helper]].concat();
+    let again = counted("log two", &log);
+    assert!(again.iter().map(|l| &l.what).eq(earlier.iter().map(|l| &l.what)));
+    restore("log three", &["bob desk", "phone"], &again, &kept);
 }

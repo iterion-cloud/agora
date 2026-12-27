@@ -97,6 +97,13 @@ log. The holder of the organisation's key signs a new first line, which names on
 list `restorers`. That device posts the earlier lines in their order. Once all of them are back,
 the holder signs a `checkpoint`.
 
+- **The earlier lines are those that counted** in the last directory that settled, byte for byte.
+  A line that was refused there stays out, even a valid one that came too `early`: posted now by
+  the device in charge, it would count, and change every digest after it. Its author posts it
+  again after the checkpoint. The `organisation` lines and the checkpoints stay out too: they
+  belong to their log.
+- **Before signing, the holder compares** the number of lines and their digest with the ones that
+  their own client remembers.
 - **Until that checkpoint counts, clients let nobody in**, and the only lines of people, agents
   and devices that count are those that this device posts. A line between two earlier ones would
   change every digest after it, and an old line of a stolen device could come before the one

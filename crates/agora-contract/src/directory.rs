@@ -127,6 +127,14 @@ pub enum Statement {
     },
 }
 
+impl Statement {
+    /// Whether it was signed for one log. After a restore, every other line that
+    /// counted is posted again, and nothing else is.
+    pub fn of_one_log(&self) -> bool {
+        matches!(self, Self::Organisation { .. } | Self::Checkpoint { .. })
+    }
+}
+
 /// How many lines counted, and their digest.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Checkpoint {
@@ -442,8 +450,7 @@ impl Directory {
         }
         // A line between two earlier ones would change every digest after it.
         // Those that name the log were signed for it: anyone may post them.
-        let of_this_log =
-            matches!(line.statement, Statement::Organisation { .. } | Statement::Checkpoint { .. });
+        let of_this_log = line.statement.of_one_log();
         if !of_this_log && self.restorers.last().is_some_and(|d| *d != entry.device) {
             return Err(Rejected::Early);
         }
