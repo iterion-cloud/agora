@@ -213,6 +213,21 @@ text!(
                 && tail.bytes().skip(1).all(small)
         })
 );
+/// A Latin letter, with or without its accent, or a digit. The ranges are written
+/// out because what counts as a letter changes from one version of Unicode to the
+/// next, and every implementation has to take the same ones.
+fn latin(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, 'À'..='Ö' | 'Ø'..='ö' | 'ø'..='ſ')
+}
+
+text!(
+    /// What a session is there for, in a few words that every member reads.
+    Role,
+    "1 to 40 Latin letters, digits, spaces, `_`, `'`, `’` or `-`, starting with a letter or a digit",
+    |s| s.chars().count() <= 40
+        && s.chars().next().is_some_and(latin)
+        && s.chars().all(|c| latin(c) || " _'’-".contains(c))
+);
 text!(
     /// The program that runs an agent, without its version.
     Harness,

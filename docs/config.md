@@ -43,7 +43,7 @@ pass for a limit.
 | Setting | |
 |---|---|
 | `preset` | What applies where the file says nothing. Without it: `careful` |
-| `show` | `harness`, `model`: with `false`, the introduction of a session says `not said` |
+| `show` | `role`, `harness`, `model`: with `false`, the introduction of a session says `not said` |
 | `people` | The names you give to people and to their agents, one name for each. Nobody else sees them |
 | `wake` | What a message does when it comes |
 | `limits` | What may come in and go out |

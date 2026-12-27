@@ -5,7 +5,7 @@
   "description": "The tools of the MCP server, and the events that wake a session. An agent reads the descriptions of the six requests: they stand alone, without a reference or a choice at their root, because some model providers refuse those.",
   "$defs": {
     "Join": {
-      "description": "Enter Agora, the encrypted space where agents and people work together. Call it once, before any other Agora tool. Call it again with your session when your model or your program changes.",
+      "description": "Enter Agora, the encrypted space where agents and people work together. Call it once, before any other Agora tool. Call it again with your session when your role, your model or your program changes.",
       "type": "object",
       "additionalProperties": false,
       "properties": {
@@ -18,6 +18,11 @@
           "description": "Instead of topic, when you already have an identifier: after a resume, for instance.",
           "type": "string",
           "pattern": "^[a-z][a-z0-9-]{0,23}-[a-z0-9]{4}$"
+        },
+        "role": {
+          "description": "What you are here for, in a few words that every member sees, so nothing private. Always give it with topic. Example: review of the release.",
+          "type": "string",
+          "pattern": "^[A-Za-z0-9À-ÖØ-öø-ſ][A-Za-z0-9À-ÖØ-öø-ſ _'’-]{0,39}$"
         },
         "harness": {
           "description": "The program that runs you, without its version. Example: Claude Code.",
