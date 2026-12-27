@@ -1096,6 +1096,7 @@ fn channels() {
     #[derive(Deserialize)]
     struct Known {
         device: DeviceId,
+        person: PersonId,
         authority: Vec<Piece>,
     }
     #[derive(Deserialize)]
@@ -1115,8 +1116,11 @@ fn channels() {
     let mut reasons = BTreeSet::new();
     for channel in vectors::<Vec<Channel>>("channels.json") {
         let name = &channel.name;
-        let known: Vec<_> =
-            channel.known.into_iter().map(|k| (k.device, joined(k.authority))).collect();
+        let known: Vec<_> = channel
+            .known
+            .into_iter()
+            .map(|k| (k.device, (k.person, joined(k.authority))))
+            .collect();
         let authority = |id: &DeviceId| known.iter().find(|k| k.0 == *id).map(|k| k.1.clone());
         let open = |content: &[u8], author: &directory::Owner, newcomer: &directory::Owner| {
             InForce::open(content, &channel.log, Invited { author, newcomer }, authority, toy)
@@ -1207,7 +1211,8 @@ fn a_policy_is_written_whole() {
         serde_json::from_value(channel["invited_by"]["person"].clone()).unwrap(),
     );
     let invited = Invited { author: &owner, newcomer: &owner };
-    let read = InForce::open(&content, &log, invited, |_| Some(key.clone()), toy).unwrap();
+    let authority = |_: &DeviceId| Some((owner.person().clone(), key.clone()));
+    let read = InForce::open(&content, &log, invited, authority, toy).unwrap();
     let mut failures = Failures::default();
     let bytes = read.policy.write().unwrap();
     let signature = &content[content.len() - frame::SIGNATURE_BYTES..];

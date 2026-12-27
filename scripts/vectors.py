@@ -1022,6 +1022,8 @@ def policy_cases():
     for k in ("channel", "by", "replaces"): yield f"policy, short {k}", {**whole, k: whole[k][1:]}, bad
     yield "policy, the home of an agent", {**whole, "home": who("bot")}, ok
     for how, v in (("null", None), ("short", who("bot")[1:]), ("not text", 7)): yield f"policy, home {how}", {**whole, "home": v}, bad
+    for how, change in (("internal", {"class": "internal"}), ("public", {"class": "public"}), ("where only people write", {"writers": "people"}),
+                        ("where only its administrator writes", {"writers": "admins"}), ("with a second administrator", {"admins": [who("ada"), who("bob")]})): yield f"policy, a home, {how}", {**whole, "home": who("bot"), **change}, bad
     yield "policy, short administrator", {**whole, "admins": [who("ada")[1:]]}, bad
     for n in ("a", "a" * 32, "x2-3", "a-"): yield f"policy, named {n!r}", {**whole, "name": n}, ok
     for n in ("", "a" * 33, "Release", "2x", "-a", "release room", "équipe", "a\n"): yield f"policy, not named {n!r}", {**whole, "name": n}, bad
@@ -1059,7 +1061,7 @@ class Channel:
 
     def done(self):
         # What the directory says of the devices that sign a policy.
-        known = [{"device": who(d), "authority": [key(d + "/authority")]} for d in ("desk", "phone", "bob desk")]
+        known = [{"device": who(d), "person": who(RUNS[d]), "authority": [key(d + "/authority")]} for d in ("desk", "phone", "bob desk")]
         return {"name": self.name, "log": self.log, **self.invited, "known": known, "policy": self.first, "opens": self.opens, "digest": self.start, "writes": [{"owner": OWNERS[k], "may": v} for k, v in self.writes.items()], "steps": self.steps}
 
 
@@ -1126,16 +1128,21 @@ def channel_cases():
     c.change("desk", "signature", new=fine, size=4626).change("desk", "signature", new=fine, size=4628).change("desk", "signature", new=fine, k="desk").change("desk", "signature", new=fine, k="bob desk/authority")
     c.change("desk", "signature", content=[b64(fields("agora.policy/0", text) + (4627).to_bytes(8, "big")), toy(key("desk/authority"), text)])
     c.change("desk", "signature", content=[b64(fields("agora.policy/0", text) + (4627).to_bytes(8, "big")), toy(key("desk/authority"), fields("agora.policy/0", text))])
-    c.change("desk", "channel", new={**fine, "home": who("bot")})
+    c.change("desk", "channel", new={**fine, "writers": "everyone", "home": who("bot")})
     c.change("desk", "malformed", new=b"[]").change("desk", "malformed", new={**fine, "admins": []})
     c.change("desk", "framing", content=[b64(b"policy")]).change("desk", "framing", content=[b64(fields("agora.frame/0", text, bytes(4627)))])
     c.change("desk", "framing", content=[b64(fields("agora.policy/0", text))]).change("desk", "framing", content=[b64(fields("agora.policy/0", text, bytes(4627)) + b"x")])
     yield c.change("desk", new=fine).done()
 
     c = Channel("channel, a home stays the one of its agent", home=who("bot"))
-    kept = policy("people", replaces=c.digest, home=who("bot"))
+    kept = policy(name="helper", replaces=c.digest, home=who("bot"))
     c.change("desk", "channel", new={k: v for k, v in kept.items() if k != "home"}).change("desk", "channel", new={**kept, "home": who("ada bot")})
     yield c.change("desk", new=kept).done()
+    # Someone else names the agent, and never gets the owner to be the one who said so.
+    c = Channel("channel, a home by someone else", home=who("bot"), admins=["bob"], by="bob desk", signed="bob desk/authority", inviter="bob desk", newcomer="bot")
+    theirs = policy(home=who("bot"), admins=["ada"], by="bob desk", replaces=c.digest)
+    c.change("bob desk", "signer", new=theirs).change("bob desk", "malformed", new={**theirs, "admins": [who("bob"), who("ada")]}).change("bob desk", "signer", new={**theirs, "by": who("desk")}).change("desk", "rights", new={**theirs, "by": who("desk")})
+    yield c.change("bob desk", "channel", new={k: v for k, v in theirs.items() if k != "home"}).change("bob desk", new={**theirs, "admins": [who("bob")]}).done()
 
     c = Channel("channel, policies of a later version")
     fine = policy("people", replaces=c.digest)
@@ -1171,6 +1178,11 @@ def channel_cases():
     # A member of another channel took its policy into a group of their own.
     yield Channel("channel, opened in another log", opens="channel", log=who("another")).done()
     yield Channel("channel, opened in another log, by someone unknown", opens="signer", log=who("another"), by="eve desk", signed="eve desk/authority").done()
+    # Only the one who administers a home makes it, and any of their devices lets in.
+    for name, opens, options in (("made for its owner by someone else", "signer", {"by": "bob desk", "signed": "bob desk/authority", "inviter": "bob desk"}), ("made with its owner by someone else", "malformed", {"admins": ["bob", "ada"], "by": "bob desk", "signed": "bob desk/authority", "inviter": "bob desk"}),
+                                 ("made for its owner by someone else, in another log", "signer", {"by": "bob desk", "signed": "bob desk/authority", "log": who("another")}), ("made for its owner by someone else, with a short signature", "signer", {"by": "bob desk", "signed": "bob desk/authority", "size": 4626}),
+                                 ("that the owner confirmed on another device", "ok", {"inviter": "phone", "newcomer": "bot"}), ("where the agent lets its owner in", "ok", {"inviter": "server", "newcomer": "ada"}), ("where the agent lets another one in", "adds", {"inviter": "server", "newcomer": "bob"})):
+        yield Channel(f"channel, a home {name}", opens=opens, home=who("bot"), **options).done()
     # Whoever let the device in had to have the right to.
     for name, opens, options in (("by someone who may not", "adds", {"inviter": "bob desk"}), ("by an agent of the administrator", "adds", {"inviter": "server"}), ("by someone who may not, with a short signature", "signature", {"inviter": "bob desk", "size": 4626}),
                                  ("by its owner", "ok", {"inviter": "bob desk", "newcomer": "bob bot"}), ("by another device of the administrator", "ok", {"inviter": "phone"}), ("by someone, in an internal channel", "ok", {"inviter": "bob desk", "class": "internal"}),
@@ -1555,8 +1567,7 @@ def home_policy_cases():
     for name, change, members, is_home in (("its owner and it", {}, there, True), ("its owner alone", {}, ("ada",), True), ("another name", {"name": "ada"}, there, True),
                                            ("another channel", {"channel": who("another")}, there, True), ("no agent named", {"home": None}, there, False),
                                            ("no agent named, its identifier for a channel", {"home": None, "channel": who("bot")}, there, False), ("the home of another agent", {"home": who("bob bot")}, there, False),
-                                           ("internal", {"class": "internal"}, there, False), ("where only people write", {"writers": "people"}, there, False),
-                                           ("another administrator", {"admins": [who("bob")]}, there, False), ("a second administrator", {"admins": [who("ada"), who("bob")]}, there, False),
+                                           ("another administrator", {"admins": [who("bob")]}, there, False),
                                            ("someone else in it", {}, (*there, "bob"), False), ("another agent in it", {}, (*there, "bob bot"), False), ("another agent of the owner in it", {}, (*there, "ada bot"), False)):
         yield {"name": f"home of an agent, {name}", "agent": who("bot"), "owner": who("ada"), "policy": {k: v for k, v in {**home, **change}.items() if v is not None}, "members": [OWNERS[m] for m in members], "home": is_home}
 

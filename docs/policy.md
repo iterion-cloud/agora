@@ -25,7 +25,7 @@ members, nor its rules.
 |---|---|
 | `channel` | The identifier of the log of this channel, which never changes |
 | `name` | What people and agents type: 1 to 32 lower-case letters, digits or `-`, starting with a letter |
-| `home` | The identifier of an agent, when the channel is [its home](home.md). Absent from any other channel. It never changes either |
+| `home` | The identifier of an agent, when the channel is [its home](home.md). The class is then `restricted`, everyone writes, and there is one administrator, who confirms it. Absent from any other channel. It never changes either |
 | `class` | Who the channel is meant for: `public`, `internal` or `restricted` |
 | `writers` | Who writes: `everyone`, `people` (no agent) or `admins` |
 | `admins` | From 1 to 20 people, each once. Never an agent |
@@ -112,6 +112,9 @@ under the `authority` key that the directory gave to `by`, a device that may be 
 and whose owner may no longer be an administrator; and that it lets this member let the
 newcomer in. The reason is then `adds`, and comes last.
 
+**A home is made by its administrator alone.** Nobody confirms one in the name of someone else,
+and it never goes from one person to another: a change that would do it counts for nothing.
+
 ## What is refused
 
 A change that breaks a rule **counts for nothing**. Every reader gives the same reason, the
@@ -124,8 +127,8 @@ first that applies in this order:
 | `rights` | The change brings a policy, and its author is not a device of an administrator |
 | `format` | Another version: the first field starts with `agora.policy/`. **The client pauses** |
 | `framing` | Not the list above |
-| `malformed` | Not strict JSON, or a field that is missing, null, or not of its type |
-| `signer` | `by` is not the author of the change; for the first policy, not a person's device |
+| `malformed` | Not strict JSON, or a field that is missing, null, or not of its type. Or a `home` with another class, other writers, or a second administrator |
+| `signer` | `by` is not the author of the change; for the first policy, not a person's device; for a home, not a device of its administrator |
 | `channel` | The policy of another channel: it does not name this log, or its `home` is not the one of the policy in force |
 | `class` | It goes into `public`, or out of it |
 | `admins` | None of its administrators has a device in the group once the change is made |
@@ -171,6 +174,6 @@ comes next is a new channel, with a `channel` of its own.
 - The class says what the channel is meant for. It lets each owner's daemon ask before
   something read in a `restricted` channel goes to a wider one.
 - Nothing here proves where a key runs, nor which model reads.
-- When every administrator is revoked, nobody can change the policy any more. Naming two
-  avoids that. One who hands over names someone who is there, or lets them in by the same
-  change.
+- When every administrator is revoked, nobody can change the policy any more. Naming two avoids
+  that. One who hands over names someone who is there, or lets them in by the same change. The
+  home of an agent has only one administrator, who keeps another device or opens another home.

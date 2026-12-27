@@ -7,7 +7,7 @@ mod toy;
 
 use agora_contract::{
     directory::{Device, Owner},
-    ids::{DeviceId, Digest},
+    ids::{DeviceId, Digest, PersonId},
     policy::{Change, Class, InForce, Invited, Policy, Rejected, Writers},
 };
 use toy::{holds, id, key, sign};
@@ -23,9 +23,9 @@ fn owner(who: &str) -> Owner {
 }
 
 /// The device of an owner bears their name.
-fn authority(device: &DeviceId) -> Option<Vec<u8>> {
+fn authority(device: &DeviceId) -> Option<(PersonId, Vec<u8>)> {
     let who = OWNERS.into_iter().find(|who| id::<DeviceId>(who) == *device)?;
-    matches!(owner(who), Owner::Person(_)).then(|| key(who))
+    matches!(owner(who), Owner::Person(_)).then(|| (id(who), key(who)))
 }
 
 /// Every class with every set of administrators.
@@ -41,6 +41,7 @@ fn sealed(rules: &(Class, Vec<&str>), by: &str, replaces: Option<Digest>) -> Vec
     let policy = Policy {
         channel: id("here"),
         name: "team".to_owned().try_into().unwrap(),
+        home: None,
         class: rules.0,
         writers: Writers::Everyone,
         admins: rules.1.iter().map(|a| id(a)).collect(),
@@ -73,7 +74,7 @@ fn the_members_and_the_newcomer_give_the_same_verdict() {
             let device = Device {
                 owner: author.clone(),
                 key: vec![],
-                authority: authority(&id(who)),
+                authority: authority(&id(who)).map(|(_, key)| key),
                 level: None,
                 enrolled: 1.try_into().unwrap(),
                 revoked: None,

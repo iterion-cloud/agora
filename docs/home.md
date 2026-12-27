@@ -8,19 +8,23 @@ they are asked goes through it. The rules are in `crates/agora-contract/src/conf
 
 ## Which channel it is
 
-**Its [policy](policy.md) names the agent, in `home`.** So every machine that is let in knows
-whose home it is, and the name stays with the channel for good. Its `channel` is drawn like
-any other, so a message of one home is never taken for one of another. It is the home of the
-agent when its policy says all of this:
+**Its [policy](policy.md) names the agent, in `home`, and the owner of the agent confirmed it.**
+So every machine that is let in knows whose home it is. Like any other channel, a home is known
+by its log, so a message of one is never taken for one of another. A channel is the home of the
+agent when all of this is true:
 
 - `home` is the identifier of the agent;
-- `class` is `restricted`, and `writers` is `everyone`;
-- `admins` holds the owner of the agent, by the directory, and nobody else;
+- the administrator is the owner of the agent, by the directory. Such a policy has only one, and
+  counts only when they confirmed it themselves: nobody else makes a home, nor gives one away;
 - every device in the group belongs to that owner or to that agent. Another agent of the same
   owner has its own home: it does not read the drafts of this one.
 
-**When one of these stops being true, the agent is stopped** until it is true again. A client
-of the owner opens the home when it enrols the agent.
+A client of the owner opens the home when it enrols the agent. **An agent that has no home is
+stopped**, and so is one whose home someone else is let into, until they are out.
+
+**Anyone can write the name of an agent in a policy of their own.** That makes no home: a client
+shows this channel like any other, and it does not count among the homes of the agent, not even
+once only the owner and the agent are left in it.
 
 ## What is said there
 
@@ -72,9 +76,9 @@ the same configuration, whatever came to it first.
 owner opens a new home, lets in every device of the owner and of the agent, and confirms the
 configuration in the same gesture: what was confirmed before names a position of the old log.
 
-**An agent that is in two homes is stopped.** Two devices of the owner may each have opened one.
-The client says so, and the agent starts again when its owner has closed one of them and
-confirmed in the other.
+**An agent that is in two homes is stopped.** Only its owner can bring that about: two of their
+devices may each have opened one. The client says so, and the agent starts again when its owner
+has closed one of them and confirmed in the other.
 
 ## A draft
 
