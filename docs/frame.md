@@ -160,6 +160,11 @@ of the directory that the next changes cannot go below. No revocation waits from
 5 saw to it. From there it judges like everyone else, and the first entry of someone else that
 cites the log tells it whether both read the same one.
 
+It cannot judge the rest of that change, which only the members of before can open. **One who lies
+can thus let it into a group that the others do not have.** The client shows who invited it and who
+is in that group. It learns of it at the first change of someone else that it cannot open, and
+[comes back as a new device](#how-clients-judge).
+
 ## The group
 
 - Cipher suite `MLS_256_MLKEM1024_AES256GCM_SHA384_MLDSA87` (0x0022), still a draft.

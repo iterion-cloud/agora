@@ -974,7 +974,7 @@ class Channel:
     def __init__(self, name, writers="everyone", first=None, opens="ok", writes=None, signed="desk/authority", size=4627, log=CHANNEL, inviter="desk", newcomer="eve", **options):
         text = json.dumps(policy(writers, **options), separators=(",", ":")).encode()
         self.name, self.log, self.first, self.opens, self.writes, self.steps = name, log, first, opens, writes or {}, []
-        self.invited = {"inviter": who(inviter), "invited_by": OWNERS[RUNS[inviter]], "newcomer": OWNERS[newcomer]}
+        self.invited = {"invited_by": OWNERS[RUNS[inviter]], "newcomer": OWNERS[newcomer]}
         if first is None: self.first = self.sealed(text, signed, size)
         self.start = self.digest = hashlib.sha384(fields("agora.policy/0 policy", text)).hexdigest()
 
@@ -1043,7 +1043,12 @@ def channel_cases():
     c = Channel("channel, an administrator hands over")
     gone = policy(admins=["eve"], replaces=c.digest)
     c.change("desk", "admins", new=gone).change("desk", "admins", new=gone, adds=["eve bot"], staying=["ada", "bob", "eve bot"]).change("desk", "admins", new=policy(admins=["bot"], replaces=c.digest))
-    yield c.change("desk", new=gone, adds=["eve"], staying=["ada", "bob", "eve"]).done()
+    # The one who takes over comes in by the same change, and brings nobody.
+    c.change("desk", "adds", new=gone, adds=["eve", "eve bot"], staying=["ada", "bob", "eve", "eve bot"]).change("desk", "adds", new=policy(admins=["bob"], replaces=c.digest), adds=["eve"])
+    c.change("desk", new=gone, adds=["eve", "bot"], staying=["ada", "bob", "bot", "eve"]).change("desk", "adds", adds=["bob bot"]).change("desk", adds=["eve", "ada"])
+    yield c.done()
+    c = Channel("channel, an administrator who hands over goes on letting in", **{"class": "internal"})
+    yield c.change("desk", new=policy(admins=["bob"], replaces=c.digest, **{"class": "internal"}), adds=["eve"]).change("desk", adds=["eve bot"]).done()
     c = Channel("channel, one administrator there is enough")
     yield c.change("desk", new=policy(admins=["eve", "ada"], replaces=c.digest)).done()
     c = Channel("channel, a new name")
@@ -1075,7 +1080,9 @@ def channel_cases():
     c.change("desk", "malformed", new={**fine, "by": who("phone"), "class": 1}).change("desk", "signer", new={**fine, "by": who("phone"), "channel": who("another")})
     c.change("desk", "channel", new=policy("people", channel=who("another"))).change("desk", "replaces", new=policy("people"), k="desk")
     c.change("desk", "channel", new=policy("people", channel=who("another"), **{"class": "public"})).change("desk", "class", new=policy(admins=["eve"], **{"class": "public"})).change("desk", "admins", new=policy(admins=["eve"]))
-    yield c.change("desk", "signature", new={**fine, "later": 1}, size=4626).done()
+    c.change("desk", "signature", new={**fine, "later": 1}, size=4626)
+    closed = policy(admins=["bob"], replaces=c.digest)
+    yield c.change("desk", "signature", adds=["eve"], new=closed, size=4626).change("desk", "unknown", adds=["eve"], new={**closed, "later": 1}, pauses=True).done()
 
     c = Channel("channel, a policy with spaces")
     spaced = json.dumps(policy(replaces=c.digest), indent=1).encode()
@@ -1098,10 +1105,10 @@ def channel_cases():
     # Whoever let the device in had to have the right to.
     for name, opens, options in (("by someone who may not", "adds", {"inviter": "bob desk"}), ("by an agent of the administrator", "adds", {"inviter": "server"}), ("by someone who may not, with a short signature", "signature", {"inviter": "bob desk", "size": 4626}),
                                  ("by its owner", "ok", {"inviter": "bob desk", "newcomer": "bob bot"}), ("by another device of the administrator", "ok", {"inviter": "phone"}), ("by someone, in an internal channel", "ok", {"inviter": "bob desk", "class": "internal"}),
-                                 ("with the policy that hands over", "ok", {"admins": ["bob"]}), ("after its administrator handed over", "adds", {"admins": ["bob"], "inviter": "phone"})):
+                                 ("by an administrator who handed over", "adds", {"admins": ["bob"]}), ("by the one who hands over to it", "ok", {"admins": ["eve"]})):
         yield Channel(f"channel, a device let in {name}", opens=opens, **options).done()
     yield Channel("channel, opened in another log, with a short signature", opens="channel", log=who("another"), size=4626).done()
-    yield Channel("channel, opened long after its administrator left", admins=["bob"]).change("bob desk", adds=["eve"]).done()
+    yield Channel("channel, opened long after its administrator left", admins=["bob"], inviter="bob desk").change("bob desk", adds=["eve"]).done()
 
 
 def case(names, name, extra, doc, verdict, blind=None, reads_as=None):

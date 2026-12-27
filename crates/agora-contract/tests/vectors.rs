@@ -1069,7 +1069,6 @@ fn channels() {
     struct Channel {
         name: String,
         log: LogId,
-        inviter: DeviceId,
         invited_by: Someone,
         newcomer: Someone,
         known: Vec<Known>,
@@ -1086,9 +1085,12 @@ fn channels() {
         let known: Vec<_> =
             channel.known.into_iter().map(|k| (k.device, joined(k.authority))).collect();
         let authority = |id: &DeviceId| known.iter().find(|k| k.0 == *id).map(|k| k.1.clone());
-        let (owner, newcomer) = (channel.invited_by.owner(), channel.newcomer.owner());
-        let invited = Invited { author: &channel.inviter, owner: &owner, newcomer: &newcomer };
-        let opened = InForce::open(&joined(channel.policy), &channel.log, invited, authority, toy);
+        let open = |content: &[u8], author: &directory::Owner, newcomer: &directory::Owner| {
+            InForce::open(content, &channel.log, Invited { author, newcomer }, authority, toy)
+        };
+        let (author, newcomer) = (channel.invited_by.owner(), channel.newcomer.owner());
+        let mut inside = joined(channel.policy);
+        let opened = open(&inside, &author, &newcomer);
         let verdict = opened.as_ref().map_or_else(|e| e.as_str(), |_| "ok");
         failures.same(name, "opens", verdict, &channel.opens);
         reasons.insert(channel.opens);
@@ -1134,20 +1136,14 @@ fn channels() {
                         content.is_some(),
                     );
                     if let Some(new) = new {
-                        // A newcomer reads in the group what this change put there.
-                        let opened = InForce::open(
-                            content.as_deref().unwrap(),
-                            &channel.log,
-                            Invited {
-                                author: &step.author,
-                                owner: &device.owner,
-                                newcomer: &owner,
-                            },
-                            authority,
-                            toy,
-                        );
-                        failures.same(name, &format!("{what}, opened"), opened, Ok(new.clone()));
                         now = new;
+                        inside = content.unwrap();
+                    }
+                    // Each newcomer reads in the group what this change left there.
+                    for (i, new) in adds.iter().enumerate() {
+                        let opened = open(&inside, &device.owner, new);
+                        let what = format!("{what}, newcomer {}", i + 1);
+                        failures.same(name, &what, opened, Ok(now.clone()));
                     }
                     ("ok", false)
                 }
@@ -1177,8 +1173,7 @@ fn a_policy_is_written_whole() {
     let owner = directory::Owner::Person(
         serde_json::from_value(channel["invited_by"]["person"].clone()).unwrap(),
     );
-    let author = serde_json::from_value(channel["inviter"].clone()).unwrap();
-    let invited = Invited { author: &author, owner: &owner, newcomer: &owner };
+    let invited = Invited { author: &owner, newcomer: &owner };
     let read = InForce::open(&content, &log, invited, |_| Some(key.clone()), toy).unwrap();
     let mut failures = Failures::default();
     let bytes = read.policy.write().unwrap();

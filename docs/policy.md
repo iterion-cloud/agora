@@ -99,11 +99,16 @@ nothing after the last:
 **The policy in force before the change judges it**, for its additions, its removals and the
 policy it brings. The new policy judges the next one.
 
+**A change that brings a policy lets in only those whom that policy lets in too.** It is the one
+that they find in the group, and the only one that they can judge by. An administrator who hands
+over a `restricted` channel can thus let the new administrator in by the same change. Anyone else
+comes in by a change of its own, before that one.
+
 The policy of a group comes with it. A newcomer takes it from the member who lets it in, like
 the rest of the group, and checks three things: that it names the log it reads; its signature,
 under the `authority` key that the directory gave to `by`, a device that may be revoked since,
 and whose owner may no longer be an administrator; and that it lets this member let the
-newcomer in, unless `by` made that very change. The reason is then `adds`, and comes last.
+newcomer in. The reason is then `adds`, and comes last.
 
 ## What is refused
 
@@ -112,7 +117,7 @@ first that applies in this order:
 
 | Reason | When |
 |---|---|
-| `adds` | The author may not let one of these devices in |
+| `adds` | The author may not let one of these devices in, by the policy in force. The policy that the change brings is asked the same, after every other reason |
 | `removes` | The author may not remove one of these devices |
 | `rights` | The change brings a policy, and its author is not a device of an administrator |
 | `format` | Another version: the first field starts with `agora.policy/`. **The client pauses** |

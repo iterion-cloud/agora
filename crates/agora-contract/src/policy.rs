@@ -155,11 +155,10 @@ pub struct Leaver<'a> {
     pub revoked: bool,
 }
 
-/// How a device came into a group: who made the change that let it in.
+/// How a device came into a group: whose device let whose in.
 #[derive(Clone, Copy, Debug)]
 pub struct Invited<'a> {
-    pub author: &'a DeviceId,
-    pub owner: &'a Owner,
+    pub author: &'a Owner,
     pub newcomer: &'a Owner,
 }
 
@@ -190,11 +189,7 @@ impl InForce {
         let read = Self::confirmed(policy, known, bytes, |signed| {
             signature.len() == SIGNATURE_BYTES && holds(&key, signed, signature)
         })?;
-        // The change that let the device in may have brought this policy, which
-        // its author has to have signed. The one before then judged it.
-        let Invited { author, owner, newcomer } = invited;
-        let allowed = read.policy.by == *author || read.policy.lets_in(owner, newcomer);
-        if allowed { Ok(read) } else { Err(Rejected::Adds) }
+        read.lets_all_in(invited.author, &[invited.newcomer])
     }
 
     /// Whether the change may be made under this policy, and the one it puts in
@@ -235,10 +230,17 @@ impl InForce {
         if policy.replaces != Some(self.digest) {
             return Err(Rejected::Replaces);
         }
-        Self::confirmed(policy, known, bytes, |signed| {
+        let next = Self::confirmed(policy, known, bytes, |signed| {
             signature.len() == SIGNATURE_BYTES && holds(key, signed, signature)
-        })
-        .map(Some)
+        })?;
+        next.lets_all_in(author, &change.adds).map(Some)
+    }
+
+    /// The policy that a change leaves in the group is the only one that the
+    /// devices it lets in ever read. So it has to let them in, whoever judges.
+    fn lets_all_in(self, author: &Owner, newcomers: &[&Owner]) -> Result<Self, Rejected> {
+        let all = newcomers.iter().all(|new| self.policy.lets_in(author, new));
+        if all { Ok(self) } else { Err(Rejected::Adds) }
     }
 
     fn confirmed(
@@ -274,7 +276,8 @@ fn unseal(content: &[u8]) -> Result<(&[u8], &[u8]), Rejected> {
 /// `docs/policy.md`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Rejected {
-    /// The author may not let one of these devices in.
+    /// The author may not let one of these devices in, by the policy in force or
+    /// by the one that the change brings.
     Adds,
     /// The author may not remove one of these devices.
     Removes,
