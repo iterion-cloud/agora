@@ -636,7 +636,7 @@ MUTANTS = [
     (REFERENCE, "last: journal.last(), closed: journal.closed })\n        });", "last: 0u8.into(), closed: journal.closed })\n        });", "logs: each account lists"),
     (REFERENCE, "last: journal.last(), closed: journal.closed })\n        });", "last: journal.last(), closed: false })\n        });", "logs: closed for good"),
     (REFERENCE, "            state.created.insert(request, (new.audience, id.clone()));\n", "            let _ = request;\n", "logs: the same request"),
-    (REFERENCE, "let request = (who.device.clone(), new.request);\n        let (audience", "let request = (self.holders.values().next().unwrap().device.clone(), new.request);\n        let (audience", "logs: the same request"),
+    (REFERENCE, "let request = (who.device.clone(), new.request);\n        if let Some((_, log))", "let request = (self.holders.values().next().unwrap().device.clone(), new.request);\n        if let Some((_, log))", "logs: the same request"),
     (REFERENCE, "if audience != new.audience {", "if false {", "logs: the same request"),
     (REFERENCE, "answer(&Log { log, audience, last: journal.last()", "answer(&Log { log, audience, last: 0u8.into()", "logs: the same request"),
     (REFERENCE, "journal.access.insert(who.account.clone(), Role::Administrator);", "journal.access.insert(who.account.clone(), Role::Member);", "logs: the same request"),
@@ -735,6 +735,13 @@ MUTANTS = [
         ("new.payload.as_bytes().len() < 16", "append: any bytes"),
         ("journal.audience.is_none() && new.kind != Kind::Statement", "directory: "))],
     (REFERENCE, "        let journal = state.readable(log, who)?;\n        let new: Append = body(r)?;\n", "        let new: Append = body(r)?;\n        let request = (who.device.clone(), new.request.clone());\n        let known = LogId::try_from(log).ok().and_then(|id| state.logs.get(&id));\n        if let Some(entry) = known.and_then(|j| Some(&j.entries[*j.accepted.get(&request)?])) {\n            return answer(&Appended { number: entry.number, time: Some(entry.time) });\n        }\n        let journal = state.readable(log, who)?;\n", "access: an administrator removes"),
+    # What the first relay built from the page had to ask of it.
+    (REFERENCE, "            && !state.logs[log].lets_read(who)\n", "            && false\n", "logs: the same request"),
+    (REFERENCE, "        self.fits(new.packages.iter().map(|p| p.package.as_bytes().len()).sum())?;\n", "", "key packages: the ceiling"),
+    (REFERENCE, "p.package.as_bytes().len()).sum())?;", "p.package.as_bytes().len()).max().unwrap_or(0))?;", "key packages: the ceiling"),
+    (REFERENCE, "new.packages.into_iter().filter(|p| p.expires > now)", "new.packages", "key packages: each once"),
+    (REFERENCE, "_ => Err(refuse(Code::Malformed)),\n        }\n    }\n\n    fn list", "_ => Err(refuse(Code::UnknownLog)),\n        }\n    }\n\n    fn list", "routes: what the page"),
+    (REFERENCE, '("GET", ["versions"])', '(_, ["versions"])', "routes: what the page"),
     (REFERENCE, 'Some("entry_bytes".to_owned())', 'Some("retention_days".to_owned())', "append: the ceiling"),
     *[(REFERENCE, "            entries.push(Slot::Entry(entry.clone()));\n", "            let mut entry = entry.clone();\n            if " + wrong + " {\n                entry.payload = agora_contract::ids::Payload::try_from(vec![0]).unwrap();\n            }\n            entries.push(Slot::Entry(entry));\n", check) for wrong, check in (
         ("after > 0", "read: pages"), ("!journal.access.contains_key(&who.account)", "access: a log open"))],
@@ -745,7 +752,7 @@ MUTANTS = [
     (REFERENCE, "if !plain && !journal.administered(who) {", "if !plain && (!journal.administered(who) || role == Role::Member && account == who.account) {", "access: an administrator removes"),
     (REFERENCE, "        let packages = packages.entry(who.device.clone())", "        if new.packages.len() > 2 {\n            return Err(refuse(Code::Malformed));\n        }\n        let packages = packages.entry(who.device.clone())", "key packages: 64 at once"),
     (REFERENCE, "if published.contains_key(&bytes) {", "if false {", "key packages: 64 at once"),
-    (REFERENCE, "        published.retain(|_, expires| *expires > now());\n", "", "key packages: none after"),
+    (REFERENCE, "        published.retain(|_, expires| *expires > now);\n", "", "key packages: none after"),
     (REFERENCE, "\n            && package.expires > now\n", "\n            && package.expires > now\n            && !package.last_resort\n", "key packages: each once"),
 ]
 

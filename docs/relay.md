@@ -62,8 +62,9 @@ An answer with a body is a 200; without one, a 204.
 says which one the relay speaks.
 
 **Creating a log.** The relay draws its identifier. The creator becomes its first
-administrator. The same request gives the same log. The relay is not told what the
-log is called.
+administrator. The same request from the same device gives the same log, however late it
+comes. An account that can no longer read that log gets `unknown_log`. The relay is not told
+what the log is called.
 
 **Listing logs.** `GET /v0/logs` gives the logs the account can read. With `?all=true`, an
 administrator of the organisation gets every log, without being able to read them. Anyone
@@ -112,6 +113,8 @@ the last number of the log: when it is higher than the last entry shown, more is
   Otherwise it answers after `wait_seconds`, with both fields empty.
 - A server about to stop answers at once in the same way, and refuses new waits:
   `draining`. The client asks again.
+- One wait is enough for a device, since it names every log. A relay may refuse one that has
+  several open: `rate_exceeded`, whose `setting` is `waits_per_device`.
 
 **Access.** Anyone on the list can add a `member`. Only an administrator of the log,
 or of the organisation, can name an `administrator` or remove someone else. An
@@ -124,6 +127,10 @@ only on a log whose audience is `organisation`; it is refused elsewhere, as `mal
 - An account that is not of the organisation, or does not exist, cannot be named:
   `not_allowed`.
 - What changes on the list counts at once, for a wait in progress too.
+- **A place lasts as long as the membership it was given under.** An account that leaves the
+  organisation and comes back is on no list, neither as a `member` nor as `shut-out`. Its
+  earlier devices and their key packages are gone too. Whoever has to stay out of a channel is
+  kept out by its group, which the relay does not see.
 
 The list protects no content: it says who can fetch ciphertext and add to it.
 
@@ -145,7 +152,10 @@ every line again.
 - **A package counts once**, by its bytes: a client that lost the answer publishes again,
   and nothing changes, even for a package that was handed out since. The relay forgets
   the bytes once the package expires.
-- A package past `expires` is never handed out.
+- A package past `expires` is never handed out. Publishing one changes nothing: it does not
+  replace the one of last resort.
+- The packages of one request hold together at most `entry_bytes`, once decoded. Beyond that,
+  all are refused: `entry_too_large`. A client that has more sends several requests.
 - `Taken` names the account behind the device, to put on the access list.
 
 ## Kinds of entry
@@ -193,7 +203,7 @@ At 0, the digest is the one of the empty log.
 
 | Code | Status | When |
 |---|---|---|
-| `malformed` | 400 | The request does not follow this page |
+| `malformed` | 400 | The request does not follow this page: an unknown path or method, or a body that is wrong or never came whole |
 | `token_refused` | 401 | The token is missing, expired, revoked or of another kind |
 | `not_enabled` | 403 | Agora is off for this organisation |
 | `not_allowed` | 403 | The account may see the log but not do this, or names someone who is not of the organisation |

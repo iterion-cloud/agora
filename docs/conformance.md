@@ -60,10 +60,12 @@ be sent to a server that lags: a wait that is late by less than that second can 
 ## What it cannot see
 
 - An entry emptied after its retention, and what a retry gets then.
-- The ceilings on rate and volume.
+- The ceilings on rate, on volume and on the waits of a device.
 - What happens to a wait when the server stops.
 - An accepted entry lost when the server is killed.
 - A token of another kind, expired or revoked.
+- What becomes of the places of an account that leaves the organisation and comes back.
+- A body that never comes whole.
 
 The relay proves these with tests of its own.
 
