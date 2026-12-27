@@ -86,8 +86,9 @@ twice, and nothing is forgotten:
   with two keys, are two messages, even when they say the same.
 - **`drafts`**, in the answer of `agora_inbox`, holds what this session wrote and that had to
   wait: `held`, `queued`, then `sent` with its name, or `declined`.
-- The client keeps a key, and a draft that is over, for a day after the message was sent or
-  declined.
+- **The client keeps a key as long as it knows the session**, so an old key never passes for a
+  new one. A session that it has forgotten is `unknown_session`.
+- A draft that is over stays in `drafts` for a day after the message was sent or declined.
 - `agora_done` given again with the same content answers the same and writes nothing.
 
 **A stop holds everything back.** While the owner has every agent stopped, a draft stays where
@@ -107,9 +108,7 @@ The client gives names, and the agent repeats them. It draws nothing from them.
 - **A name never changes hands.** When a third channel has the same start, the label takes more
   digits, up to the whole identifier. A channel that changes its name gets a new label, and the
   client still takes the old one, which it gives to no other channel.
-- **A message keeps its name.** When the channel goes on in another log, after a restore of the
-  relay, the numbers start again and the name says which log it is: `release-room#2.15` is
-  message 15 of the second one.
+- **A message keeps its name**, since its channel keeps its label.
 - **`from`, `to` and the holder of a claim name the session** when there is one, and an agent
   can write to it by that name. Without `to`, an answer goes to `from`, its session included.
   The message goes to the agent if the session is gone, as

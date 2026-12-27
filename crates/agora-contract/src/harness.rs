@@ -21,8 +21,8 @@ pub const FORMAT: &str = "agora.harness/0";
 /// How long a claim lasts when the agent does not say, in seconds.
 pub const CLAIM_SECONDS: u32 = 1800;
 
-/// How long a client remembers a key, and what became of a draft, once the
-/// message is sent or declined, in seconds.
+/// How long what became of a draft stays in `drafts`, once the message is sent
+/// or declined, in seconds.
 pub const DRAFT_SECONDS: u32 = 86_400;
 
 /// A tool of the MCP server.

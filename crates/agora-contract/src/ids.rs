@@ -119,24 +119,15 @@ text!(
 );
 text!(
     /// How a client calls a message to its agent: the label of its channel and its
-    /// number in the log. From the second log of a channel on, which log comes
-    /// before the number. An agent repeats it and draws nothing from it.
+    /// number in the log. An agent repeats it and draws nothing from it.
     MessageName,
-    "the label of a channel, then `#` and a number, or `#`, which log, `.` and a number",
-    |s| {
-        let whole = |n: &str, digits: usize| {
-            (1..=digits).contains(&n.len())
-                && n.bytes().all(|b| b.is_ascii_digit())
-                && !n.starts_with('0')
-        };
-        s.split_once('#').is_some_and(|(channel, place)| {
-            let (log, number) = place.split_once('.').unwrap_or(("2", place));
-            ChannelLabel::try_from(channel).is_ok()
-                && whole(log, 3)
-                && log != "1"
-                && whole(number, 16)
-        })
-    }
+    "the label of a channel, then `#` and a number",
+    |s| s.split_once('#').is_some_and(|(channel, number)| {
+        ChannelLabel::try_from(channel).is_ok()
+            && (1..=16).contains(&number.len())
+            && number.bytes().all(|b| b.is_ascii_digit())
+            && !number.starts_with('0')
+    })
 );
 text!(
     /// How a client calls someone to its agent. An agent repeats it and draws

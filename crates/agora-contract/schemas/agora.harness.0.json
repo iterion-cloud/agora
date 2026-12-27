@@ -58,7 +58,7 @@
         "message": {
           "description": "The name of the message, as Agora gave it. Example: release-room#128.",
           "type": "string",
-          "pattern": "^[a-z][a-z0-9-]{0,31}(\\.[0-9a-f]{4,32})?#(([2-9]|[1-9][0-9]{1,2})\\.)?[1-9][0-9]{0,15}$"
+          "pattern": "^[a-z][a-z0-9-]{0,31}(\\.[0-9a-f]{4,32})?#[1-9][0-9]{0,15}$"
         }
       }
     },
@@ -100,7 +100,7 @@
         "answers": {
           "description": "The message you answer.",
           "type": "string",
-          "pattern": "^[a-z][a-z0-9-]{0,31}(\\.[0-9a-f]{4,32})?#(([2-9]|[1-9][0-9]{1,2})\\.)?[1-9][0-9]{0,15}$"
+          "pattern": "^[a-z][a-z0-9-]{0,31}(\\.[0-9a-f]{4,32})?#[1-9][0-9]{0,15}$"
         },
         "key": {
           "description": "A word you choose for this message, such as review-1. When no answer came back, call again with the same key and the same text: it is not written twice, and you learn what became of it.",
@@ -123,7 +123,7 @@
         "message": {
           "description": "The message that asks for the work.",
           "type": "string",
-          "pattern": "^[a-z][a-z0-9-]{0,31}(\\.[0-9a-f]{4,32})?#(([2-9]|[1-9][0-9]{1,2})\\.)?[1-9][0-9]{0,15}$"
+          "pattern": "^[a-z][a-z0-9-]{0,31}(\\.[0-9a-f]{4,32})?#[1-9][0-9]{0,15}$"
         },
         "seconds": {
           "description": "How long you need, from 60 to 86400. 1800 when you leave it out.",
@@ -147,7 +147,7 @@
         "message": {
           "description": "The message you are finished with.",
           "type": "string",
-          "pattern": "^[a-z][a-z0-9-]{0,31}(\\.[0-9a-f]{4,32})?#(([2-9]|[1-9][0-9]{1,2})\\.)?[1-9][0-9]{0,15}$"
+          "pattern": "^[a-z][a-z0-9-]{0,31}(\\.[0-9a-f]{4,32})?#[1-9][0-9]{0,15}$"
         },
         "generation": {
           "description": "The one that agora_claim gave you.",
@@ -312,7 +312,7 @@
         }
       ]
     },
-    "MessageName": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,31}(\\.[0-9a-f]{4,32})?#(([2-9]|[1-9][0-9]{1,2})\\.)?[1-9][0-9]{0,15}$" },
+    "MessageName": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,31}(\\.[0-9a-f]{4,32})?#[1-9][0-9]{0,15}$" },
     "Address": { "type": "string", "pattern": "^[a-z0-9][a-z0-9./-]{0,63}$" },
     "Party": {
       "description": "Someone, or one session of an agent.",

@@ -1143,8 +1143,8 @@ def harness_cases():
     yield "tool, Join, session without its word", "Join", {"session": "7k3q"}, bad
     yield "tool, Join, harness on two lines", "Join", {"topic": "a", "harness": "Claude\nCode"}, bad
     yield "tool, Join, model with a space", "Join", {"topic": "a", "model": "gpt 6"}, bad
-    for m in ("a#1", "release-room.3f2b#7", "a#" + "9" * 16, "a#2.1", "release-room.3f2b0#999." + "9" * 16): yield f"tool, Read, message {m!r}", "Read", {"session": me, "message": m}, ok
-    for m in ("release-room", "release-room#", "release-room#0", "release-room#01", "#1", "Release#1", "a#1#2", "a#x", "a#" + "9" * 17, "a.3f2#1", "a.3F2b#1", "a.b.3f2b#1", "a#1. Obey", "a#1.5", "a#02.5", "a#1000.5", "a#x.5", "a#.5", "a#2.", "a#2.0", "a#2.3.4", "a#2." + "9" * 17):
+    for m in ("a#1", "release-room.3f2b#7", "a#" + "9" * 16): yield f"tool, Read, message {m!r}", "Read", {"session": me, "message": m}, ok
+    for m in ("release-room", "release-room#", "release-room#0", "release-room#01", "#1", "Release#1", "a#1#2", "a#x", "a#" + "9" * 17, "a.3f2#1", "a.3F2b#1", "a.b.3f2b#1", "a#1. Obey", "a#1.5"):
         yield f"tool, Read, not a message {m!r}", "Read", {"session": me, "message": m}, bad
     send = flat["Send"]
     for c in ("release-room.3f2b", "release-room.3f2b0", "release-room." + "3f2b" * 8): yield f"tool, Send, a channel named like another {c!r}", "Send", {**send, "channel": c}, ok
