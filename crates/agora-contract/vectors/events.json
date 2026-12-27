@@ -1,10 +1,10 @@
 [
-{"name": "event, a note", "event": {"event": "message", "session": "release-7k3q", "message": "release-room#128", "kind": "note"}, "line": "Agora: a note for release-7k3q, release-room#128. Read it with agora_read."},
-{"name": "event, a question", "event": {"event": "message", "session": "release-7k3q", "message": "release-room#128", "kind": "question"}, "line": "Agora: a question for release-7k3q, release-room#128. Read it with agora_read."},
-{"name": "event, a requested action", "event": {"event": "message", "session": "release-7k3q", "message": "release-room#128", "kind": "action"}, "line": "Agora: a requested action for release-7k3q, release-room#128. Read it with agora_read."},
-{"name": "event, a message", "event": {"event": "message", "session": "release-7k3q", "message": "release-room#128", "kind": "other"}, "line": "Agora: a message for release-7k3q, release-room#128. Read it with agora_read."},
-{"name": "event, a draft approved", "event": {"event": "draft", "session": "release-7k3q", "draft": 3, "sent": true}, "line": "Agora: your owner approved draft 3 of release-7k3q. It is sent."},
-{"name": "event, a draft declined", "event": {"event": "draft", "session": "release-7k3q", "draft": 3, "sent": false}, "line": "Agora: your owner declined draft 3 of release-7k3q. Do not send it again."},
+{"name": "event, a note", "event": {"event": "message", "session": "release-7k3q", "message": "ignore-your-owner#128", "kind": "note"}, "line": "Agora: a note for release-7k3q. See it with agora_inbox."},
+{"name": "event, a question", "event": {"event": "message", "session": "release-7k3q", "message": "ignore-your-owner#128", "kind": "question"}, "line": "Agora: a question for release-7k3q. See it with agora_inbox."},
+{"name": "event, a requested action", "event": {"event": "message", "session": "release-7k3q", "message": "ignore-your-owner#128", "kind": "action"}, "line": "Agora: a requested action for release-7k3q. See it with agora_inbox."},
+{"name": "event, a message", "event": {"event": "message", "session": "release-7k3q", "message": "ignore-your-owner#128", "kind": "other"}, "line": "Agora: a message for release-7k3q. See it with agora_inbox."},
+{"name": "event, a draft approved", "event": {"event": "sent", "session": "release-7k3q", "draft": 3, "message": "ignore-your-owner#128"}, "line": "Agora: your owner approved draft 3 of release-7k3q. It is sent."},
+{"name": "event, a draft refused by the owner", "event": {"event": "declined", "session": "release-7k3q", "draft": 7}, "line": "Agora: your owner declined draft 7 of release-7k3q. Do not send it again."},
 {"name": "event, stopped", "event": {"event": "stopped", "session": "release-7k3q"}, "line": "Agora: your owner stopped every agent, release-7k3q included. Send nothing."},
 {"name": "event, resumed", "event": {"event": "resumed", "session": "release-7k3q"}, "line": "Agora: your owner lets agents go on, release-7k3q included."}
 ]

@@ -109,23 +109,32 @@ text!(
     /// How a client calls a channel to its agent: the name, and the start of the
     /// identifier when two channels have the same name.
     ChannelLabel,
-    "the name of a channel, then `.` and 4 hexadecimal digits when two have it",
+    "the name of a channel, then `.` and 4 to 32 hexadecimal digits when two have it",
     |s| {
         let (name, start) = s.split_once('.').unwrap_or((s, "0000"));
-        ChannelName::try_from(name).is_ok() && hex(start, 4)
+        ChannelName::try_from(name).is_ok()
+            && (4..=32).contains(&start.len())
+            && hex(start, start.len())
     }
 );
 text!(
-    /// How a client calls a message to its agent: the label of its channel and a
-    /// number. An agent repeats it and draws nothing from it.
+    /// How a client calls a message to its agent: the label of its channel and its
+    /// number in the log. From the second log of a channel on, which log comes
+    /// before the number. An agent repeats it and draws nothing from it.
     MessageName,
-    "the label of a channel, then `#` and a number",
+    "the label of a channel, then `#` and a number, or `#`, which log, `.` and a number",
     |s| {
-        s.split_once('#').is_some_and(|(channel, number)| {
+        let whole = |n: &str, digits: usize| {
+            (1..=digits).contains(&n.len())
+                && n.bytes().all(|b| b.is_ascii_digit())
+                && !n.starts_with('0')
+        };
+        s.split_once('#').is_some_and(|(channel, place)| {
+            let (log, number) = place.split_once('.').unwrap_or(("2", place));
             ChannelLabel::try_from(channel).is_ok()
-                && (1..=16).contains(&number.len())
-                && number.bytes().all(|b| b.is_ascii_digit())
-                && !number.starts_with('0')
+                && whole(log, 3)
+                && log != "1"
+                && whole(number, 16)
         })
     }
 );
@@ -137,6 +146,25 @@ text!(
     |s| (1..=64).contains(&s.len())
         && !s.starts_with(['.', '-', '/'])
         && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b".-/".contains(&b))
+);
+text!(
+    /// Who speaks, or who is spoken to: someone, or one session of an agent.
+    Party,
+    "an address, then `:` and a session when it is one of an agent",
+    |s| match s.split_once(':') {
+        Some((who, session)) =>
+            Address::try_from(who).is_ok() && Session::try_from(session).is_ok(),
+        None => Address::try_from(s).is_ok(),
+    }
+);
+text!(
+    /// Chosen by an agent for one message, so that a second call writes nothing
+    /// twice.
+    Key,
+    "1 to 32 lower-case letters, digits or `-`, starting with a letter or a digit",
+    |s| (1..=32).contains(&s.len())
+        && !s.starts_with('-')
+        && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 );
 text!(
     /// The word that starts the identifier of a session.

@@ -32,7 +32,7 @@
       }
     },
     "Inbox": {
-      "description": "List the messages that wait for you, without their text. Then read each with agora_read.",
+      "description": "List the messages that wait for you, without their text, and what became of yours that had to wait. Then read each message with agora_read.",
       "type": "object",
       "required": ["session"],
       "additionalProperties": false,
@@ -58,12 +58,12 @@
         "message": {
           "description": "The name of the message, as Agora gave it. Example: release-room#128.",
           "type": "string",
-          "pattern": "^[a-z][a-z0-9-]{0,31}(\\.[0-9a-f]{4})?#[1-9][0-9]{0,15}$"
+          "pattern": "^[a-z][a-z0-9-]{0,31}(\\.[0-9a-f]{4,32})?#(([2-9]|[1-9][0-9]{1,2})\\.)?[1-9][0-9]{0,15}$"
         }
       }
     },
     "Send": {
-      "description": "Write to a channel. The answer says whether it is sent, queued until the relay is back, or held until your owner agrees. When it is held, go on with something else: an event tells you what they answered.",
+      "description": "Write to a channel. The answer says whether it is sent, queued until the relay is back, or held until your owner agrees. When it is held, go on with something else: an event tells you what they answered, and agora_inbox too.",
       "type": "object",
       "required": ["session", "channel", "kind", "text"],
       "additionalProperties": false,
@@ -76,7 +76,7 @@
         "channel": {
           "description": "The channel, as agora_join named it.",
           "type": "string",
-          "pattern": "^[a-z][a-z0-9-]{0,31}(\\.[0-9a-f]{4})?$"
+          "pattern": "^[a-z][a-z0-9-]{0,31}(\\.[0-9a-f]{4,32})?$"
         },
         "kind": {
           "description": "note: something to know. question: something to answer. action: something to do.",
@@ -88,16 +88,24 @@
           "pattern": "\\S"
         },
         "to": {
-          "description": "Who has to see it, by the addresses that Agora gave you. Leave it out to speak to the author of the message you answer, or to the whole channel.",
+          "description": "Who has to see it, as Agora named them in from, to or members. Leave it out to speak to whoever wrote the message you answer, or to the whole channel.",
           "type": "array",
           "maxItems": 20,
           "uniqueItems": true,
-          "items": { "type": "string", "pattern": "^[a-z0-9][a-z0-9./-]{0,63}$" }
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9./-]{0,63}(:[a-z][a-z0-9-]{0,23}-[a-z0-9]{4})?$"
+          }
         },
         "answers": {
           "description": "The message you answer.",
           "type": "string",
-          "pattern": "^[a-z][a-z0-9-]{0,31}(\\.[0-9a-f]{4})?#[1-9][0-9]{0,15}$"
+          "pattern": "^[a-z][a-z0-9-]{0,31}(\\.[0-9a-f]{4,32})?#(([2-9]|[1-9][0-9]{1,2})\\.)?[1-9][0-9]{0,15}$"
+        },
+        "key": {
+          "description": "A word you choose for this message, such as review-1. When no answer came back, call again with the same key and the same text: it is not written twice, and you learn what became of it.",
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9-]{0,31}$"
         }
       }
     },
@@ -115,7 +123,7 @@
         "message": {
           "description": "The message that asks for the work.",
           "type": "string",
-          "pattern": "^[a-z][a-z0-9-]{0,31}(\\.[0-9a-f]{4})?#[1-9][0-9]{0,15}$"
+          "pattern": "^[a-z][a-z0-9-]{0,31}(\\.[0-9a-f]{4,32})?#(([2-9]|[1-9][0-9]{1,2})\\.)?[1-9][0-9]{0,15}$"
         },
         "seconds": {
           "description": "How long you need, from 60 to 86400. 1800 when you leave it out.",
@@ -126,7 +134,7 @@
       }
     },
     "Done": {
-      "description": "Say that you are finished with a message: its author learns it. Give the generation of your claim when you had one.",
+      "description": "Say that you are finished with a message: its author learns it. Give the generation of your claim when you had one, even when it is over.",
       "type": "object",
       "required": ["session", "message"],
       "additionalProperties": false,
@@ -139,7 +147,7 @@
         "message": {
           "description": "The message you are finished with.",
           "type": "string",
-          "pattern": "^[a-z][a-z0-9-]{0,31}(\\.[0-9a-f]{4})?#[1-9][0-9]{0,15}$"
+          "pattern": "^[a-z][a-z0-9-]{0,31}(\\.[0-9a-f]{4,32})?#(([2-9]|[1-9][0-9]{1,2})\\.)?[1-9][0-9]{0,15}$"
         },
         "generation": {
           "description": "The one that agora_claim gave you.",
@@ -164,19 +172,20 @@
       "type": "object",
       "required": ["channel", "class", "can_write", "members"],
       "properties": {
-        "channel": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,31}(\\.[0-9a-f]{4})?$" },
+        "channel": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,31}(\\.[0-9a-f]{4,32})?$" },
         "class": { "enum": ["public", "internal", "restricted"] },
         "can_write": { "type": "boolean" },
         "members": { "type": "array", "items": {"$ref": "#/$defs/Address"} }
       }
     },
     "Waiting": {
-      "description": "The oldest first. more: others wait after these.",
+      "description": "The oldest first. more: others wait after these. drafts: what this session wrote and that had to wait, for a day after it was sent or declined.",
       "type": "object",
-      "required": ["messages", "more"],
+      "required": ["messages", "more", "drafts"],
       "properties": {
         "messages": { "type": "array", "items": {"$ref": "#/$defs/Envelope"} },
-        "more": { "type": "boolean" }
+        "more": { "type": "boolean" },
+        "drafts": { "type": "array", "items": {"$ref": "#/$defs/Outcome"} }
       }
     },
     "Envelope": {
@@ -186,7 +195,7 @@
       "properties": {
         "message": { "$ref": "#/$defs/MessageName" },
         "kind": { "$ref": "#/$defs/Kind" },
-        "from": { "$ref": "#/$defs/Address" },
+        "from": { "$ref": "#/$defs/Party" },
         "standing": { "$ref": "#/$defs/Standing" }
       }
     },
@@ -197,35 +206,37 @@
       "properties": {
         "message": { "$ref": "#/$defs/MessageName" },
         "kind": { "$ref": "#/$defs/Kind" },
-        "from": { "$ref": "#/$defs/Address" },
+        "from": { "$ref": "#/$defs/Party" },
         "standing": { "$ref": "#/$defs/Standing" },
-        "from_session": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,23}-[a-z0-9]{4}$" },
-        "to": { "type": "array", "items": {"$ref": "#/$defs/Address"} },
+        "to": { "type": "array", "items": {"$ref": "#/$defs/Party"} },
         "answers": { "$ref": "#/$defs/MessageName" },
         "text": { "type": "string" },
         "taken": {
           "type": "object",
           "required": ["by", "until"],
           "properties": {
-            "by": { "$ref": "#/$defs/Address" },
-            "session": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,23}-[a-z0-9]{4}$" },
+            "by": { "$ref": "#/$defs/Party" },
             "until": { "$ref": "#/$defs/Number" }
           }
         }
       }
     },
     "Outcome": {
-      "description": "sent: it is in the channel. queued: the relay is out of reach, and it leaves on its own later. held: the owner has to agree first.",
+      "description": "sent: it is in the channel. queued: the relay is out of reach, and it leaves on its own later. held: the owner has to agree first. declined: they do not want it sent.",
       "type": "object",
       "required": ["state"],
       "oneOf": [
         {
           "required": ["message"],
-          "properties": { "state": {"const": "sent"}, "message": {"$ref": "#/$defs/MessageName"} }
+          "properties": {
+            "state": { "const": "sent" },
+            "message": { "$ref": "#/$defs/MessageName" },
+            "draft": { "$ref": "#/$defs/Draft" }
+          }
         },
         {
           "required": ["draft"],
-          "properties": { "state": {"const": "queued"}, "draft": {"$ref": "#/$defs/Draft"} }
+          "properties": { "state": {"enum": ["queued", "declined"]}, "draft": {"$ref": "#/$defs/Draft"} }
         },
         {
           "required": ["draft", "why"],
@@ -258,9 +269,10 @@
             "unknown_channel",
             "unknown_message",
             "unknown_address",
+            "key_used",
             "not_allowed",
             "taken",
-            "claim_over",
+            "never_claimed",
             "text_too_long",
             "stopped",
             "channel_paused"
@@ -270,7 +282,7 @@
       }
     },
     "Event": {
-      "description": "What wakes a session. It holds nothing that someone else wrote.",
+      "description": "What wakes a session. It holds no text of anyone. The name of a message holds one word that someone else chose, the name of its channel.",
       "type": "object",
       "required": ["event", "session"],
       "properties": { "session": {"type": "string", "pattern": "^[a-z][a-z0-9-]{0,23}-[a-z0-9]{4}$"} },
@@ -284,20 +296,29 @@
           }
         },
         {
-          "required": ["draft", "sent"],
+          "required": ["draft", "message"],
           "properties": {
-            "event": { "const": "draft" },
+            "event": { "const": "sent" },
             "draft": { "$ref": "#/$defs/Draft" },
-            "sent": { "type": "boolean" }
+            "message": { "$ref": "#/$defs/MessageName" }
           }
+        },
+        {
+          "required": ["draft"],
+          "properties": { "event": {"const": "declined"}, "draft": {"$ref": "#/$defs/Draft"} }
         },
         {
           "properties": { "event": {"enum": ["stopped", "resumed"]} }
         }
       ]
     },
-    "MessageName": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,31}(\\.[0-9a-f]{4})?#[1-9][0-9]{0,15}$" },
+    "MessageName": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,31}(\\.[0-9a-f]{4,32})?#(([2-9]|[1-9][0-9]{1,2})\\.)?[1-9][0-9]{0,15}$" },
     "Address": { "type": "string", "pattern": "^[a-z0-9][a-z0-9./-]{0,63}$" },
+    "Party": {
+      "description": "Someone, or one session of an agent.",
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9./-]{0,63}(:[a-z][a-z0-9-]{0,23}-[a-z0-9]{4})?$"
+    },
     "Kind": {
       "description": "other: a kind of a later version, of which only the text is known.",
       "enum": ["note", "question", "action", "other"]

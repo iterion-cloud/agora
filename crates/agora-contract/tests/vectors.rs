@@ -8,8 +8,8 @@ use agora_contract::{
     frame::{self, Envelope, Frame, Header},
     harness,
     ids::{
-        AccountId, AgentId, DeviceId, Digest, EntryNumber, Harness, LogId, Model, Number, Payload,
-        PersonId, Session,
+        AccountId, Address, AgentId, ChannelLabel, DeviceId, Digest, EntryNumber, Harness, Key,
+        LogId, MessageName, Model, Number, Party, Payload, PersonId, Session,
     },
     message::{Content, Identity, Introduction, Language, Message, Reference, Rejected, tidy},
     policy::{self, Change, InForce, Invited, Leaver, Policy},
@@ -87,11 +87,11 @@ impl Case {
         }
     }
 
-    /// The schema agrees with the types, or the vector says why it cannot.
+    /// The schema agrees with the types, or the vector says why it does not.
     fn check_schema(&self, validator: &Validator, failures: &mut Failures) {
         // Bytes that are not one JSON document have nothing to show a schema.
         let parsed = serde_json::from_slice::<Value>(&self.bytes()).ok();
-        let want = self.verdict == "ok" || (self.blind.is_some() && parsed.is_some());
+        let want = (self.verdict == "ok") != (self.blind.is_some() && parsed.is_some());
         let seen = parsed.is_some_and(|v| validator.is_valid(&v));
         failures.same(&self.name, "schema", seen, want);
     }
@@ -298,8 +298,9 @@ fn every_character_of_a_short_text() {
     type Reads = fn(&str) -> bool;
     let frame = "agora.frame.0.json";
     let directory = "agora.directory.0.json";
+    let harness = "agora.harness.0.json";
     let signer = |s: &str| directory::Signer::try_from(s.to_owned()).is_ok();
-    let cases: [(&str, &str, Reads, &str); 16] = [
+    let cases: [(&str, &str, Reads, &str); 22] = [
         (directory, "/$defs/Id", shape::<LogId>, "0123456789abcdef0123456789abcdef"),
         (directory, "/$defs/Digest", |s| Digest::try_from(s.to_owned()).is_ok(), DIGEST),
         (directory, "/$defs/Signers/items", signer, "0123456789abcdef0123456789abcdef"),
@@ -315,6 +316,12 @@ fn every_character_of_a_short_text() {
         (message, "/$defs/Introduction/properties/harness", shape::<Harness>, "Az0 ._-9"),
         (message, "/$defs/Introduction/properties/model", shape::<Model>, "Az0._/:-9"),
         (message, "/properties/kind", kind, "ab-z"),
+        (harness, "/$defs/Channel/properties/channel", shape::<ChannelLabel>, "ab-0.09af"),
+        (harness, "/$defs/MessageName", shape::<MessageName>, "ab-0.09af#19"),
+        (harness, "/$defs/MessageName", shape::<MessageName>, "ab#20.19"),
+        (harness, "/$defs/Address", shape::<Address>, "a0.b-c/9"),
+        (harness, "/$defs/Party", shape::<Party>, "a0/b:ab-0-7k3q"),
+        (harness, "/$defs/Send/properties/key", shape::<Key>, "a0-9"),
         (relay, "/$defs/Payload", |s| Payload::try_from(s.to_owned()).is_ok(), "az09+/AZ"),
     ];
     let mut failures = Failures::default();
