@@ -129,8 +129,9 @@ When no such session is open, the message stays in the inbox, for the next one t
   one of their agents, was in the group that the message was encrypted for. Whoever came in
   later never got the earlier ones, and whoever left keeps what they read. So the client
   keeps, for each channel read here, the people who had access to all that was read of it.
-- **An agreement about a wider audience holds for these sources, to this channel, that day.**
-  Another source or a new member makes the client ask again.
+- **An agreement about a wider audience holds for one message, or for a day**, as the owner
+  chooses: for these sources, to this channel. Another source or a new member makes the client
+  ask again, and so does any other reason. See [the home of the agent](home.md#a-draft).
 - A text copied through a file, or into another project, escapes this. `secret` does not
   recognise everything.
 
@@ -181,7 +182,7 @@ they see what changes:
 | `config` | The whole file |
 | `channels` | The channel that each name of the file meant: exactly those names, each for another channel |
 | `by` | The device whose owner confirmed it |
-| `after` | How far this device had read the home of the agent when its owner confirmed: a number of its log, from 0, and [the digest](relay.md#the-digest-of-a-log) there |
+| `after` | How far this device had read [the home of the agent](home.md) when its owner confirmed: a number of its log, from 0, and [the digest](relay.md#the-digest-of-a-log) there |
 
 A configuration is a list of fields, each preceded by its length in 8 big-endian bytes, with
 nothing after the last:
@@ -197,31 +198,8 @@ covers the list: the text `agora.config/0 active`, the configuration byte for by
 
 The file of a project is not confirmed: it can only tighten.
 
-### The home of an agent
-
-An owner and an agent share an encrypted group, **the home of the agent**: the devices of the
-owner, and the machines where the agent runs. Configurations and stops are messages there, and
-**the order of its log decides**. Every machine reads the same log, so every machine follows
-the same configuration, whatever came to it first.
-
-- **An agent without a configuration in force is stopped**: it reads, and sends nothing. So is
-  a new machine, until a configuration comes.
-- **A configuration takes effect when no other configuration, no stop and no new device came
-  since `after`.** Of two that were confirmed at the same time, the first in the log holds. The
-  other is refused, its owner sees it, and confirms again if they still want it.
-- **A stop comes from any member**: the owner on any device, or a machine of the agent where
-  someone typed `agora stop`. That machine stops at once, whatever the relay does, and tells
-  the others through the home.
-- **Only a configuration starts the agent again**, with the same file or another. One that was
-  confirmed before the stop does not, since the stop came after what its owner had read. A
-  machine that was stopped by hand waits for a configuration that comes after its own stop.
-- **The author of the message is the device that confirmed.** One that was revoked
-  [writes nothing any more](frame.md#how-clients-judge). What it had confirmed before stays, for
-  a machine that reads it months later too.
-- **A new device reads the home from the change that let it in**, and cannot judge an `after`
-  from before. So for everyone, what was confirmed before that change and comes later takes no
-  effect. The configuration in force stays. The device of the owner that lets a machine in
-  confirms the configuration again, in the same gesture.
+The configuration takes effect once it is in [the home of the agent](home.md), a channel that
+only the owner and that agent share. The order of its log decides which one is in force.
 
 ## What is refused
 

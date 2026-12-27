@@ -365,6 +365,7 @@ fn append(b: &Bench) -> Outcome {
         Kind::Revocation,
         Kind::Checkpoint,
         Kind::Statement,
+        Kind::Join,
         Kind::Note,
     ];
     let mut all = vec![];
@@ -383,7 +384,7 @@ fn append(b: &Bench) -> Outcome {
         same("the content", sent(read), entry)?;
     }
     let given: Vec<_> = read.iter().map(|e| e.number).collect();
-    same("the numbers", given, numbers(1, 7))
+    same("the numbers", given, numbers(1, 8))
 }
 
 fn retry(b: &Bench) -> Outcome {
@@ -434,10 +435,17 @@ fn stale(b: &Bench) -> Outcome {
     b.fill(First, &log, &[Kind::Change])?;
     let refusal = b.append_refused(First, &log, &entry(Kind::Note, 5), Code::StaleNote)?;
     same("the later change", refusal.last_change, Some(numbers(6, 6)[0]))?;
-    for kind in [Kind::Change, Kind::Welcome, Kind::Revocation, Kind::Checkpoint, Kind::Statement] {
+    for kind in [
+        Kind::Change,
+        Kind::Welcome,
+        Kind::Revocation,
+        Kind::Checkpoint,
+        Kind::Statement,
+        Kind::Join,
+    ] {
         b.append(First, &log, &entry(kind, 0))?;
     }
-    same("entries in all", b.whole(First, &log)?.len(), 11)
+    same("entries in all", b.whole(First, &log)?.len(), 12)
 }
 
 fn judges_nothing(b: &Bench) -> Outcome {
@@ -446,10 +454,10 @@ fn judges_nothing(b: &Bench) -> Outcome {
     for read in [1, 40, Number::MAX] {
         b.append(First, &log, &entry(Kind::Note, read))?;
     }
-    for kind in [Kind::Change, Kind::Change, Kind::Statement, Kind::Revocation] {
+    for kind in [Kind::Change, Kind::Change, Kind::Statement, Kind::Revocation, Kind::Join] {
         b.append(First, &log, &entry(kind, 1000))?;
     }
-    same("entries in all", b.whole(First, &log)?.len(), 7)
+    same("entries in all", b.whole(First, &log)?.len(), 8)
 }
 
 fn any_bytes(b: &Bench) -> Outcome {
@@ -855,7 +863,7 @@ fn directory(b: &Bench) -> Outcome {
     }
     b.append(Second, log, &entry(Kind::Statement, 0))?;
     // It is one more log: the relay judges nothing there either.
-    [Kind::Note, Kind::Checkpoint, Kind::Revocation, Kind::Welcome]
+    [Kind::Note, Kind::Checkpoint, Kind::Revocation, Kind::Welcome, Kind::Join]
         .into_iter()
         .try_for_each(|kind| b.append(First, log, &entry(kind, Number::MAX)).map(drop))
 }

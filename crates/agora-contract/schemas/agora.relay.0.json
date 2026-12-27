@@ -14,7 +14,7 @@
       "type": "string",
       "pattern": "^([A-Za-z0-9+/]{4})*([A-Za-z0-9+/]{4}|[A-Za-z0-9+/]{3}=|[A-Za-z0-9+/]{2}==)$"
     },
-    "Kind": { "enum": ["note", "change", "welcome", "revocation", "checkpoint", "statement"] },
+    "Kind": { "enum": ["note", "change", "welcome", "revocation", "checkpoint", "statement", "join"] },
     "Position": {
       "type": "object",
       "required": ["number", "digest"],

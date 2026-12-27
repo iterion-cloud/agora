@@ -8,7 +8,7 @@ use crate::{
     directory::{Device, Owner},
     encode,
     frame::SIGNATURE_BYTES,
-    ids::{ChannelName, DeviceId, Digest, LogId, PersonId},
+    ids::{AgentId, ChannelName, DeviceId, Digest, LogId, PersonId},
     json, present,
     relay::sha384,
 };
@@ -56,6 +56,10 @@ pub struct Policy {
     /// Its log. A policy serves in that one, and nobody can carry it elsewhere.
     pub channel: LogId,
     pub name: ChannelName,
+    /// The agent whose home this is. Such a policy is `restricted`, everyone
+    /// writes, and its one administrator confirms it. See [`Policy::is_home`].
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    pub home: Option<AgentId>,
     pub class: Class,
     pub writers: Writers,
     /// From 1 to [`ADMINS`], each once.
@@ -80,6 +84,10 @@ impl Policy {
         let policy: Self = json::typed(&document).map_err(malformed)?;
         let each_once = policy.admins.iter().collect::<HashSet<_>>().len() == policy.admins.len();
         if !(1..=ADMINS).contains(&policy.admins.len()) || !each_once {
+            return Err(Rejected::Malformed);
+        }
+        let closed = policy.class == Class::Restricted && policy.writers == Writers::Everyone;
+        if policy.home.is_some() && !(closed && policy.admins.len() == 1) {
             return Err(Rejected::Malformed);
         }
         let fields = |v: &serde_json::Value| v.as_object().map(serde_json::Map::len);
@@ -132,6 +140,28 @@ impl Policy {
             Writers::Admins => self.administers(author),
         }
     }
+
+    /// Whether this person may confirm it. Nobody makes a home for someone else.
+    fn may_be_confirmed_by(&self, person: &PersonId) -> bool {
+        self.home.is_none() || self.admins.contains(person)
+    }
+
+    /// Whether a policy in force makes this the home of an agent: its owner
+    /// confirmed it, and nobody else has a device in it. See `docs/home.md`.
+    pub fn is_home<'a>(
+        &self,
+        agent: &AgentId,
+        owner: &PersonId,
+        members: impl IntoIterator<Item = &'a Owner>,
+    ) -> bool {
+        let ours = |member: &Owner| match member {
+            Owner::Person(p) => p == owner,
+            Owner::Agent(a, _) => a == agent,
+        };
+        self.home.as_ref() == Some(agent)
+            && self.admins.contains(owner)
+            && members.into_iter().all(ours)
+    }
 }
 
 /// A change of the group, as far as its policy goes. The directory gives the
@@ -172,17 +202,21 @@ pub struct InForce {
 
 impl InForce {
     /// The policy of a group that a device is let into, in this log. `authority`
-    /// gives the key named so of a person's device, revoked since or not.
+    /// gives whose device this is and its key named so, when it is a person's,
+    /// revoked since or not.
     pub fn open(
         content: &[u8],
         log: &LogId,
         invited: Invited,
-        authority: impl Fn(&DeviceId) -> Option<Vec<u8>>,
+        authority: impl Fn(&DeviceId) -> Option<(PersonId, Vec<u8>)>,
         holds: impl Fn(&[u8], &[u8], &[u8]) -> bool,
     ) -> Result<Self, Rejected> {
         let (bytes, signature) = unseal(content)?;
         let (policy, known) = Policy::parse(bytes)?;
-        let key = authority(&policy.by).ok_or(Rejected::Signer)?;
+        let (person, key) = authority(&policy.by).ok_or(Rejected::Signer)?;
+        if !policy.may_be_confirmed_by(&person) {
+            return Err(Rejected::Signer);
+        }
         if policy.channel != *log {
             return Err(Rejected::Channel);
         }
@@ -215,10 +249,10 @@ impl InForce {
         };
         let (bytes, signature) = unseal(content)?;
         let (policy, known) = Policy::parse(bytes)?;
-        if policy.by != *change.author {
+        if policy.by != *change.author || !policy.may_be_confirmed_by(author.person()) {
             return Err(Rejected::Signer);
         }
-        if policy.channel != self.policy.channel {
+        if policy.channel != self.policy.channel || policy.home != self.policy.home {
             return Err(Rejected::Channel);
         }
         if (policy.class == Class::Public) != (self.policy.class == Class::Public) {
@@ -287,12 +321,15 @@ pub enum Rejected {
     Format,
     /// Not the list that holds a policy.
     Framing,
-    /// Not strict JSON, or a field missing, null or not of its type.
+    /// Not strict JSON, or a field missing, null or not of its type. Or a home
+    /// that is not closed enough for one.
     Malformed,
     /// Confirmed on another device than the one that makes the change, or on
-    /// one that the directory does not give to a person.
+    /// one that the directory does not give to a person, or, for a home, to its
+    /// administrator.
     Signer,
-    /// The policy of another channel.
+    /// The policy of another channel, or one that makes a home of this one, or
+    /// of a home something else.
     Channel,
     /// Into `public` or out of it: the log keeps the audience it was made with.
     Class,

@@ -6,9 +6,21 @@
   "type": "object",
   "required": ["channel", "name", "class", "writers", "admins", "by"],
   "additionalProperties": false,
+  "if": { "required": ["home"] },
+  "then": {
+    "properties": {
+      "class": { "const": "restricted" },
+      "writers": { "const": "everyone" },
+      "admins": { "maxItems": 1 }
+    }
+  },
   "properties": {
     "channel": { "$ref": "#/$defs/Id" },
     "name": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,31}$" },
+    "home": {
+      "description": "The agent whose home this is. Absent from any other channel, and fixed when the channel is created.",
+      "$ref": "#/$defs/Id"
+    },
     "class": {
       "description": "Who the channel is meant for, and so who lets people in.",
       "enum": ["public", "internal", "restricted"]

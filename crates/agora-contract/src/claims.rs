@@ -70,7 +70,12 @@ impl Claims {
                 };
                 (None, effect)
             }
-            Content::Introduction(_) => (None, Effect::None),
+            Content::Introduction(_)
+            | Content::Configuration(_)
+            | Content::Stop
+            | Content::Draft(_)
+            | Content::Approval(_)
+            | Content::Decline(_) => (None, Effect::None),
             Content::Note | Content::Question | Content::Action | Content::Unknown(_) => {
                 (Some(Work::default()), Effect::None)
             }

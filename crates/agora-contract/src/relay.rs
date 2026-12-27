@@ -47,6 +47,8 @@ pub enum Kind {
     Checkpoint,
     /// A line of the organisation's directory. Not encrypted.
     Statement,
+    /// A device outside the group asks to come in. Not encrypted.
+    Join,
 }
 
 impl Kind {
@@ -58,6 +60,7 @@ impl Kind {
             Self::Revocation => "revocation",
             Self::Checkpoint => "checkpoint",
             Self::Statement => "statement",
+            Self::Join => "join",
         }
     }
 }
