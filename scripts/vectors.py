@@ -578,6 +578,7 @@ def frame_cases():
 
     yield one("another version", "change", "format", label="agora.frame/1")
     yield one("another version with other fields", "change", "format", pieces=[b64(fields("agora.frame/1", b"x"))])
+    yield one("another version, then anything", "change", "format", pieces=[b64(fields("agora.frame/1") + b"x")])
     yield one("another format", "change", "framing", label="agora.message/0")
     yield one("a bare message", "change", "framing", pieces=[b64(contents["change"])])
     yield one("a length past the end", "change", "framing", pieces=[b64((2**64 - 1).to_bytes(8, "big") + b"agora.frame/0")])

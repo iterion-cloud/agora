@@ -86,8 +86,8 @@ same reason, the first that applies in this order:
 |---|---|
 | `kind` | A `statement` outside the directory |
 | `position` | The entry cites itself or a later one. Or its header contradicts it: a `change` past the position cited, or at that number with another digest; a `statement` past `directory` |
+| `format` | Another version: the first field starts with `agora.frame/`, whatever follows it. The client says that it is out of date |
 | `framing` | The payload is not the list above |
-| `format` | Another version: the first field starts with `agora.frame/`. The client says that it is out of date |
 | `header` | Not strict JSON, or a field that is missing, null, or not of its type |
 | `content` | Not the content of this kind |
 | `signature` | Not 4627 bytes, or it does not hold |
@@ -112,16 +112,23 @@ logs exist, or the author lies. The client keeps both digests, names the author,
 the channel until its owner decides. A digest inside a note proves nothing here, since the
 two halves of a split group cannot decrypt each other: this is what `checkpoint` is for.
 
+**An author who was revoked.** Once a `revocation` has shut a device out, no later entry of
+that device counts in this log, a note included. The numbers of the log decide, not the
+position that the entry cites. A revocation that is only in the directory does not count here
+yet: whoever learns of it posts it. What the device wrote before stays.
+
 **A change** counts when all of this holds, and the first that counts for an epoch wins:
 
 1. Its author is a member of the group, and the policy **in force before the change** lets it
    make this change.
-2. No `revocation` of that author has a lower number in this log. One that is only in the
-   directory, past the position cited, does not count yet: whoever learns of it posts it here.
+2. It holds only the proposals [listed below](#the-group). The devices let in and removed are
+   the ones that those name, even when the same one leaves and comes back at once.
 3. Its `directory` is not lower than the one of the last change that counted. Otherwise, an
    author could cite the directory from before its own revocation.
 4. Each device it adds is in the directory at that position, not revoked, with the same key.
-5. MLS accepts it for the current epoch. The lifetime of a key is judged **at the time of the
+5. When it adds a device, it also removes every member that a `revocation` with a lower number
+   shut out. A newcomer has not read that revocation, and would judge without it.
+6. MLS accepts it for the current epoch. The lifetime of a key is judged **at the time of the
    entry**, never at the clock of the reader.
 
 **A change that counts and that this device cannot open** has cut it off: its author made it
@@ -135,6 +142,22 @@ remember was restored from an old state: it stops sending, and comes back as a n
 **A revocation** counts when the line it names revokes, by the directory's own rules. Anyone
 can post it. From then on, any member can remove the revoked device, whatever the policy.
 
+## Coming in
+
+A newcomer cannot read the log from its first entry: old notes are not for it, and old entries
+are emptied. **It starts at the change that let it in.** It reads the directory itself, from
+the fingerprint that a person gave it, and takes the rest from the member who invites it:
+
+- the group and its policy, in the `Welcome`;
+- the number of that change and the digest of the log there, in the header of the `welcome`.
+  It computes the digest from that point on.
+
+It checks that this change is in the log at that number, comes from the author of the welcome,
+and follows rule 4 for itself and for that author. The header of the change gives the position
+of the directory that the next changes cannot go below. No revocation waits from before: rule
+5 saw to it. From there it judges like everyone else, and the first entry of someone else that
+cites the log tells it whether both read the same one.
+
 ## The group
 
 - Cipher suite `MLS_256_MLKEM1024_AES256GCM_SHA384_MLDSA87` (0x0022), still a draft.
@@ -144,4 +167,8 @@ can post it. From then on, any member can remove the revoked device, whatever th
   neither signature passes for the other.
 - A key package, on the relay, is an `MLSMessage` that holds a `KeyPackage`.
 - One welcome lets in all the devices of one change, and carries the tree.
-- Proposals travel inside a commit, never alone. No external commit, no external proposal.
+- Proposals travel inside a commit, never alone and never by reference. **A commit holds only
+  `Add`, `Remove` and `GroupContextExtensions`**, besides the new keys of its author. With any
+  other, the change counts for nothing. A `PreSharedKey` from an earlier epoch, for one, would
+  be known to some members and not to those who came later.
+- No external commit, no external proposal.

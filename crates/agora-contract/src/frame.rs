@@ -300,10 +300,10 @@ pub enum Rejected {
     Kind,
     /// A position that contradicts another one of the same entry.
     Position,
-    /// The payload is not a list of four fields.
-    Framing,
     /// Another version of the format.
     Format,
+    /// The payload is not a list of four fields.
+    Framing,
     Header,
     /// Not the content of this kind.
     Content,
@@ -317,8 +317,8 @@ impl Rejected {
     pub const ALL: [Self; 8] = [
         Self::Kind,
         Self::Position,
-        Self::Framing,
         Self::Format,
+        Self::Framing,
         Self::Header,
         Self::Content,
         Self::Signature,

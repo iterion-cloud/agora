@@ -199,6 +199,7 @@ MUTANTS = [
     (FRAME, "if format != FORMAT.as_bytes() {", "if false {", "frame, another version"),
     (FRAME, "if ours { Rejected::Format } else { Rejected::Framing }", "if ours { Rejected::Format } else { Rejected::Format }", "frame, another format"),
     (FRAME, "if ours { Rejected::Format } else { Rejected::Framing }", "if ours { Rejected::Framing } else { Rejected::Framing }", "frame, another version"),
+    (FRAME, "        if format != FORMAT.as_bytes() {", "        encode::split::<3>(rest).ok_or(Rejected::Framing)?;\n        if format != FORMAT.as_bytes() {", "frame, another version, then anything"),
     (FRAME, "if !header.agrees(entry.cites) {", "if false {", "frame, welcome after a change its author had not read"),
     (FRAME, "if !header.holds(content) {", "if false {", "frame, change that is a public message"),
     (FRAME, "Err(Rejected::Content);\n        }\n        if signature.len() != SIGNATURE_BYTES {", "Err(Rejected::Content);\n        }\n        if false {", "frame, signature of 4626 bytes"),
