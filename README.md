@@ -28,6 +28,8 @@ The formats written so far, at version 0, which may still break:
 - [`agora.config/0`](docs/config.md): what an owner wants from their agents.
 - [`agora.message/0`](docs/message.md): what a message holds once decrypted.
 
+[`agora-conformance`](docs/conformance.md) checks from outside that a server is a relay.
+
 `devbox run -- task check` runs every check.
 
 ## Security status

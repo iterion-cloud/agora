@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Removes each rule once, in a copy, and checks that the vectors notice.
 
-A mutant is caught when a vector whose name holds the expected text fails. A
-mutant that does not compile, or that fails on something else, is an error of
-this list. The schemas have their own test, `every_rule_counts`. Nothing is
-written outside a temporary directory and `target/`.
+A mutant is caught when a vector whose name holds the expected text fails. For
+the relay in memory, it is a check of `agora-conformance`. A mutant that does
+not compile, or that fails on something else, is an error of this list. The
+schemas have their own test, `every_rule_counts`. Nothing is written outside a
+temporary directory and `target/`.
 
 `--shard 1/3` runs one third of the list, with a build directory of its own, so
 that three runs can go side by side. `--only directory` keeps the rules of one
@@ -18,6 +19,7 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 CRATE = "crates/agora-contract/"
 SRC = {n: CRATE + f"src/{n}.rs" for n in ("ids", "relay", "message", "encode", "json", "claims", "frame", "directory", "policy", "harness", "config")}
 IDS, RELAY, MESSAGE, ENCODE, JSON, CLAIMS, FRAME, DIRECTORY, POLICY, HARNESS, CONFIG = SRC.values()
+REFERENCE = SRC["reference"] = "crates/agora-conformance/src/reference.rs"
 DENY = "#[serde(deny_unknown_fields)]\n"
 
 MUTANTS = [
@@ -540,11 +542,145 @@ MUTANTS = [
     (CONFIG, " || each.len() != agents().count()", " && each.len() <= agents().count()", "file, Config, two names for one agent"),
     (CONFIG, "    let folder = folder.strip_suffix('/').unwrap_or(folder);\n", "", "settings, folders, a link to the root: place 2"),
     (CONFIG, "        let home = home.strip_suffix('/').unwrap_or(home);\n", "", "settings, folders, a home at the root: place 1"),
+
+    # The relay in memory. What each line breaks, a check of agora-conformance sees.
+    (REFERENCE, "relay: vec![FORMAT.into()]", 'relay: vec!["agora.relay/1".into()]', "versions: "),
+    (REFERENCE, 'a.strip_prefix("Bearer ")', 'a.split_once(\' \').map(|(_, t)| t)', "tokens: every route"),
+    (REFERENCE, "self.holders.get(t)).ok_or(refuse(Code::TokenRefused))?", "self.holders.get(t).or(self.holders.values().next())).ok_or(refuse(Code::TokenRefused))?", "tokens: every route"),
+    (REFERENCE, "device: who.device.clone(),\n                directory", "device: self.holders.values().next().unwrap().device.clone(),\n                directory", "tokens: they say"),
+    (REFERENCE, "account: who.account.clone(),\n                device", "account: AccountId::try_from(who.device.as_str()).unwrap(),\n                device", "tokens: they say"),
+    (REFERENCE, "self.state().directories[who.organisation].clone()", "self.state().directories.values().next().unwrap().clone()", "tokens: they say"),
+    (REFERENCE, "if !who.enabled && path", "if false && path", "organisation: nothing works"),
+    (REFERENCE, "    read(request.body.unwrap_or_default()).map_err(|_| refuse(Code::Malformed))", "    serde_json::from_slice(request.body.unwrap_or_default()).map_err(|_| refuse(Code::Malformed))", "bodies: "),
+
+    (REFERENCE, '"all=true" if who.administrator => true,', '"all=true" => true,', "logs: each account lists"),
+    (REFERENCE, "if all { journal.administered(who) } else { journal.lets_read(who) }", "all || journal.lets_read(who)", "logs: each account lists"),
+    (REFERENCE, "if all { journal.administered(who) } else { journal.lets_read(who) }", "journal.administered(who)", "logs: each account lists"),
+    (REFERENCE, "if all { journal.administered(who) } else { journal.lets_read(who) }", "journal.lets_read(who)", "logs: each account lists"),
+    (REFERENCE, "journal.audience.filter(|_| seen)?", "journal.audience.or(Some(Audience::Organisation)).filter(|_| seen)?", "logs: each account lists"),
+    (REFERENCE, "last: journal.last(), closed: journal.closed })\n        });", "last: 0u8.into(), closed: journal.closed })\n        });", "logs: each account lists"),
+    (REFERENCE, "last: journal.last(), closed: journal.closed })\n        });", "last: journal.last(), closed: false })\n        });", "logs: closed for good"),
+    (REFERENCE, "            state.created.insert(request, (new.audience, id.clone()));\n", "            let _ = request;\n", "logs: the same request"),
+    (REFERENCE, "let request = (who.device.clone(), new.request);\n        let (audience", "let request = (self.holders.values().next().unwrap().device.clone(), new.request);\n        let (audience", "logs: the same request"),
+    (REFERENCE, "if audience != new.audience {", "if false {", "logs: the same request"),
+    (REFERENCE, "answer(&Log { log, audience, last: journal.last()", "answer(&Log { log, audience, last: 0u8.into()", "logs: the same request"),
+    (REFERENCE, "journal.access.insert(who.account.clone(), Role::Administrator);", "journal.access.insert(who.account.clone(), Role::Member);", "logs: the same request"),
+    (REFERENCE, "        if !journal.administered(who) {\n            return Err(refuse(Code::NotAllowed));\n        }\n        journal.closed", "        journal.closed", "logs: closed for good"),
+    (REFERENCE, "        if journal.closed {\n            return Err(refuse(Code::LogClosed));\n        }\n", "", "logs: closed for good"),
+    (REFERENCE, "(by.administrator || self.access", "(false || self.access", "logs: closed for good"),
+    (REFERENCE, "self.organisation == by.organisation\n            && (by.administrator", "true\n            && (by.administrator", "logs: each account lists"),
+    (REFERENCE, "self.organisation == who.organisation\n            && match", "true\n            && match", "logs: one that an account cannot read"),
+    (REFERENCE, "Some(Audience::Members) => place.is_some(),", "Some(Audience::Members) => true,", "logs: one that an account cannot read"),
+    (REFERENCE, "ok_or_else(|| refuse(Code::UnknownLog))", "ok_or_else(|| Refusal { error: log.into(), ..refuse(Code::UnknownDevice) })", "logs: one that an account cannot read"),
+    (REFERENCE, "journal.filter(|journal| may(journal)).ok_or_else(|| refuse(Code::UnknownLog))", "journal.ok_or_else(|| refuse(Code::UnknownLog)).and_then(|j| if may(j) { Ok(j) } else { Err(Refusal { error: \"Not yours.\".into(), ..refuse(Code::UnknownLog) }) })", "logs: one that an account cannot read"),
+    (REFERENCE, "journal.filter(|journal| may(journal)).ok_or_else(|| refuse(Code::UnknownLog))", "journal.ok_or_else(|| refuse(Code::UnknownLog)).and_then(|j| if may(j) { Ok(j) } else { Err(refuse(Code::NotAllowed)) })", "logs: one that an account cannot read"),
+
+    (REFERENCE, "> self.limits.entry_bytes", ">= self.limits.entry_bytes", "append: the ceiling"),
+    (REFERENCE, "> self.limits.entry_bytes", "> Number::try_from(Number::MAX).unwrap()", "append: the ceiling"),
+    (REFERENCE, "entry.kind == new.kind && ", "", "append: the same request"),
+    (REFERENCE, "entry.cites == new.cites && ", "", "append: the same request"),
+    (REFERENCE, "entry.cites == new.cites", "entry.cites.number == new.cites.number", "append: the same request"),
+    (REFERENCE, "entry.cites == new.cites", "entry.cites.digest == new.cites.digest", "append: the same request"),
+    (REFERENCE, " && entry.payload == new.payload", "", "append: the same request"),
+    (REFERENCE, "        journal.accepted.insert(request, journal.entries.len());\n", "        let _ = request;\n", "append: a retry"),
+    (REFERENCE, "let request = (who.device.clone(), new.request.clone());", "let request = (self.holders.values().next().unwrap().device.clone(), new.request.clone());", "append: a retry"),
+    (REFERENCE, "answer(&Appended { number: entry.number, time: Some(entry.time) })", "answer(&Appended { number: entry.number, time: Some(0u8.into()) })", "append: a retry"),
+    (REFERENCE, ".filter(|_| new.kind == Kind::Note)", ".filter(|_| true)", "append: a note that a change"),
+    (REFERENCE, "journal.last_change.filter(behind)", "journal.last_change.filter(|_| false).filter(behind)", "append: a note that a change"),
+    (REFERENCE, "new.cites.number < Number::from(*change)", "new.cites.number <= Number::from(*change)", "append: a note that a change"),
+    (REFERENCE, "Refusal { last_change: Some(change), ..refuse(Code::StaleNote) }", "Refusal { last_change: EntryNumber::try_from(1).ok().filter(|_| change != change).or(EntryNumber::try_from(1).ok()), ..refuse(Code::StaleNote) }", "append: a note that a change"),
+    (REFERENCE, "        if new.kind == Kind::Change {\n            journal.last_change = Some(next);", "        if new.kind == Kind::Change && journal.last_change.is_none() {\n            journal.last_change = Some(next);", "append: a note that a change"),
+    (REFERENCE, "        if new.kind == Kind::Change {\n            journal.last_change = Some(next);", "        if new.kind != Kind::Note {\n            journal.last_change = Some(next);", "append: a note that a change"),
+    (REFERENCE, "        if journal.closed {\n            return Err(refuse(Code::LogClosed));", "        if new.cites.number > journal.last() {\n            return Err(refuse(Code::Malformed));\n        }\n        if journal.closed {\n            return Err(refuse(Code::LogClosed));", "append: the relay judges nothing else"),
+    (REFERENCE, "journal.entries.len() as u64 + 1", "journal.entries.len() as u64 * 2 + 1", "append: numbers start"),
+    (REFERENCE, "            time,\n            device: who.device.clone(),", "            time,\n            device: self.holders.values().next().unwrap().device.clone(),", "append: numbers start"),
+    (REFERENCE, "            time,\n            device: who.device.clone(),", "            time: 0u8.into(),\n            device: who.device.clone(),", "append: numbers start"),
+    (REFERENCE, "            kind: new.kind,\n            cites: new.cites,", "            kind: Kind::Note,\n            cites: new.cites,", "append: numbers start"),
+
+    (REFERENCE, "take(PAGE_ENTRIES)", "take(PAGE_ENTRIES + 1)", "read: pages"),
+    (REFERENCE, "            if bytes > PAGE_BYTES && !entries.is_empty() {\n                break;\n            }\n", "", "read: pages"),
+    (REFERENCE, "skip(after)", "skip(after + 1)", "append: numbers start"),
+    (REFERENCE, "answer(&Page { entries, last: journal.last() })", "let last = entries.last().map_or(0u8.into(), |e| e.number().into());\n        answer(&Page { entries, last })", "read: pages"),
+    (REFERENCE, "Some(n) if n.bytes().all(|b| b.is_ascii_digit()) => {", "Some(n) => {", "read: a number that is not one"),
+    (REFERENCE, "n.parse().ok().and_then(|n: u64| Number::try_from(n).ok())", "Some(n.parse().ok().and_then(|n: u64| Number::try_from(n).ok()).unwrap_or(0u8.into()))", "read: a number that is not one"),
+
+    (REFERENCE, "Ok(journal) if journal.last() == *after => {}", "Ok(journal) if journal.last() <= *after => {}", "wait: it answers"),
+    (REFERENCE, "Err(_) => ready.unavailable.push(log.clone()),", "Err(_) => {}", "logs: one that an account cannot read"),
+    (REFERENCE, "ready.logs.insert(log.clone(), journal.last())", "ready.logs.insert(log.clone(), *after)", "wait: it answers"),
+    (REFERENCE, "Ok(journal) if journal.last() == *after => {}", "Ok(journal) if journal.last() == *after || !ready.logs.is_empty() => {}", "wait: it answers"),
+    (REFERENCE, "if ready != Ready::default() || left.is_zero() {", "if true || left.is_zero() {", "wait: it ends"),
+    (REFERENCE, "Duration::from_secs(self.limits.wait_seconds.get())", "Duration::from_secs(self.limits.wait_seconds.get() + 12)", "wait: it ends"),
+    (REFERENCE, "        self.news.notify_all();\n        answer(&Appended", "        answer(&Appended", "wait: it answers"),
+    (REFERENCE, "        journal.access.remove(&account);\n        self.news.notify_all();\n", "        journal.access.remove(&account);\n", "wait: it answers"),
+
+    (REFERENCE, "if role == Role::ShutOut && journal.audience != Some(Audience::Organisation) {", "if false {", "access: anyone on the list"),
+    (REFERENCE, "let plain = role == Role::Member\n            && ", "let plain = ", "access: anyone on the list"),
+    (REFERENCE, "\n            && journal.access.get(&account).is_none_or(|now| *now == Role::Member);", ";", "access: anyone on the list"),
+    (REFERENCE, "is_none_or(|now| *now == Role::Member)", "is_none()", "access: anyone on the list"),
+    (REFERENCE, "let plain = role == Role::Member\n            && journal.access.get(&account).is_none_or(|now| *now == Role::Member);", "let plain = false && journal.access.get(&account).is_none_or(|now| *now == Role::Member);", "access: anyone on the list"),
+    (REFERENCE, "if account != who.account && !journal.administered(who) {", "if false {", "access: anyone on the list"),
+    (REFERENCE, "if account != who.account && !journal.administered(who) {", "if !journal.administered(who) {", "access: an administrator removes"),
+    (REFERENCE, "h.organisation == who.organisation && h.account.as_str() == account", "h.account.as_str() == account", "access: anyone on the list"),
+    (REFERENCE, "found.map(|h| h.account.clone()).ok_or_else(|| refuse(Code::NotAllowed))", "found.map(|h| h.account.clone()).map_or_else(|| AccountId::try_from(account).map_err(|_| refuse(Code::NotAllowed)), Ok)", "access: anyone on the list"),
+    (REFERENCE, "        journal.access.remove(&account);\n", "", "access: an administrator removes"),
+    (REFERENCE, "j.lets_read(who) || j.administered(who)", "j.lets_read(who)", "access: an administrator removes"),
+    (REFERENCE, "Some(Audience::Organisation) => place != Some(&Role::ShutOut),", "Some(Audience::Organisation) => true,", "access: a log open"),
+    (REFERENCE, "Some(Audience::Organisation) => place != Some(&Role::ShutOut),", "Some(Audience::Organisation) => place.is_some_and(|r| *r != Role::ShutOut),", "access: a log open"),
+    (REFERENCE, "if journal.audience.is_none() { Err(refuse(Code::NotAllowed)) } else { Ok(journal) }", "Ok(journal)", "directory: "),
+    (REFERENCE, "None => true,\n            }", "None => who.administrator,\n            }", "directory: "),
+    (REFERENCE, "            payload: new.payload,\n        });", "            payload: if new.kind == Kind::Statement { agora_contract::ids::Payload::try_from(vec![0]).unwrap() } else { new.payload },\n        });", "directory: "),
+
+    (REFERENCE, "packages.filter(|p| p.expires > now).partition", "packages.partition", "key packages: none after"),
+    (REFERENCE, "partition(|p| p.last_resort)", "partition(|p| p.last_resort && now.get() == 0)", "key packages: each once"),
+    (REFERENCE, "packages.retain(|p| !p.last_resort);", "", "key packages: each once"),
+    (REFERENCE, ".find(|h| h.organisation == who.organisation && h.device == take.device)", ".find(|h| h.device == take.device)", "key packages: none left"),
+    (REFERENCE, "ok_or(refuse(Code::UnknownDevice))", "ok_or(refuse(Code::NoKeyPackage))", "key packages: none left"),
+    (REFERENCE, "answer(&Taken { account: owner.account.clone()", "answer(&Taken { account: who.account.clone()", "key packages: each once"),
+    (REFERENCE, "package, last_resort: p.last_resort })", "package, last_resort: false })", "key packages: each once"),
+    (REFERENCE, "let request = (who.device.clone(), take.request);", "let request = (take.device.clone(), take.request);", "key packages: each once"),
+    (REFERENCE, "let request = (who.device.clone(), take.request);", "let one = self.holders.values().find(|h| h.account == who.account).unwrap();\n        let request = (one.device.clone(), take.request);", "key packages: each once"),
+    (REFERENCE, "\n            && package.expires > now\n", "\n", "key packages: none after"),
+    (REFERENCE, "return if *device == take.device {", "return if true || *device == take.device {", "key packages: each once"),
+    (REFERENCE, "        packages.retain(|p| p.expires > now);\n", "", "key packages: none after"),
+    (REFERENCE, "Some(i) => packages.remove(i),", "Some(i) => packages[i].clone(),", "key packages: each once"),
+    (REFERENCE, "packages.iter().position(|p| !p.last_resort)", "packages.iter().position(|_| true)", "key packages: each once"),
+    (REFERENCE, "        state.taken.insert(request, (take.device, package));\n", "        let _ = (request, package);\n", "key packages: each once"),
+    (REFERENCE, "(refusal.error_code.status(), body)", "(400, body)", "tokens: every route"),
+    (REFERENCE, "Ok(None) => (204, vec![]),", "Ok(None) => (204, vec![b' ']),", "logs: closed for good"),
+    (REFERENCE, "Ok(None) => (204, vec![]),", "Ok(None) => (200, b\"{}\".to_vec()),", "logs: closed for good"),
+
+    # Relays that are wrong in one place, each in a way that a server can be.
+    (REFERENCE, "journal.audience.filter(|_| seen)?", "journal.audience.or(Some(Audience::Organisation).filter(|_| all)).filter(|_| seen)?", "logs: each account lists"),
+    (REFERENCE, "journal.closed = true;", "journal.closed = !journal.closed;", "logs: closed for good"),
+    (REFERENCE, "        let journal = &state.logs[&log];\n", "        let journal = state.logs.get_mut(&log).unwrap();\n        journal.closed = false;\n", "logs: closed for good"),
+    (REFERENCE, "Some(Audience::Members) => place.is_some(),", "Some(Audience::Members) => place.is_some() || self.closed,", "logs: closed for good"),
+    (REFERENCE, "self.create(who, body(r)?),", "{\n                let new = body(r);\n                if new.is_err() {\n                    let request = RequestId::try_from(random()).unwrap();\n                    self.create(who, CreateLog { request, audience: Audience::Members })?;\n                }\n                self.create(who, new?)\n            }", "bodies: "),
+    *[(REFERENCE, "        let new: Append = body(r)?;\n", "        let new: Append = body(r)?;\n        if " + wrong + " {\n            return Err(refuse(Code::Malformed));\n        }\n", check) for wrong, check in (
+        ("!new.payload.as_bytes().is_ascii()", "append: any bytes"),
+        ("new.payload.as_bytes().len() < 16", "append: any bytes"),
+        ("journal.audience.is_none() && new.kind != Kind::Statement", "directory: "))],
+    (REFERENCE, "        let journal = state.readable(log, who)?;\n        let new: Append = body(r)?;\n", "        let new: Append = body(r)?;\n        let request = (who.device.clone(), new.request.clone());\n        let known = LogId::try_from(log).ok().and_then(|id| state.logs.get(&id));\n        if let Some(entry) = known.and_then(|j| Some(&j.entries[*j.accepted.get(&request)?])) {\n            return answer(&Appended { number: entry.number, time: Some(entry.time) });\n        }\n        let journal = state.readable(log, who)?;\n", "access: an administrator removes"),
+    (REFERENCE, 'Some("entry_bytes".to_owned())', 'Some("retention_days".to_owned())', "append: the ceiling"),
+    *[(REFERENCE, "            entries.push(Slot::Entry(entry.clone()));\n", "            let mut entry = entry.clone();\n            if " + wrong + " {\n                entry.payload = agora_contract::ids::Payload::try_from(vec![0]).unwrap();\n            }\n            entries.push(Slot::Entry(entry));\n", check) for wrong, check in (
+        ("after > 0", "read: pages"), ("!journal.access.contains_key(&who.account)", "access: a log open"))],
+    (REFERENCE, "        let until = Instant::now()", "        if wait.after.len() > 2 {\n            return Err(refuse(Code::Malformed));\n        }\n        let until = Instant::now()", "wait: it answers"),
+    (REFERENCE, "Err(_) => ready.unavailable.push(log.clone()),", "Err(_) if ready.unavailable.is_empty() => ready.unavailable.push(log.clone()),\n                    Err(_) => {}", "wait: it answers"),
+    (REFERENCE, "        let places = state.managed(log, who)?.access.iter();\n", "        let journal = state.managed(log, who)?;\n        if !journal.administered(who) && !journal.access.contains_key(&who.account) {\n            return Err(refuse(Code::NotAllowed));\n        }\n        let places = journal.access.iter();\n", "access: a log open"),
+    (REFERENCE, "let account = self.colleague(who, account)?;\n        if account", "let Ok(account) = self.colleague(who, account) else { return Ok(None) };\n        if account", "access: anyone on the list"),
+    (REFERENCE, "if !plain && !journal.administered(who) {", "if !plain && (!journal.administered(who) || role == Role::Member && account == who.account) {", "access: an administrator removes"),
+    (REFERENCE, "        let packages = packages.entry(who.device.clone())", "        if new.packages.len() > 2 {\n            return Err(refuse(Code::Malformed));\n        }\n        let packages = packages.entry(who.device.clone())", "key packages: 64 at once"),
+    (REFERENCE, "if published.contains_key(&bytes) {", "if false {", "key packages: 64 at once"),
+    (REFERENCE, "        published.retain(|_, expires| *expires > now());\n", "", "key packages: none after"),
+    (REFERENCE, "\n            && package.expires > now\n", "\n            && package.expires > now\n            && !package.last_resort\n", "key packages: each once"),
 ]
 
 
-def run(tree, env):
-    p = subprocess.run(["cargo", "test", "--offline", "--test", "vectors", "--no-fail-fast", "--", "--skip", "every_rule_counts"], cwd=tree, env=env, capture_output=True, text=True)
+VECTORS = ["-p", "agora-contract", "--test", "vectors", "--no-fail-fast", "--", "--skip", "every_rule_counts"]
+CHECKS = ["-p", "agora-conformance", "--test", "reference", "--", "the_reference_passes"]
+
+
+def run(tree, env, test):
+    p = subprocess.run(["cargo", "test", "--offline", *test], cwd=tree, env=env, capture_output=True, text=True)
     return p.returncode, [l for l in p.stdout.splitlines() if l.startswith("VECTOR ")], p.stdout + p.stderr
 
 
@@ -559,15 +695,16 @@ def main():
         # Files dated now: cargo would take an older build for the one of this copy.
         for part in ("crates", "docs"): shutil.copytree(ROOT / part, tree / part, copy_function=shutil.copyfile)
         env = {**os.environ, "CARGO_TARGET_DIR": str(ROOT / f"target/mutants-{shard}")}
-        code, seen, out = run(tree, env)
-        if code: sys.exit(f"the vectors already fail without any change:\n{out[-3000:]}")
+        for test in (VECTORS, CHECKS):
+            code, seen, out = run(tree, env, test)
+            if code: sys.exit(f"the vectors already fail without any change:\n{out[-3000:]}")
         for file, old, new, vector in mutants:
             path = tree / file
             source = path.read_text()
             if source.count(old) != 1:
                 print(f"STALE   {file}: found {source.count(old)} times: {old!r}"); wrong += 1; continue
             path.write_text(source.replace(old, new))
-            code, seen, out = run(tree, env)
+            code, seen, out = run(tree, env, CHECKS if file == REFERENCE else VECTORS)
             path.write_text(source)
             if "could not compile" in out: print(f"BROKEN  {file}: {old!r} -> {new!r}\n{out[-1500:]}"); wrong += 1
             elif vector.startswith("panic: "):

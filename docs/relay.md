@@ -66,12 +66,13 @@ administrator. The same request gives the same log. The relay is not told what t
 log is called.
 
 **Listing logs.** `GET /v0/logs` gives the logs the account can read. With `?all=true`, an
-administrator of the organisation gets every log, without being able to read them.
+administrator of the organisation gets every log, without being able to read them. Anyone
+else is refused: `not_allowed`. The directory is in neither list.
 
 **Closing a log.** An administrator of the log, or of the organisation, closes it for
 good. Nothing more can be written to it: `log_closed`. What it holds stays readable until
 it is emptied, a retry still gets its number, and waits go on. The directory cannot be
-closed.
+closed: `not_allowed`.
 
 **Appending.**
 
@@ -83,8 +84,10 @@ closed.
 - A `note` that cites a number lower than the last `change` of the log is refused:
   `stale_note`, with the number of that change. A retry is recognised before this
   check, and before the one on a closed log.
-- The relay judges nothing else. An entry that cites its own number or a later one
-  is accepted, and clients ignore it.
+- **The right to read comes first.** An account that can no longer read the log gets
+  `unknown_log`, also for a retry of what it had appended.
+- The relay judges nothing else, the bytes of a payload no more than the rest. An entry
+  that cites its own number or a later one is accepted, and clients ignore it.
 - `time` comes from the relay's clock, and may go back between two entries.
 
 **Reading.** `?after=N` gives the entries that follow number N, in order and without
@@ -105,7 +108,8 @@ the last number of the log: when it is higher than the last entry shown, more is
 **Waiting.** The client gives its last number for 1 to 256 logs.
 
 - The relay answers as soon as one of them has another last number, or cannot be
-  read. Otherwise it answers after `wait_seconds`, with both fields empty.
+  read. Its answer names every log that is in one of these two cases, not only the first.
+  Otherwise it answers after `wait_seconds`, with both fields empty.
 - A server about to stop answers at once in the same way, and refuses new waits:
   `draining`. The client asks again.
 
@@ -115,13 +119,20 @@ account can remove itself from the list, but it cannot lift a `shut-out`: only a
 administrator can, by deleting it or by naming the account `member`. `shut-out` exists
 only on a log whose audience is `organisation`; it is refused elsewhere, as `malformed`.
 
+- Everyone who can read the log can read its list. An administrator of the organisation can
+  read and change the list of any log, without being able to read the log.
+- An account that is not of the organisation, or does not exist, cannot be named:
+  `not_allowed`.
+- What changes on the list counts at once, for a wait in progress too.
+
 The list protects no content: it says who can fetch ciphertext and add to it.
 
 **The directory** is one more log, whose identifier `GET /v0/relay` gives. Every current
-account of the organisation reads it and adds to it. It has no access list, and its
-entries are never emptied. So one account has a ceiling of its own there, counted over the
-whole life of the log: `volume_exceeded`. Administrators of the organisation are not held to
-it: after a restore, one of them posts every line again.
+account of the organisation reads it and adds to it. It has no access list: asking for one,
+or changing it, is `not_allowed`. Its entries are never emptied. So one account has a
+ceiling of its own there, counted over the whole life of the log: `volume_exceeded`.
+Administrators of the organisation are not held to it: after a restore, one of them posts
+every line again.
 
 **Key packages.**
 
@@ -131,6 +142,9 @@ it: after a restore, one of them posts every line again.
 - The same request for another device is refused: `request_reused`.
 - When none is left, the relay hands out the one its device marked `last_resort`,
   each time. A device has one; publishing another replaces it.
+- **A package counts once**, by its bytes: a client that lost the answer publishes again,
+  and nothing changes, even for a package that was handed out since. The relay forgets
+  the bytes once the package expires.
 - A package past `expires` is never handed out.
 - `Taken` names the account behind the device, to put on the access list.
 
@@ -181,7 +195,7 @@ At 0, the digest is the one of the empty log.
 | `malformed` | 400 | The request does not follow this page |
 | `token_refused` | 401 | The token is missing, expired, revoked or of another kind |
 | `not_enabled` | 403 | Agora is off for this organisation |
-| `not_allowed` | 403 | The account may read the log but not do this |
+| `not_allowed` | 403 | The account may see the log but not do this, or names someone who is not of the organisation |
 | `unknown_log` | 404 | No such log, or the account may not read it: the answer is the same |
 | `unknown_device` | 404 | No such device in the organisation |
 | `no_key_package` | 404 | None is left, and none is of last resort |
@@ -189,6 +203,6 @@ At 0, the digest is the one of the empty log.
 | `stale_note` | 409 | A change came after the position cited; `last_change` gives its number |
 | `log_closed` | 409 | An administrator closed the log |
 | `entry_too_large` | 413 | `setting` names the ceiling |
-| `rate_exceeded` | 429 | `setting` names the ceiling, and the `Retry-After` header the delay |
+| `rate_exceeded` | 429 | `setting` names the ceiling, and the `Retry-After` header the delay, in seconds or as a date |
 | `draining` | 503 | The server is about to stop: ask again |
 | `volume_exceeded` | 507 | `setting` names the ceiling |
