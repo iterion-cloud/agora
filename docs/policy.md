@@ -100,9 +100,10 @@ nothing after the last:
 policy it brings. The new policy judges the next one.
 
 **A change that brings a policy lets in only those whom that policy lets in too.** It is the one
-that they find in the group, and the only one that they can judge by. An administrator who hands
-over a `restricted` channel can thus let the new administrator in by the same change. Anyone else
-comes in by a change of its own, before that one.
+that they find in the group, and the only one that they can judge by. By the same change, whoever
+hands over a `restricted` channel can thus let in the new administrator, and what the table
+still grants to its author: devices of their own and of their agents. Anyone else comes in by a
+change before that one.
 
 The policy of a group comes with it. A newcomer takes it from the member who lets it in, like
 the rest of the group, and checks three things: that it names the log it reads; its signature,
