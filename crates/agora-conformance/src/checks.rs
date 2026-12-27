@@ -578,8 +578,41 @@ fn positions(b: &Bench) -> Outcome {
     Ok(())
 }
 
+/// What one measure of a wait shows. The clock runs here, so it also counts the
+/// network, and what makes this program wait.
+enum Timed {
+    InTime,
+    Late(f64),
+    /// Nobody could see in time when there was something to say.
+    Unknown,
+}
+
+/// Measures until two say the same: one pause of the network makes no fault, and
+/// what nobody could time makes no pass.
+fn timed(mut measure: impl FnMut() -> Result<Timed, String>) -> Outcome {
+    let (mut in_time, mut late) = (0, 0);
+    for _ in 0..PATIENCE {
+        match measure()? {
+            Timed::InTime => in_time += 1,
+            Timed::Late(took) => {
+                late += 1;
+                if late == 2 {
+                    return Err(format!(
+                        "the wait answered {took:.1} s after there was something to say"
+                    ));
+                }
+            }
+            Timed::Unknown => {}
+        }
+        if in_time == 2 {
+            return Ok(());
+        }
+    }
+    Err(format!("not measured: of {PATIENCE} tries, no two show the same"))
+}
+
 /// Whether what a wait is there for can be read already.
-type Seen<'a> = dyn Fn() -> bool + Sync + 'a;
+type Seen<'a> = dyn Fn() -> Result<bool, String> + Sync + 'a;
 
 fn wait_answers(b: &Bench) -> Outcome {
     let (log, quiet) = (b.log(First, Audience::Members)?, b.log(First, Audience::Members)?);
@@ -613,7 +646,7 @@ fn wait_answers(b: &Bench) -> Outcome {
     // wait of a second or two shows nothing.
     let most = (b.seat(First).limits.wait_seconds.get() as f64 / 2.0).max(2.0);
     let during = |who: Seat, wait: Wait, act: &dyn Fn() -> Outcome, seen: &Seen| {
-        let acted = AtomicBool::new(false);
+        let acted = &AtomicBool::new(false);
         let ((ready, trips), done, shown) = thread::scope(|s| {
             let waiting = s.spawn(|| {
                 trips(|| {
@@ -630,15 +663,19 @@ fn wait_answers(b: &Bench) -> Outcome {
             });
             thread::sleep(Duration::from_millis(300));
             // A relay can do the act long before it says so. Whoever reads meanwhile
-            // sees it done.
-            let witness = s.spawn(|| {
+            // sees it done: after the last look that did not show it.
+            let start = Instant::now();
+            let witness = s.spawn(move || {
+                let mut before = start;
                 while !acted.load(SeqCst) {
-                    if seen() {
-                        return Some(Instant::now());
+                    let look = Instant::now();
+                    if seen()? {
+                        return Ok((before, Some(Instant::now())));
                     }
+                    before = look;
                     thread::sleep(Duration::from_millis(100));
                 }
-                None
+                Ok::<_, String>((before, None))
             });
             let done = act().map(|()| Instant::now());
             acted.store(true, SeqCst);
@@ -646,27 +683,36 @@ fn wait_answers(b: &Bench) -> Outcome {
             (waiting.join().expect("no check panics"), done, shown)
         });
         // How long the relay had both in hand: the wait, and what it is there for.
-        let done = done?;
+        let (done, (before, shown)): (_, (_, Option<Instant>)) = (done?, shown?);
         let there = shown.map_or(done, |shown| shown.min(done));
-        let took = trips.iter().map(|trip| trip.after(there)).sum::<Duration>().as_secs_f64();
-        if took > most {
-            return Err(format!("the wait answered {took:.1} s after there was something to say"));
-        }
-        ready
+        let since = |moment| trips.iter().map(|trip| trip.after(moment)).sum::<Duration>();
+        let [least, highest] = [there, before].map(|moment| since(moment).as_secs_f64());
+        let timed = match () {
+            () if least > most => Timed::Late(least),
+            () if highest <= most => Timed::InTime,
+            () => Timed::Unknown,
+        };
+        Ok::<_, String>((ready?, timed))
     };
-    let act = || b.fill(FirstAgain, &log, &[Kind::Checkpoint]);
-    let seen = || b.page(First, &log, 1).is_ok_and(|page| page.last.get() > 1);
-    let ready = during(First, wait(1), &act, &seen)?;
-    same("an entry during the wait", ready, one(2))?;
-    let alone = Wait { after: BTreeMap::from([(log.clone(), 2u8.into())]) };
-    let act = || b.remove(First, &log, Second);
-    let seen = || b.unreadable(Second, &log).is_ok();
-    let ready = during(Second, alone, &act, &seen)?;
-    same(
-        "removed during the wait",
-        ready,
-        Ready { unavailable: vec![log.clone()], ..Ready::default() },
-    )
+    let mut last = 1;
+    timed(|| {
+        let act = || b.fill(FirstAgain, &log, &[Kind::Checkpoint]);
+        let seen = || Ok(b.page(First, &log, last.into())?.last.get() > last.into());
+        let (ready, timed) = during(First, wait(last), &act, &seen)?;
+        last += 1;
+        same("an entry during the wait", ready, one(last))?;
+        Ok(timed)
+    })?;
+    timed(|| {
+        b.grant(First, &log, Second, "member")?;
+        let alone = Wait { after: BTreeMap::from([(log.clone(), last.into())]) };
+        let act = || b.remove(First, &log, Second);
+        let seen = || b.reads(Second, &log).map(|reads| !reads);
+        let (ready, timed) = during(Second, alone, &act, &seen)?;
+        let gone = Ready { unavailable: vec![log.clone()], ..Ready::default() };
+        same("removed during the wait", ready, gone)?;
+        Ok(timed)
+    })
 }
 
 fn wait_ends(b: &Bench) -> Outcome {

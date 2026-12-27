@@ -448,6 +448,15 @@ impl<'a> Bench<'a> {
         format!("/v0/logs/{log}/access/{}", self.seat(who).account)
     }
 
+    /// Whether this account can read the log.
+    pub fn reads(&self, by: Seat, log: &LogId) -> Result<bool, String> {
+        let path = entries(log);
+        match self.from(by, "GET", &path, None)? {
+            Reply::Refused(Refusal { error_code: Code::UnknownLog, .. }) => Ok(false),
+            reply => self.body::<Page>(reply, &format!("GET {path}")).map(|_| true),
+        }
+    }
+
     pub fn unreadable(&self, by: Seat, log: &LogId) -> Result<(), String> {
         self.refused(by, "GET", &entries(log), None, Code::UnknownLog).map(drop)
     }
