@@ -6,11 +6,11 @@ use crate::{
 };
 use Seat::{Administrator, First, FirstAgain, Outsider, Second, Third};
 use agora_contract::{
-    ids::{AccountId, EntryNumber, LogId, Number},
+    ids::{AccountId, EntryNumber, LogId, Number, Payload},
     relay::{
-        Access, Append, Appended, Audience, Code, CreateLog, Cursor, FORMAT, KeyPackage, Kind, Log,
-        Logs, PAGE_BYTES, Progress, Publish, ROUTES, Ready, Role, Stock, Take, Taken, Versions,
-        Wait,
+        Access, Append, Appended, Audience, Code, CreateLog, Cursor, Entry, FORMAT, KeyPackage,
+        Kind, Log, Logs, PAGE_BYTES, Page, Progress, Publish, ROUTES, Ready, Role, Slot, Stock,
+        Take, Taken, Versions, Wait,
     },
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -41,16 +41,15 @@ pub const NOT_CHECKED: [&str; 5] = [
     "that a token of another kind, expired or revoked, is refused",
 ];
 
-/// The last one runs alone: what the others do could end the wait it looks at.
-pub const CHECKS: [Check; 27] = [
+/// How many of the last ones run alone: what the others do could end the wait that
+/// one looks at, or change the list that the other compares.
+const ALONE: usize = 2;
+
+pub const CHECKS: [Check; 29] = [
     Check { name: "versions: the relay speaks agora.relay/0", run: versions },
     Check { name: "tokens: every route wants one that the relay knows", run: tokens },
     Check { name: "tokens: they say the account, the device and the organisation", run: seats },
     Check { name: "organisation: nothing works where Agora is off", run: off },
-    Check {
-        name: "bodies: what the contract refuses is malformed, and changes nothing",
-        run: bodies,
-    },
     Check { name: "logs: the same request creates one log", run: create },
     Check { name: "logs: each account lists what it can read", run: list },
     Check { name: "logs: closed for good, and still readable", run: close },
@@ -60,6 +59,7 @@ pub const CHECKS: [Check; 27] = [
     Check { name: "append: the same request with another content is refused", run: reused },
     Check { name: "append: a note that a change overtook is refused", run: stale },
     Check { name: "append: the relay judges nothing else", run: judges_nothing },
+    Check { name: "append: any bytes, from one up, come back the same", run: any_bytes },
     Check { name: "append: the ceiling on an entry is exact", run: ceiling },
     Check { name: "append: many at once each get a number of their own", run: at_once },
     Check { name: "read: pages follow each other to the last number", run: pages },
@@ -70,15 +70,21 @@ pub const CHECKS: [Check; 27] = [
     Check { name: "access: a log open to the organisation, and who is shut out", run: shut_out },
     Check { name: "directory: open to the organisation, without a list or an end", run: directory },
     Check { name: "key packages: each once, then the last resort", run: packages },
+    Check { name: "key packages: 64 at once, and each counts once", run: published_again },
     Check { name: "key packages: none after they expire", run: expiry },
     Check { name: "key packages: none left, and no such device", run: no_package },
+    Check {
+        name: "bodies: what the contract refuses is malformed, and changes nothing",
+        run: bodies,
+    },
     Check { name: "wait: it answers when another number is there", run: wait_answers },
 ];
 
-/// Runs every check, several at a time. The report comes in their order.
+/// Runs every check, several at a time. The report comes in their order, and
+/// shows no token, even when the relay repeats one.
 pub fn run(wire: &dyn Wire, tokens: &Tokens) -> Result<Vec<(&'static str, Outcome)>, String> {
-    let bench = Bench::new(wire, tokens)?;
-    let (last, others) = CHECKS.split_last().expect("there are checks");
+    let bench = Bench::new(wire, tokens).map_err(|why| tokens.hide(&why))?;
+    let (others, alone) = CHECKS.split_at(CHECKS.len() - ALONE);
     let next = Mutex::new(others.iter().enumerate());
     let results = Mutex::new(BTreeMap::new());
     let work = || {
@@ -93,8 +99,9 @@ pub fn run(wire: &dyn Wire, tokens: &Tokens) -> Result<Vec<(&'static str, Outcom
     thread::scope(|s| (0..8).for_each(|_| _ = s.spawn(work)));
     let mut results: Vec<_> =
         results.into_inner().expect("no check panics").into_values().collect();
-    results.push((last.name, (last.run)(&bench)));
-    Ok(results)
+    results.extend(alone.iter().map(|check| (check.name, (check.run)(&bench))));
+    let shown = |(name, result): (_, Outcome)| (name, result.map_err(|why| tokens.hide(&why)));
+    Ok(results.into_iter().map(shown).collect())
 }
 
 fn versions(b: &Bench) -> Outcome {
@@ -201,7 +208,11 @@ fn bodies(b: &Bench) -> Outcome {
         ("Publish", ("POST", "/v0/key-packages".to_owned())),
         ("Take", ("POST", "/v0/key-packages/take".to_owned())),
     ]);
-    let before: Logs = b.get(FirstAgain, "/v0/logs")?;
+    let logs = || -> Result<BTreeSet<LogId>, String> {
+        let logs: Logs = b.get(FirstAgain, "/v0/logs")?;
+        Ok(logs.logs.into_iter().map(|l| l.log).collect())
+    };
+    let before = logs()?;
     for vector in vectors.into_iter().filter(|v| v.verdict == "malformed") {
         let Some((method, path)) = routes.get(&vector.of[..]) else { continue };
         let name = vector.name.clone();
@@ -216,9 +227,7 @@ fn bodies(b: &Bench) -> Outcome {
     same("places on the list", access.accounts.len(), 1)?;
     let stock: Stock = b.get(FirstAgain, "/v0/key-packages")?;
     same("packages published", stock, Stock { available: 0u8.into(), last_resort: false })?;
-    // Others create logs meanwhile, for this account too, but none is lost.
-    let after: Logs = b.get(FirstAgain, "/v0/logs")?;
-    if after.logs.len() < before.logs.len() { Err("a log is gone".into()) } else { Ok(()) }
+    same("the logs", logs()?, before)
 }
 
 fn create(b: &Bench) -> Outcome {
@@ -228,8 +237,9 @@ fn create(b: &Bench) -> Outcome {
         Log { log: log.log.clone(), audience: new.audience, last: 0u8.into(), closed: false };
     same("a new log", &log, &want)?;
     b.fill(First, &log.log, &[Kind::Note])?;
-    let again: Log = b.post(First, "/v0/logs", &new)?;
-    same("the same request", again, Log { last: 1u8.into(), ..want })?;
+    let want = Log { last: 1u8.into(), ..want };
+    let again = b.settled(|| b.post::<Log>(First, "/v0/logs", &new), |log| *log == want)?;
+    same("the same request", again, want)?;
     let other = CreateLog { audience: Audience::Organisation, ..new.clone() };
     let other = serde_json::to_vec(&other).expect("a request is JSON");
     b.refused(First, "POST", "/v0/logs", Some(&other), Code::RequestReused)?;
@@ -251,7 +261,9 @@ fn list(b: &Bench) -> Outcome {
     };
     let want =
         Log { log: members.clone(), audience: Audience::Members, last: 2u8.into(), closed: false };
-    same("the log of its members", sees(FirstAgain, "/v0/logs", &members)?, Some(want.clone()))?;
+    let want = Some(want);
+    let seen = b.settled(|| sees(FirstAgain, "/v0/logs", &members), |log| *log == want)?;
+    same("the log of its members", &seen, &want)?;
     same("the same, for a colleague", sees(Second, "/v0/logs", &members)?, None)?;
     same("the same, for an administrator", sees(Administrator, "/v0/logs", &members)?, None)?;
     for who in [First, Administrator] {
@@ -260,7 +272,10 @@ fn list(b: &Bench) -> Outcome {
     let open_ = sees(Second, "/v0/logs", &open)?.map(|l| l.audience);
     same("an open log, for a colleague", open_, Some(Audience::Organisation))?;
     let all = "/v0/logs?all=true";
-    same("every log, for an administrator", sees(Administrator, all, &members)?, Some(want))?;
+    let seen = b.settled(|| sees(Administrator, all, &members), |log| *log == want)?;
+    same("every log, for an administrator", &seen, &want)?;
+    let directory = sees(Administrator, all, &b.seat(Administrator).directory)?;
+    same("the directory, among every log", directory, None)?;
     b.unreadable(Administrator, &members)?;
     for log in [&members, &open] {
         same("a log, from another organisation", sees(Outsider, "/v0/logs", log)?, None)?;
@@ -270,7 +285,8 @@ fn list(b: &Bench) -> Outcome {
 }
 
 fn close(b: &Bench) -> Outcome {
-    let log = b.log(First, Audience::Members)?;
+    let new = CreateLog { request: fresh(), audience: Audience::Members };
+    let log = b.post::<Log>(First, "/v0/logs", &new)?.log;
     let path = format!("/v0/logs/{log}");
     let accepted = entry(Kind::Note, 0);
     let first = b.append(First, &log, &accepted)?;
@@ -278,11 +294,16 @@ fn close(b: &Bench) -> Outcome {
     b.refused(Second, "DELETE", &path, None, Code::NotAllowed)?;
     b.done(First, "DELETE", &path, None)?;
     b.append_refused(First, &log, &entry(Kind::Note, 1), Code::LogClosed)?;
+    // Neither closing it again nor the request that created it opens it.
+    b.done(First, "DELETE", &path, None)?;
+    let again: Log = b.post(First, "/v0/logs", &new)?;
+    same("the request that created it", (again.log, again.closed), (log.clone(), true))?;
+    b.unreadable(Third, &log)?;
     b.append_refused(Second, &log, &entry(Kind::Change, 1), Code::LogClosed)?;
     same("a retry after the end", b.append(First, &log, &accepted)?, first)?;
     same("entries of a closed log", b.whole(Second, &log)?.len(), 1)?;
     let wait = Wait { after: BTreeMap::from([(log.clone(), 0u8.into())]) };
-    let ready: Ready = b.post(Second, "/v0/wait", &wait)?;
+    let ready = b.wait(Second, &wait)?;
     same("a wait on a closed log", ready.logs.get(&log), Some(&1u8.into()))?;
     let logs: Logs = b.get(First, "/v0/logs")?;
     let closed = logs.logs.iter().find(|l| l.log == log).map(|l| l.closed);
@@ -323,6 +344,12 @@ fn hidden(b: &Bench) -> Outcome {
     same("entries appended", b.whole(First, &members)?.len(), 1)
 }
 
+/// What the author sent, from what a reader gets.
+fn sent(read: &Entry) -> Append {
+    let Entry { request, kind, cites, payload, .. } = read.clone();
+    Append { request, kind, cites, payload }
+}
+
 fn append(b: &Bench) -> Outcome {
     let log = b.log(First, Audience::Members)?;
     let kinds = [
@@ -334,26 +361,20 @@ fn append(b: &Bench) -> Outcome {
         Kind::Statement,
         Kind::Note,
     ];
-    let mut sent = vec![];
+    let mut all = vec![];
     for (i, kind) in kinds.into_iter().enumerate() {
         let by = if i % 2 == 0 { First } else { FirstAgain };
         let entry = entry(kind, i as u64);
         let appended = b.append(by, &log, &entry)?;
-        sent.push((by, entry, appended));
+        all.push((by, entry, appended));
     }
     let read = b.whole(First, &log)?;
-    same("entries read", read.len(), sent.len())?;
-    for ((by, sent, appended), read) in sent.into_iter().zip(&read) {
+    same("entries read", read.len(), all.len())?;
+    for ((by, entry, appended), read) in all.into_iter().zip(&read) {
         same("the number given and the number read", appended.number, read.number)?;
         same("the time given and the time read", appended.time, Some(read.time))?;
         same("the device", &read.device, &b.seat(by).device)?;
-        let content = Append {
-            request: read.request.clone(),
-            kind: read.kind,
-            cites: read.cites,
-            payload: read.payload.clone(),
-        };
-        same("the content", &content, &sent)?;
+        same("the content", sent(read), entry)?;
     }
     let given: Vec<_> = read.iter().map(|e| e.number).collect();
     same("the numbers", given, numbers(1, 7))
@@ -425,6 +446,18 @@ fn judges_nothing(b: &Bench) -> Outcome {
     same("entries in all", b.whole(First, &log)?.len(), 7)
 }
 
+fn any_bytes(b: &Bench) -> Outcome {
+    let log = b.log(First, Audience::Members)?;
+    let bytes = [vec![0], vec![255], (0..=255).collect(), b"{\"json\": null}\r\n".to_vec()];
+    let all: Vec<_> = bytes
+        .into_iter()
+        .map(|bytes| Payload::try_from(bytes).expect("not empty"))
+        .map(|payload| Append { payload, ..entry(Kind::Note, 0) })
+        .collect();
+    all.iter().try_for_each(|entry| b.append(First, &log, entry).map(drop))?;
+    same("the entries", b.whole(First, &log)?.iter().map(sent).collect(), all)
+}
+
 fn ceiling(b: &Bench) -> Outcome {
     let log = b.log(First, Audience::Members)?;
     let most = b.seat(First).limits.entry_bytes.get() as usize;
@@ -433,7 +466,8 @@ fn ceiling(b: &Bench) -> Outcome {
     let read = b.whole(First, &log)?;
     same("the largest entry", read.first().map(|e| &e.payload), Some(&whole.payload))?;
     let more = Append { payload: payload(most + 1), ..entry(Kind::Note, 0) };
-    b.append_refused(First, &log, &more, Code::EntryTooLarge)?;
+    let refusal = b.append_refused(First, &log, &more, Code::EntryTooLarge)?;
+    same("the setting it names", refusal.setting.as_deref(), Some("entry_bytes"))?;
     same("entries in all", b.whole(First, &log)?.len(), 1)
 }
 
@@ -477,29 +511,40 @@ fn at_once(b: &Bench) -> Outcome {
 fn pages(b: &Bench) -> Outcome {
     let log = b.log(First, Audience::Members)?;
     same("an empty log", b.page(First, &log, 0)?.last, 0u8.into())?;
-    b.fill(First, &log, &[Kind::Checkpoint; 260])?;
-    let follow = |log: &LogId| {
-        let mut cursor = Cursor::new(0u8.into());
+    let all: Vec<_> = (0..260).map(|_| entry(Kind::Checkpoint, 0)).collect();
+    all.iter().try_for_each(|entry| b.append(First, &log, entry).map(drop))?;
+    let follow = |log: &LogId, after: Number| {
+        let (mut cursor, mut read) = (Cursor::new(after), vec![]);
         for pages in 1.. {
             let page = b.page(First, log, cursor.after().get())?;
-            match cursor.page(&page).map_err(|e| format!("after {:?}: {e:?}", cursor.after()))? {
-                Progress::CaughtUp => return Ok((pages, cursor.after())),
+            let progress = cursor.page(&page);
+            let entries = page.entries.iter().filter_map(|slot| match slot {
+                Slot::Entry(entry) => Some(sent(entry)),
+                Slot::Emptied(_) => None,
+            });
+            read.extend(entries);
+            match progress.map_err(|e| format!("after {:?}: {e:?}", cursor.after()))? {
+                Progress::CaughtUp => return Ok((pages, cursor.after(), read)),
                 Progress::More => {}
                 other => return Err(format!("a page that says {other:?}")),
             }
         }
         unreachable!("a relay cannot give pages for ever")
     };
-    let (many, last) = follow(&log)?;
+    let (many, last, read) = follow(&log, 0u8.into())?;
     same("the last number", last, Number::try_from(260_u64).expect("a number"))?;
+    if read != all {
+        return Err("the entries read are not the ones that were sent, in their order".into());
+    }
     if many < 2 {
         return Err("260 entries came in one page".into());
     }
-    let from_start = b.get(First, &entries(&log))?;
-    same("a page without a number", &b.page(First, &log, 0)?, &from_start)?;
-    let after = b.page(First, &log, 255)?;
-    let shown: Vec<_> = after.entries.iter().map(|e| e.number()).collect();
-    same("entries after 255", shown, numbers(256, 260))?;
+    // How many come in one page is up to the relay.
+    let from_start: Page = b.get(First, &entries(&log))?;
+    let first = b.page(First, &log, 0)?;
+    same("a page without a number", from_start.entries.first(), first.entries.first())?;
+    let (_, _, read) = follow(&log, 255u8.into())?;
+    same("the entries after 255", &read[..], &all[255..])?;
     for beyond in [260, 261, Number::MAX] {
         let page = b.page(First, &log, beyond)?;
         same("a page beyond the end", (page.entries.len(), page.last), (0, last))?;
@@ -513,7 +558,7 @@ fn pages(b: &Bench) -> Outcome {
             let entry = Append { payload: payload(size), ..entry(Kind::Checkpoint, 0) };
             b.append(First, &large, &entry)?;
         }
-        same("the last large entry", follow(&large)?.1.get(), count as u64)?;
+        same("the last large entry", follow(&large, 0u8.into())?.1.get(), count as u64)?;
     }
     Ok(())
 }
@@ -540,13 +585,22 @@ fn wait_answers(b: &Bench) -> Outcome {
         let ready: Ready = b.post(First, "/v0/wait", &wait(after))?;
         same(&format!("a wait after {after}, with 1 entry"), ready, one(1))?;
     }
+    // Every log that has something to say is named, up to 256 of them.
+    let absent = || LogId::try_from(fresh().as_str()).expect("32 hexadecimal digits");
+    let mut many = Wait { after: (0..255).map(|_| (absent(), 0u8.into())).collect() };
+    let unavailable: BTreeSet<_> = many.after.keys().cloned().collect();
+    many.after.insert(log.clone(), 0u8.into());
+    let ready = b.wait(First, &many)?;
+    same("a log that has more, among 256", ready.logs, one(1).logs)?;
+    same("the logs that are not there", ready.unavailable.into_iter().collect(), unavailable)?;
     // Then what comes during the wait: an entry, and the end of an access. The
-    // answer must not wait for the end.
-    let most = b.seat(First).limits.wait_seconds.get() as f64 * 0.75;
+    // answer must not wait for the end. A relay may look only now and then, so a
+    // wait of a second or two shows nothing.
+    let most = (b.seat(First).limits.wait_seconds.get() as f64 * 0.75).max(2.0);
     let during = |who: Seat, wait: Wait, act: &dyn Fn() -> Outcome| {
         let start = Instant::now();
         let ready = thread::scope(|s| {
-            let waiting = s.spawn(move || b.post::<Ready>(who, "/v0/wait", &wait));
+            let waiting = s.spawn(move || b.wait(who, &wait));
             thread::sleep(Duration::from_millis(300));
             act()?;
             waiting.join().expect("no check panics")
@@ -610,9 +664,11 @@ fn members(b: &Bench) -> Outcome {
     b.refused(Second, "DELETE", &b.place(&log, Third), None, Code::NotAllowed)?;
     b.refused(Second, "DELETE", &b.place(&log, First), None, Code::NotAllowed)?;
     // Nobody of another organisation, and nobody unknown.
-    b.grant_refused(First, &log, Outsider, "member", Code::NotAllowed)?;
     let nobody = format!("/v0/logs/{log}/access/nobody-{}", fresh());
-    b.refused(First, "PUT", &nobody, Some(&role_of("member")), Code::NotAllowed)?;
+    for place in [&nobody, &b.place(&log, Outsider)] {
+        b.refused(First, "PUT", place, Some(&role_of("member")), Code::NotAllowed)?;
+        b.refused(First, "DELETE", place, None, Code::NotAllowed)?;
+    }
     b.unreadable(Outsider, &log)?;
     for role in ["shut-out", "owner"] {
         b.grant_refused(First, &log, Second, role, Code::Malformed)?;
@@ -624,7 +680,10 @@ fn removal(b: &Bench) -> Outcome {
     let log = b.log(First, Audience::Members)?;
     b.grant(First, &log, Second, "administrator")?;
     b.grant(Second, &log, Third, "member")?;
+    let accepted = entry(Kind::Note, 0);
+    b.append(First, &log, &accepted)?;
     b.remove(Second, &log, First)?;
+    b.append_refused(First, &log, &accepted, Code::UnknownLog)?;
     for by in [First, FirstAgain] {
         b.unreadable(by, &log)?;
         b.append_refused(by, &log, &entry(Kind::Note, 0), Code::UnknownLog)?;
@@ -636,6 +695,11 @@ fn removal(b: &Bench) -> Outcome {
     same("who is left", places(b, Second, &log)?, alone)?;
     // An administrator of the organisation manages a list without being on it.
     b.grant(Administrator, &log, Third, "administrator")?;
+    // Nor does their own place there change what they may do.
+    for role in ["administrator", "member"] {
+        b.grant(Administrator, &log, Administrator, role)?;
+    }
+    b.remove(Administrator, &log, Administrator)?;
     b.remove(Administrator, &log, Second)?;
     same("the list, for them", places(b, Administrator, &log)?.len(), 1)?;
     b.unreadable(Administrator, &log)?;
@@ -644,8 +708,12 @@ fn removal(b: &Bench) -> Outcome {
 
 fn shut_out(b: &Bench) -> Outcome {
     let log = b.log(First, Audience::Organisation)?;
-    b.append(Second, &log, &entry(Kind::Note, 0))?;
-    same("entries, for a colleague", b.whole(Third, &log)?.len(), 1)?;
+    let note = entry(Kind::Note, 0);
+    b.append(Second, &log, &note)?;
+    // Someone who is on no list, and wrote nothing.
+    let read = b.whole(Third, &log)?.iter().map(sent).collect();
+    same("the entries, for a colleague", read, vec![note])?;
+    same("the list, for a colleague", places(b, Third, &log)?, places(b, First, &log)?)?;
     b.unreadable(Outsider, &log)?;
     b.grant_refused(Second, &log, Third, "shut-out", Code::NotAllowed)?;
     for lift in ["delete", "member"] {
@@ -686,7 +754,11 @@ fn directory(b: &Bench) -> Outcome {
         b.grant_refused(by, log, Second, "member", Code::NotAllowed)?;
         b.refused(by, "DELETE", &b.place(log, Second), None, Code::NotAllowed)?;
     }
-    b.append(Second, log, &entry(Kind::Statement, 0)).map(drop)
+    b.append(Second, log, &entry(Kind::Statement, 0))?;
+    // It is one more log: the relay judges nothing there either.
+    [Kind::Note, Kind::Checkpoint, Kind::Revocation, Kind::Welcome]
+        .into_iter()
+        .try_for_each(|kind| b.append(First, log, &entry(kind, Number::MAX)).map(drop))
 }
 
 const PACKAGES: &str = "/v0/key-packages";
@@ -737,14 +809,16 @@ fn packages(b: &Bench) -> Outcome {
     let published = [&one, &two].map(|p| p.package.as_bytes()).into();
     same("the two packages", given, published)?;
     same("neither is of last resort", (first.last_resort, second.last_resort), (false, false))?;
-    for _ in 0..2 {
-        let again = take(First, &fresh())?;
+    let late = fresh();
+    for request in [&late, &fresh()] {
+        let again = take(First, request)?;
         same("the last resort", (again.last_resort, &again.package), (true, &last.package))?;
     }
     let other = package(now, 3600, true);
     let stock: Stock = b.post(Second, PACKAGES, &Publish { packages: vec![other.clone()] })?;
     same("the stock at the end", stock, Stock { available: 0u8.into(), last_resort: true })?;
     same("the new last resort", take(First, &fresh())?.package, other.package)?;
+    same("a request that got the one before", take(First, &late)?.package, last.package)?;
     same("the first request, later", take(First, &request)?, first)?;
     let elsewhere = Take { request, device: b.seat(Third).device.clone() };
     let elsewhere = serde_json::to_vec(&elsewhere).expect("a request is JSON");
@@ -752,12 +826,37 @@ fn packages(b: &Bench) -> Outcome {
     b.refused(First, "POST", &path, Some(&elsewhere), Code::RequestReused).map(drop)
 }
 
+/// A client that lost the answer publishes again, before or after someone took a
+/// package. One package given twice in a request is one package too.
+fn published_again(b: &Bench) -> Outcome {
+    unused(b, First)?;
+    let now = clock(b)?;
+    let mut packages: Vec<_> = (0..62).map(|_| package(now, 3600, false)).collect();
+    packages.extend([packages[0].clone(), package(now, 3600, true)]);
+    let new = Publish { packages };
+    let stock = |available: u8| Stock { available: available.into(), last_resort: true };
+    for _ in 0..2 {
+        same("the stock", b.post(First, PACKAGES, &new)?, stock(62))?;
+    }
+    let mut given = BTreeSet::new();
+    for taken in 1..=2 {
+        let take = Take { request: fresh(), device: b.seat(First).device.clone() };
+        let one: Taken = b.post(Second, &format!("{PACKAGES}/take"), &take)?;
+        given.insert(one.package.as_bytes().to_vec());
+        same("the stock, published again", b.post(First, PACKAGES, &new)?, stock(62 - taken))?;
+    }
+    same("the packages handed out", given.len(), 2)
+}
+
 fn expiry(b: &Bench) -> Outcome {
     unused(b, Third)?;
     let now = clock(b)?;
-    let (short, long) = (package(now, 3, false), package(now, 3600, false));
+    let start = Instant::now();
     let past = [package(now, -1, false), package(now, -1, true)];
     b.post::<Stock>(Third, PACKAGES, &Publish { packages: past.to_vec() })?;
+    // Long enough for the few requests that come before it expires.
+    let lasts = 3 + start.elapsed().as_secs() * 8;
+    let (short, long) = (package(now, lasts as i64, false), package(now, 3600, false));
     let stock: Stock = b.post(Third, PACKAGES, &Publish { packages: vec![short.clone()] })?;
     same("the stock, one past", stock, Stock { available: 1u8.into(), last_resort: false })?;
     let take = Take { request: fresh(), device: b.seat(Third).device.clone() };
@@ -765,7 +864,7 @@ fn expiry(b: &Bench) -> Outcome {
     let taken: Taken = b.post(First, &path, &take)?;
     same("the one still valid", &taken.package, &short.package)?;
     b.post::<Stock>(Third, PACKAGES, &Publish { packages: vec![long.clone()] })?;
-    thread::sleep(Duration::from_secs(4));
+    thread::sleep(Duration::from_secs(lasts + 1).saturating_sub(start.elapsed()));
     let taken: Taken = b.post(First, &path, &take)?;
     same("the same request, once its package expired", &taken.package, &long.package)?;
     let other = Take { request: fresh(), ..take };

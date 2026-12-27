@@ -645,6 +645,29 @@ MUTANTS = [
     (REFERENCE, "(refusal.error_code.status(), body)", "(400, body)", "tokens: every route"),
     (REFERENCE, "Ok(None) => (204, vec![]),", "Ok(None) => (204, vec![b' ']),", "logs: closed for good"),
     (REFERENCE, "Ok(None) => (204, vec![]),", "Ok(None) => (200, b\"{}\".to_vec()),", "logs: closed for good"),
+
+    # Relays that are wrong in one place, each in a way that a server can be.
+    (REFERENCE, "journal.audience.filter(|_| seen)?", "journal.audience.or(Some(Audience::Organisation).filter(|_| all)).filter(|_| seen)?", "logs: each account lists"),
+    (REFERENCE, "journal.closed = true;", "journal.closed = !journal.closed;", "logs: closed for good"),
+    (REFERENCE, "        let journal = &state.logs[&log];\n", "        let journal = state.logs.get_mut(&log).unwrap();\n        journal.closed = false;\n", "logs: closed for good"),
+    (REFERENCE, "Some(Audience::Members) => place.is_some(),", "Some(Audience::Members) => place.is_some() || self.closed,", "logs: closed for good"),
+    (REFERENCE, "self.create(who, body(r)?),", "{\n                let new = body(r);\n                if new.is_err() {\n                    let request = RequestId::try_from(random()).unwrap();\n                    self.create(who, CreateLog { request, audience: Audience::Members })?;\n                }\n                self.create(who, new?)\n            }", "bodies: "),
+    *[(REFERENCE, "        let new: Append = body(r)?;\n", "        let new: Append = body(r)?;\n        if " + wrong + " {\n            return Err(refuse(Code::Malformed));\n        }\n", check) for wrong, check in (
+        ("!new.payload.as_bytes().is_ascii()", "append: any bytes"),
+        ("new.payload.as_bytes().len() < 16", "append: any bytes"),
+        ("journal.audience.is_none() && new.kind != Kind::Statement", "directory: "))],
+    (REFERENCE, "        let journal = state.readable(log, who)?;\n        let new: Append = body(r)?;\n", "        let new: Append = body(r)?;\n        let request = (who.device.clone(), new.request.clone());\n        let known = LogId::try_from(log).ok().and_then(|id| state.logs.get(&id));\n        if let Some(entry) = known.and_then(|j| Some(&j.entries[*j.accepted.get(&request)?])) {\n            return answer(&Appended { number: entry.number, time: Some(entry.time) });\n        }\n        let journal = state.readable(log, who)?;\n", "access: an administrator removes"),
+    (REFERENCE, 'Some("entry_bytes".to_owned())', 'Some("retention_days".to_owned())', "append: the ceiling"),
+    *[(REFERENCE, "            entries.push(Slot::Entry(entry.clone()));\n", "            let mut entry = entry.clone();\n            if " + wrong + " {\n                entry.payload = agora_contract::ids::Payload::try_from(vec![0]).unwrap();\n            }\n            entries.push(Slot::Entry(entry));\n", check) for wrong, check in (
+        ("after > 0", "read: pages"), ("!journal.access.contains_key(&who.account)", "access: a log open"))],
+    (REFERENCE, "        let until = Instant::now()", "        if wait.after.len() > 2 {\n            return Err(refuse(Code::Malformed));\n        }\n        let until = Instant::now()", "wait: it answers"),
+    (REFERENCE, "Err(_) => ready.unavailable.push(log.clone()),", "Err(_) if ready.unavailable.is_empty() => ready.unavailable.push(log.clone()),\n                    Err(_) => {}", "wait: it answers"),
+    (REFERENCE, "        let places = state.managed(log, who)?.access.iter();\n", "        let journal = state.managed(log, who)?;\n        if !journal.administered(who) && !journal.access.contains_key(&who.account) {\n            return Err(refuse(Code::NotAllowed));\n        }\n        let places = journal.access.iter();\n", "access: a log open"),
+    (REFERENCE, "let account = self.colleague(who, account)?;\n        if account", "let Ok(account) = self.colleague(who, account) else { return Ok(None) };\n        if account", "access: anyone on the list"),
+    (REFERENCE, "if !plain && !journal.administered(who) {", "if !plain && (!journal.administered(who) || role == Role::Member && account == who.account) {", "access: an administrator removes"),
+    (REFERENCE, "        let packages = packages.entry(who.device.clone())", "        if new.packages.len() > 2 {\n            return Err(refuse(Code::Malformed));\n        }\n        let packages = packages.entry(who.device.clone())", "key packages: 64 at once"),
+    (REFERENCE, "as_bytes().to_vec())) {\n                continue;", "as_bytes().to_vec())) && false {\n                continue;", "key packages: 64 at once"),
+    (REFERENCE, "\n            && package.expires > now\n", "\n            && package.expires > now\n            && !package.last_resort\n", "key packages: each once"),
 ]
 
 

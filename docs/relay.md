@@ -84,8 +84,10 @@ closed: `not_allowed`.
 - A `note` that cites a number lower than the last `change` of the log is refused:
   `stale_note`, with the number of that change. A retry is recognised before this
   check, and before the one on a closed log.
-- The relay judges nothing else. An entry that cites its own number or a later one
-  is accepted, and clients ignore it.
+- **The right to read comes first.** An account that can no longer read the log gets
+  `unknown_log`, also for a retry of what it had appended.
+- The relay judges nothing else, the bytes of a payload no more than the rest. An entry
+  that cites its own number or a later one is accepted, and clients ignore it.
 - `time` comes from the relay's clock, and may go back between two entries.
 
 **Reading.** `?after=N` gives the entries that follow number N, in order and without
@@ -106,7 +108,8 @@ the last number of the log: when it is higher than the last entry shown, more is
 **Waiting.** The client gives its last number for 1 to 256 logs.
 
 - The relay answers as soon as one of them has another last number, or cannot be
-  read. Otherwise it answers after `wait_seconds`, with both fields empty.
+  read. Its answer names every log that is in one of these two cases, not only the first.
+  Otherwise it answers after `wait_seconds`, with both fields empty.
 - A server about to stop answers at once in the same way, and refuses new waits:
   `draining`. The client asks again.
 
@@ -139,6 +142,9 @@ every line again.
 - The same request for another device is refused: `request_reused`.
 - When none is left, the relay hands out the one its device marked `last_resort`,
   each time. A device has one; publishing another replaces it.
+- **A package counts once**, by its bytes: a client that lost the answer publishes again,
+  and nothing changes, even for a package that was handed out since. The relay forgets
+  the bytes once the package expires.
 - A package past `expires` is never handed out.
 - `Taken` names the account behind the device, to put on the access list.
 
@@ -197,6 +203,6 @@ At 0, the digest is the one of the empty log.
 | `stale_note` | 409 | A change came after the position cited; `last_change` gives its number |
 | `log_closed` | 409 | An administrator closed the log |
 | `entry_too_large` | 413 | `setting` names the ceiling |
-| `rate_exceeded` | 429 | `setting` names the ceiling, and the `Retry-After` header the delay |
+| `rate_exceeded` | 429 | `setting` names the ceiling, and the `Retry-After` header the delay, in seconds or as a date |
 | `draining` | 503 | The server is about to stop: ask again |
 | `volume_exceeded` | 507 | `setting` names the ceiling |

@@ -5,14 +5,20 @@ use crate::wire::{Request, Wire};
 use agora_contract::{
     ids::{Digest, EntryNumber, LogId, Payload, RequestId},
     relay::{
-        Append, Appended, Audience, Code, CreateLog, Kind, Log, Page, Position, Refusal, Relay,
-        Slot, read,
+        Append, Appended, Audience, Code, CreateLog, Kind, Log, Page, Position, Ready, Refusal,
+        Relay, Slot, Wait, read,
     },
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
-use std::{collections::BTreeMap, thread::sleep, time::Duration};
+use std::{
+    collections::BTreeMap,
+    sync::Mutex,
+    thread::sleep,
+    time::{Duration, SystemTime},
+};
 
-/// How often a refusal for the rate is waited out, for one request.
+/// How often a refusal for the rate is waited out, for one request, and how often
+/// a server that lags is asked again.
 const PATIENCE: usize = 5;
 
 /// The device tokens of an organisation made for one run, and of another one.
@@ -33,6 +39,18 @@ pub struct Tokens {
     pub off: Option<String>,
 }
 
+impl Tokens {
+    /// A text from the relay, without the tokens that it may repeat.
+    pub fn hide(&self, text: &str) -> String {
+        let Self { administrator, first, first_again, second, third, outsider, off } = self;
+        let mut all = vec![administrator, first, first_again, second, third, outsider];
+        all.extend(off);
+        // One token can be the start of another.
+        all.sort_by_key(|token| std::cmp::Reverse(token.len()));
+        all.into_iter().fold(text.to_owned(), |text, token| text.replace(&token[..], "(a token)"))
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Seat {
     Administrator,
@@ -47,6 +65,8 @@ pub struct Bench<'a> {
     wire: &'a dyn Wire,
     tokens: &'a Tokens,
     seats: BTreeMap<Seat, Relay>,
+    /// The highest number that the relay gave in each log.
+    given: Mutex<BTreeMap<LogId, u64>>,
 }
 
 /// 32 random hexadecimal digits.
@@ -73,6 +93,30 @@ pub fn entry(kind: Kind, read: u64) -> Append {
     Append { request: fresh(), kind, cites, payload: payload(16) }
 }
 
+/// The seconds that a `Retry-After` asks for: a number, or a date of HTTP.
+fn delay(header: &str) -> Option<u64> {
+    let now = || SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).ok();
+    header.parse().ok().or_else(|| Some(date(header)?.saturating_sub(now()?.as_secs())))
+}
+
+/// The seconds since 1970 of a date like `Sun, 06 Nov 1994 08:49:37 GMT`.
+fn date(text: &str) -> Option<u64> {
+    let words: Vec<_> = text.split([' ', ':']).collect();
+    let [_, day, month, year, hour, minute, second, "GMT"] = words[..] else { return None };
+    let number = |s: &str| s.parse::<u64>().ok();
+    let months = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec";
+    let month = months.split(' ').position(|m| m == month)? as u64;
+    // Days since 1 March of year 0, so that a leap day ends its year.
+    let (year, month) = if month < 2 {
+        (number(year)?.checked_sub(1)?, month + 10)
+    } else {
+        (number(year)?, month - 2)
+    };
+    let days = year * 365 + year / 4 - year / 100 + year / 400 + (month * 153 + 2) / 5;
+    let days = (days + number(day)?).checked_sub(719_469)?;
+    Some(days * 86_400 + number(hour)? * 3600 + number(minute)? * 60 + number(second)?)
+}
+
 pub fn same<T: PartialEq + std::fmt::Debug>(what: &str, got: T, want: T) -> Result<(), String> {
     if got == want { Ok(()) } else { Err(format!("{what}: got {got:?}, expected {want:?}")) }
 }
@@ -91,7 +135,7 @@ enum Reply {
 impl<'a> Bench<'a> {
     /// Asks the relay who holds each token.
     pub fn new(wire: &'a dyn Wire, tokens: &'a Tokens) -> Result<Self, String> {
-        let mut bench = Self { wire, tokens, seats: BTreeMap::new() };
+        let mut bench = Self { wire, tokens, seats: BTreeMap::new(), given: Mutex::default() };
         for seat in [
             Seat::Administrator,
             Seat::First,
@@ -149,7 +193,7 @@ impl<'a> Bench<'a> {
             let Reply::Refused(Refusal { error_code: Code::RateExceeded, .. }) = &reply else {
                 return Ok(reply);
             };
-            let delay = answer.retry_after.and_then(|s| s.parse().ok());
+            let delay = answer.retry_after.as_deref().and_then(delay);
             let delay = delay.ok_or_else(|| fault("rate_exceeded without Retry-After".into()))?;
             tries += 1;
             if tries > PATIENCE {
@@ -242,7 +286,29 @@ impl<'a> Bench<'a> {
     }
 
     pub fn append(&self, by: Seat, log: &LogId, entry: &Append) -> Result<Appended, String> {
-        self.post(by, &entries(log), entry)
+        let appended: Appended = self.post(by, &entries(log), entry)?;
+        let mut given = self.given.lock().expect("no check panics");
+        let highest = given.entry(log.clone()).or_default();
+        *highest = appended.number.get().max(*highest);
+        Ok(appended)
+    }
+
+    /// Asks again for a moment while the answer is not `right`: a server may lag
+    /// behind the one that took the entry. Gives the last answer.
+    pub fn settled<T>(
+        &self,
+        ask: impl Fn() -> Result<T, String>,
+        right: impl Fn(&T) -> bool,
+    ) -> Result<T, String> {
+        let mut answer = ask()?;
+        for _ in 0..PATIENCE {
+            if right(&answer) {
+                break;
+            }
+            sleep(Duration::from_millis(200));
+            answer = ask()?;
+        }
+        Ok(answer)
     }
 
     pub fn append_refused(
@@ -260,8 +326,26 @@ impl<'a> Bench<'a> {
         kinds.iter().try_for_each(|kind| self.append(by, log, &entry(*kind, 0)).map(drop))
     }
 
+    /// A page that knows every entry the relay took.
     pub fn page(&self, by: Seat, log: &LogId, after: u64) -> Result<Page, String> {
-        self.get(by, &format!("{}?after={after}", entries(log)))
+        let given = self.given.lock().expect("no check panics").get(log).copied();
+        let ask = || self.get(by, &format!("{}?after={after}", entries(log)));
+        let page = self.settled(ask, |page: &Page| Some(page.last.get()) >= given)?;
+        if Some(page.last.get()) < given {
+            return Err(format!(
+                "its last number stays {:?}, after {given:?} was given",
+                page.last
+            ));
+        }
+        Ok(page)
+    }
+
+    /// Waits like a client: a last number below the one it gave comes from a
+    /// server that lags.
+    pub fn wait(&self, by: Seat, wait: &Wait) -> Result<Ready, String> {
+        let lags =
+            |ready: &Ready| ready.logs.iter().any(|(log, last)| wait.after.get(log) > Some(last));
+        self.settled(|| self.post(by, "/v0/wait", wait), |ready| !lags(ready))
     }
 
     /// Every entry of a log that nothing emptied.
@@ -325,4 +409,24 @@ pub fn role_of(role: &str) -> Vec<u8> {
 
 pub fn numbers(from: u64, to: u64) -> Vec<EntryNumber> {
     (from..=to).map(|n| EntryNumber::try_from(n).expect("from 1")).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{date, delay};
+
+    #[test]
+    fn a_retry_after_is_a_number_or_a_date() {
+        assert_eq!(date("Sun, 06 Nov 1994 08:49:37 GMT"), Some(784_111_777));
+        assert_eq!(date("Tue, 29 Feb 2000 00:00:00 GMT"), Some(951_782_400));
+        assert_eq!(date("Sat, 01 Jan 2028 00:00:01 GMT"), Some(1_830_297_601));
+        assert_eq!(delay("7"), Some(7));
+        assert_eq!(delay("Sun, 06 Nov 1994 08:49:37 GMT"), Some(0));
+        assert!(delay("Sat, 01 Jan 2200 00:00:00 GMT") > Some(1_000_000));
+        for wrong in
+            ["", "soon", "-1", "Sun, 06 Nov 1994 08:49:37", "Sun, 06 Nov 1994 08:49:37 CET"]
+        {
+            assert_eq!(delay(wrong), None, "{wrong}");
+        }
+    }
 }

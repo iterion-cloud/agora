@@ -36,11 +36,15 @@ cargo run -p agora-conformance -- relay.json
 - **Its devices are new at each run.** A device that already published a key package cannot
   show what happens when none is left.
 - It speaks HTTP without TLS, so it runs beside the relay.
-- The report never shows a token.
+- The report never shows a token, even one that the relay repeats in an answer.
 - It ends with 0 when every check passes, 1 when one fails, 2 when it could not start.
 
-A run takes as long as the longest wait of the relay, and a few seconds more. A relay that
-answers `rate_exceeded` is asked again after its `Retry-After`.
+A run takes as long as the longest wait of the relay, and a few seconds more: most checks
+run at the same time. The last two run alone, because the others would disturb them.
+
+A relay stays free where its page leaves it free. One that answers `rate_exceeded` is asked
+again after its `Retry-After`. A server that lags behind the one that took an entry is asked
+again for a second. Pages may be of any size, and lists in any order.
 
 ## What it cannot see
 

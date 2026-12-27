@@ -18,7 +18,11 @@ struct Target {
 
 fn check(path: &str) -> Result<bool, String> {
     let file = fs::read(path).map_err(|e| format!("{path}: {e}"))?;
-    let target: Target = serde_json::from_slice(&file).map_err(|e| format!("{path}: {e}"))?;
+    // The place alone: the message could repeat a token.
+    let target: Target = serde_json::from_slice(&file).map_err(|e| {
+        let (line, column) = (e.line(), e.column());
+        format!("{path}: not the file of docs/conformance.md, at line {line}, column {column}")
+    })?;
     let relay = Http::new(&target.address)?;
     let results = run(&relay, &target.tokens)?;
     let failed = results.iter().filter(|(_, result)| result.is_err()).count();

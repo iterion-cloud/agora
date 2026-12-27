@@ -12,7 +12,7 @@ use agora_contract::{
     ids::{AccountId, DeviceId},
     relay::Limits,
 };
-use serde_json::json;
+use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
@@ -99,11 +99,113 @@ impl Wire for Hurried {
 #[test]
 fn a_ceiling_on_the_rate_is_waited_out() {
     let hurried = |retry_after| Hurried { relay: reference(), retry_after, seen: Mutex::default() };
-    let results = run(&hurried(Some("0")), &tokens()).unwrap();
-    let failed: Vec<_> = results.iter().filter(|(_, result)| result.is_err()).collect();
-    assert!(failed.is_empty(), "{failed:?}");
+    std::thread::scope(|s| {
+        // A date of the past: now.
+        for retry_after in ["0", "Sun, 06 Nov 1994 08:49:37 GMT"] {
+            s.spawn(move || passes(&hurried(Some(retry_after))));
+        }
+    });
     let why = run(&hurried(None), &tokens()).unwrap_err();
     assert!(why.contains("without Retry-After"), "{why}");
+}
+
+fn passes(wire: &dyn Wire) {
+    let results = run(wire, &tokens()).unwrap();
+    let failed: Vec<_> = results.iter().filter(|(_, result)| result.is_err()).collect();
+    assert!(failed.is_empty(), "{failed:?}");
+}
+
+/// A relay that follows the page in other ways than the one in memory: a page
+/// holds one entry, lists come in another order, answers have a field of a later
+/// version, key packages take a second, and the first look at a log after an
+/// append comes from a server that has not seen it yet.
+struct Other {
+    relay: Reference,
+    /// The last number that each reading path showed.
+    shown: Mutex<BTreeMap<String, u64>>,
+}
+
+impl Other {
+    /// What a server that lags shows of a last number: the one before, once.
+    fn lags(&self, path: String, last: &mut Value) -> bool {
+        let now = last.as_u64().unwrap();
+        let before = self.shown.lock().unwrap().insert(path, now).unwrap_or(0);
+        let lags = now > before;
+        *last = json!(if lags { now - 1 } else { now });
+        lags
+    }
+}
+
+impl Wire for Other {
+    fn send(&self, request: &Request) -> Result<Answer, String> {
+        if request.method == "POST" && request.path.starts_with("/v0/key-packages") {
+            std::thread::sleep(std::time::Duration::from_secs(1));
+        }
+        let mut answer = self.relay.send(request)?;
+        if answer.status != 200 {
+            return Ok(answer);
+        }
+        let mut body: Value = serde_json::from_slice(&answer.body).unwrap();
+        body["later"] = json!({ "of": null });
+        let seat = request.authorization.unwrap_or_default();
+        if let Some((log, _)) = request.path.split_once("/entries")
+            && request.method == "GET"
+        {
+            let lags = self.lags(format!("{seat} {log}"), &mut body["last"]);
+            let last = body["last"].as_u64().unwrap();
+            let entries = body["entries"].as_array_mut().unwrap();
+            entries.retain(|entry| !lags || entry["number"].as_u64().unwrap() <= last);
+            entries.truncate(1);
+        }
+        for list in ["logs", "accounts", "unavailable"] {
+            let Some(list) = body.get_mut(list).and_then(Value::as_array_mut) else { continue };
+            list.reverse();
+            for log in list.iter_mut().filter(|log| log.get("last").is_some()) {
+                let path = format!("{seat} {} {}", request.path, log["log"]);
+                self.lags(path, &mut log["last"]);
+            }
+        }
+        answer.body = body.to_string().into();
+        Ok(answer)
+    }
+}
+
+#[test]
+fn another_relay_that_is_right_passes() {
+    passes(&Other { relay: reference(), shown: Mutex::default() });
+}
+
+/// A relay that refuses everything past a first path, and repeats the token.
+struct Echo {
+    relay: Reference,
+    answers: &'static str,
+}
+
+impl Wire for Echo {
+    fn send(&self, request: &Request) -> Result<Answer, String> {
+        if request.path == self.answers {
+            return self.relay.send(request);
+        }
+        let error = format!("Nothing for {:?}.", request.authorization);
+        let refusal = json!({ "error_code": "not_enabled", "error": error });
+        Ok(Answer { status: 403, retry_after: None, body: refusal.to_string().into() })
+    }
+}
+
+#[test]
+fn no_report_shows_a_token() {
+    let echo = |answers| run(&Echo { relay: reference(), answers }, &tokens());
+    let mut reports = vec![echo("/versions").unwrap_err()];
+    reports.extend(echo("/v0/relay").unwrap().into_iter().filter_map(|(_, result)| result.err()));
+    assert!(reports.len() > CHECKS.len() / 2, "{reports:?}");
+    assert!(reports.iter().any(|r| r.contains("Nothing for Some(\"Bearer (a token)\")")));
+    for report in reports {
+        assert!(!report.contains("iag_"), "{report}");
+    }
+    // One token is the start of another.
+    let Tokens { first, first_again, .. } = tokens();
+    let hidden = tokens().hide(&format!("{first} {first_again} {first}"));
+    assert_eq!(hidden, "(a token) (a token) (a token)");
 }
 
 /// One request of HTTP/1.1, and the answer of the relay in memory.
