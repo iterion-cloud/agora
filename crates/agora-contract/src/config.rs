@@ -14,7 +14,7 @@ use crate::{
         PersonId, Program,
     },
     json,
-    message::HOPS,
+    message::{Approval, HOPS},
     present,
     relay::Position,
 };
@@ -532,11 +532,10 @@ impl Home {
         if active.agent != self.agent {
             return Err(Rejected::Agent);
         }
-        let device = device(author).filter(|_| active.by == *author).ok_or(Rejected::Signer)?;
-        let key = match (&device.owner, &device.authority) {
-            (Owner::Person(p), Some(key)) if *p == self.owner => key,
-            _ => return Err(Rejected::Signer),
-        };
+        if active.by != *author {
+            return Err(Rejected::Signer);
+        }
+        let key = self.authority(device(author))?;
         let Position { number, digest: read } = active.after;
         if !(self.last..at).contains(&number) || digest(number) != Some(read) {
             return Err(Rejected::After);
@@ -547,6 +546,33 @@ impl Home {
         self.last = at;
         self.stopped = false;
         Ok(active)
+    }
+
+    /// Whether the owner lets this draft go. `draft` is the message that carries
+    /// it, byte for byte, and `device` the author of the approval.
+    pub fn approves(
+        &self,
+        approval: &Approval,
+        draft: &[u8],
+        device: Option<&directory::Device>,
+        holds: impl Fn(&[u8], &[u8], &[u8]) -> bool,
+    ) -> Result<(), Rejected> {
+        let key = self.authority(device)?;
+        let signature = approval.signature.as_bytes();
+        let signed = Approval::to_sign(&self.agent, approval.scope, draft);
+        if signature.len() == SIGNATURE_BYTES && holds(key, &signed, signature) {
+            Ok(())
+        } else {
+            Err(Rejected::Signature)
+        }
+    }
+
+    /// The key that signs what the owner confirms, on one of their devices.
+    fn authority<'a>(&self, device: Option<&'a directory::Device>) -> Result<&'a [u8], Rejected> {
+        match device.map(|d| (&d.owner, &d.authority)) {
+            Some((Owner::Person(p), Some(key))) if *p == self.owner => Ok(key),
+            _ => Err(Rejected::Signer),
+        }
     }
 }
 

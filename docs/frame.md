@@ -12,8 +12,8 @@ verdict**, whatever they knew before, whenever they read it.
 
 ## A signed entry
 
-The payload of a `change`, a `welcome`, a `revocation` or a `checkpoint` is a list of four
-fields, each preceded by its length in 8 big-endian bytes, with nothing after the last:
+The payload of a `change`, a `welcome`, a `revocation`, a `checkpoint` or a `join` is a list of
+four fields, each preceded by its length in 8 big-endian bytes, with nothing after the last:
 
 | Field | |
 |---|---|
@@ -53,6 +53,7 @@ another log, nor give it to another device, nor change the position it cites.
 | `welcome` | `directory`, `to`, `change` | An `MLSMessage` that holds a `Welcome` |
 | `revocation` | `directory`, `statement` | Empty |
 | `checkpoint` | `directory` | Empty |
+| `join` | `directory` | Empty |
 
 A `statement` belongs to the directory: see [`agora.directory/0`](directory.md). The bytes of
 an `MLSMessage` start with its version and its type: `00 01 00 02` for a `PrivateMessage`,
@@ -85,7 +86,7 @@ same reason, the first that applies in this order:
 | Reason | When |
 |---|---|
 | `kind` | A `statement` outside the directory |
-| `position` | The entry cites itself or a later one. Or its header contradicts it: a `change` past the position cited, or at that number with another digest; a `statement` past `directory` |
+| `position` | The entry cites itself or a later one. Or a `join` cites anything but the start of the log. Or its header contradicts it: a `change` past the position cited, or at that number with another digest; a `statement` past `directory` |
 | `format` | Another version: the first field starts with `agora.frame/`, whatever follows it. The client says that it is out of date |
 | `framing` | The payload is not the list above |
 | `header` | Not strict JSON, or a field that is missing, null, or not of its type |
@@ -142,6 +143,23 @@ remember was restored from an old state: it stops sending, and comes back as a n
 **A revocation** counts when the line it names revokes, by the directory's own rules. Anyone
 can post it. From then on, any member can remove the devices that this line shut out, whatever
 the policy.
+
+## Asking to come in
+
+A device posts a `join` when it can append to a log and is not in its group. The members
+in line see who waits, and one of them lets it in if [the policy](policy.md) allows it to.
+
+- **It cites the start of the log**: number 0, and the digest of the empty log. The device has
+  read nothing there that it can vouch for, and everyone can compute that digest.
+- In a `public` channel, the client of a member lets the device in without asking. Elsewhere, it
+  asks its owner. The client of an agent does so for a device of an administrator, and does
+  nothing for another one, since the policy would refuse it.
+- **A request serves once.** It ends with the change that lets the device in. A device that was
+  removed later asks again.
+- A request from a device that the directory does not have, or has as revoked, counts for
+  nothing. So does one from a device that is in the group.
+- **Members who answer at once spend a key package each.** So a client waits for a moment drawn
+  at random, up to 10 seconds, and reads the log again before it takes one.
 
 ## Coming in
 

@@ -67,7 +67,7 @@ def chain(previous, e):
 def log():
     entries, digests = [], [origin]
     for i, (kind, cites, time) in enumerate([("change", 0, 1798300000), ("welcome", 1, 1798300001), ("note", 2, 1798300002),
-                                             ("revocation", 1, 1798299990), ("checkpoint", 4, 1798300004), ("statement", 5, 1798300005)], 1):
+                                             ("revocation", 1, 1798299990), ("checkpoint", 4, 1798300004), ("statement", 5, 1798300005), ("join", 0, 1798300006)], 1):
         e = {"number": i, "time": time, "device": ID["device" if i % 2 else "device2"], "request": f"{i:032x}", "kind": kind,
              "cites": {"number": cites, "digest": digests[cites]}, "payload": b64(f"{kind} {i} é".encode() * i)}
         entries.append(e); digests.append(chain(digests[-1], e))
@@ -90,7 +90,7 @@ def relay_cases():
     yield "append", "Append", APPEND, ok
     yield "append, position zero", "Append", with_(APPEND, cites={"number": 0, "digest": origin}), ok
     yield "append, largest number", "Append", with_(APPEND, cites__number=SAFE), ok
-    for k in ("change", "welcome", "revocation", "checkpoint", "statement"):
+    for k in ("change", "welcome", "revocation", "checkpoint", "statement", "join"):
         yield f"append, {k}", "Append", with_(APPEND, kind=k), ok
     yield "append, unknown kind", "Append", with_(APPEND, kind="shout"), bad
     yield "append, unknown field", "Append", with_(APPEND, device=ID["device"]), bad
@@ -253,6 +253,12 @@ NOTE = {"format": "agora.message/0", "id": ID["message"], "kind": "note", "text"
 OTHER = {"agent": ID["agent2"], "id": ID["message2"]}
 CLAIM = {**NOTE, "kind": "claim", "body": {"of": OTHER, "generation": 1, "seconds": 1800}}
 RECEIPT = {**NOTE, "kind": "receipt", "body": {"of": OTHER, "state": "read"}}
+ALONE = {k: v for k, v in NOTE.items() if k != "session"}
+CONFIGURATION = {**ALONE, "kind": "configuration", "body": {"active": b64(b"the list of agora.config/0")}}
+STOP = {**ALONE, "kind": "stop"}
+DRAFT = {**NOTE, "kind": "draft", "body": {"channel": ID["log"], "kind": "note", "why": "wider_audience", "sources": [ID["log2"]]}}
+APPROVAL = {**ALONE, "kind": "approval", "body": {"of": OTHER, "scope": "once", "signature": b64(b"signature")}}
+DECLINE = {**ALONE, "kind": "decline", "body": {"of": OTHER}}
 AUTHOR = "who wrote it comes from the key, not from the document"
 
 
@@ -392,31 +398,75 @@ def message_cases():
     yield "claim, generation with a fraction part", a, with_(CLAIM, body__generation=1.0), "malformed", FLOAT
     yield "claim of a person's message", a, with_(CLAIM, body__of={"person": ID["person"], "id": ID["message2"]}), ok
 
-    for s in ("received", "delivered", "read", "done"): yield f"receipt, {s}", a, with_(RECEIPT, body__state=s), ok
+    for s in ("delivered", "read", "done"): yield f"receipt, {s}", a, with_(RECEIPT, body__state=s), ok
+    yield "receipt, received, by the client alone", a, with_(RECEIPT, session=drop, body__state="received"), ok
+    yield "receipt, received, by a session", a, with_(RECEIPT, body__state="received"), "session_unexpected"
+    yield "receipt, refused, by a session", a, with_(RECEIPT, body__state="refused", body__reason="unreadable"), "session_unexpected"
+    yield "receipt, read by nobody", a, with_(RECEIPT, session=drop), "session_missing", AUTHOR
+    yield "receipt, read by a person", "person", with_(RECEIPT, session=drop), ok
+    yield "receipt of a person, without a body", "person", with_(RECEIPT, session=drop, body=drop), "body"
+    yield "receipt of a person, whose body is text", "person", with_(RECEIPT, session=drop, body="read"), "body"
+    yield "unknown kind, by the client alone", a, {**ALONE, "kind": "poll"}, ok
+    yield "unknown kind that looks like a receipt", a, {**NOTE, "kind": "poll", "body": {"state": "received"}}, ok, None, with_(NOTE, kind="poll")
+    yield "unknown kind, a person with a session", "person", with_(NOTE, kind="poll"), "session_unexpected", AUTHOR
     yield "receipt, done under a claim", a, with_(RECEIPT, body__state="done", body__generation=2), ok
     yield "receipt, done under claim 2^32", a, with_(RECEIPT, body__state="done", body__generation=2**32), "body"
     yield "receipt, done under claim zero", a, with_(RECEIPT, body__state="done", body__generation=0), "body"
     yield "receipt, read under a claim", a, with_(RECEIPT, body__generation=2), "generation"
     for r in ("not_allowed", "too_large", "unreadable"):
-        yield f"receipt, refused: {r}", a, with_(RECEIPT, body__state="refused", body__reason=r), ok
-    yield "receipt, refused without a reason", a, with_(RECEIPT, body__state="refused"), "reason"
+        yield f"receipt, refused: {r}", a, with_(RECEIPT, session=drop, body__state="refused", body__reason=r), ok
+    yield "receipt, refused without a reason", a, with_(RECEIPT, session=drop, body__state="refused"), "reason"
     yield "receipt, a reason without a refusal", a, with_(RECEIPT, body__reason="too_large"), "reason"
-    yield "receipt, unknown reason", a, with_(RECEIPT, body__state="refused", body__reason="private_rule"), "body"
+    yield "receipt, unknown reason", a, with_(RECEIPT, session=drop, body__state="refused", body__reason="private_rule"), "body"
     yield "receipt, unknown state", a, with_(RECEIPT, body__state="ignored"), "body"
 
+    p_, late = "person", "field of a later version"
+    yield "stop", p_, STOP, ok
+    yield "stop, typed on a machine of the agent", a, STOP, ok
+    yield "stop by a session", a, {**NOTE, "kind": "stop"}, "session_unexpected"
+    yield "stop with a body", p_, {**STOP, "body": {}}, "body"
+    for name, whole in (("configuration", CONFIGURATION), ("approval", APPROVAL), ("decline", DECLINE)):
+        yield name, p_, whole, ok
+        yield f"{name}, {late}", p_, with_(whole, body__later=1), ok, None, whole
+        yield f"{name} by an agent", a, whole, "author", AUTHOR
+        yield f"{name} by a session", a, {**whole, "session": NOTE["session"]}, "author"
+        yield f"{name} by a person with a session", p_, {**whole, "session": NOTE["session"]}, "session_unexpected"
+    for name, whole, path in (("configuration", CONFIGURATION, "body__active"), ("approval", APPROVAL, "body__signature")):
+        yield f"{name}, nothing in it", p_, with_(whole, **{path: ""}), "body"
+        yield f"{name}, not base64", p_, with_(whole, **{path: "a-b_"}), "body"
+    yield "approval for a day", p_, with_(APPROVAL, body__scope="day"), ok
+    yield "approval for good", p_, with_(APPROVAL, body__scope="always"), "body"
+    yield "draft", a, DRAFT, ok
+    yield f"draft, {late}", a, with_(DRAFT, body__later=1), ok, None, DRAFT
+    yield "draft, to someone, in answer, after a hop", a, {**DRAFT, "to": [p], "reply_to": OTHER, "hops": 2}, ok
+    yield "draft by a person", p_, with_(DRAFT, session=drop), "author"
+    yield "draft by a person with a session", p_, DRAFT, "author", AUTHOR
+    yield "draft without a session", a, with_(DRAFT, session=drop), "session_missing"
+    for k in ("question", "action"): yield f"draft of {k}", a, with_(DRAFT, body__kind=k), ok
+    yield "draft of a claim", a, with_(DRAFT, body__kind="claim"), "body"
+    for w in ("first_contact", "secret", "always"):
+        yield f"draft held for {w}", a, with_(DRAFT, body__why=w, body__sources=drop), ok
+        yield f"draft held for {w}, with sources", a, with_(DRAFT, body__why=w), "body"
+    yield "draft held for secret, no source, said", a, with_(DRAFT, body__why="secret", body__sources=[]), ok, None, with_(DRAFT, body__why="secret", body__sources=drop)
+    yield "draft held for a reason that is not known", a, with_(DRAFT, body__why="mood", body__sources=drop), "body"
+    yield "draft for a wider audience, no source", a, with_(DRAFT, body__sources=[]), "body"
+    yield "draft, 64 sources", a, with_(DRAFT, body__sources=[f"{i:032x}" for i in range(64)]), ok
+    yield "draft, 65 sources", a, with_(DRAFT, body__sources=[f"{i:032x}" for i in range(65)]), "body"
+    yield "draft, a source given twice", a, with_(DRAFT, body__sources=[ID["log2"], ID["log"], ID["log2"]]), "body"
     yield "identifier in capitals", a, with_(NOTE, id="A" + NOTE["id"][1:]), "malformed"
     heard = {**NOTE, "to": [{**g, "session": "agora-7k3q"}], "reply_to": OTHER, "hops": 1}
     for name, whole, *optional in (
             ("note", heard, "to", "to.0.session", "reply_to", "hops"),
             ("note to a person", {**NOTE, "to": [p], "reply_to": {"person": ID["person"], "id": ID["message2"]}}), ("introduction", INTRO, "body.harness", "body.model"), ("claim", CLAIM),
             ("receipt", with_(RECEIPT, body__state="done", body__generation=2), "body.generation"),
-            ("receipt, refused", with_(RECEIPT, body__state="refused", body__reason="too_large"), "body.reason")):
+            ("receipt, refused", with_(RECEIPT, session=drop, body__state="refused", body__reason="too_large"), "body.reason"),
+            ("configuration", CONFIGURATION), ("draft", DRAFT), ("approval", APPROVAL), ("decline", DECLINE)):
         for at, how, doc in damaged(whole, optional):
             if name == "note to a person" and "person" not in at: continue
             if not name.startswith("note") and not at.startswith("body." if name == "receipt, refused" else "body"): continue
             if (at, how) == ("session", "missing"): verdict, blind = "session_missing", AUTHOR
             else: verdict, blind = "body" if at.startswith("body") and (at, how) != ("body", "null") else "malformed", None
-            yield f"{name}, {at or 'the document'} {how}", a, doc, verdict, blind
+            yield f"{name}, {at or 'the document'} {how}", p_ if "session" not in whole and name != "receipt, refused" else a, doc, verdict, blind
 
 
 def line_cases():
@@ -479,6 +529,8 @@ def claim_cases():
         "the same identifier used by someone else": [post, ("A", 110, *take(1), "claimed", "A", 1), ("B", 120, "action", None, "none", "A", 1)],
         "a claim cannot be claimed": [post, ("A", 110, *take(1), "claimed", "A", 1), ("B", 120, *take(1, of={"agent": ID["agent"], "id": f"{1:032x}"}), "ignored", "A", 1)],
         "an introduction cannot be claimed": [("A", 100, "introduction", {"again": True}, "none", None, 0), ("B", 110, "claim", {"of": {"agent": ID["agent"], "id": f"{0:032x}"}, "generation": 1, "seconds": 60}, "ignored", None, 0)],
+        **{f"{k} cannot be claimed": [(by, 100, k, body, "none", None, 0), ("A", 110, *take(1, of={**({"person": ID["person"]} if by == "P" else {"agent": ID["agent"]}), "id": f"{0:032x}"}), "ignored", None, 0)]
+           for k, by, body in (("configuration", "P", CONFIGURATION["body"]), ("stop", "P", None), ("draft", "A", DRAFT["body"]), ("approval", "P", APPROVAL["body"]), ("decline", "P", DECLINE["body"]))},
         "a receipt cannot be claimed": [("A", 100, *done(None), "none", None, 0), ("B", 110, *take(1, of={"agent": ID["agent"], "id": f"{0:032x}"}), "ignored", None, 0)],
         "a refused message takes no identifier": [("P", 90, "action", "refused", "refused", None, 0), post, ("A", 110, *take(1), "claimed", "A", 1)],
         "a kind that is not known can be claimed": [("P", 100, "poll", None, "none", None, 0), ("A", 110, *take(1), "claimed", "A", 1)],
@@ -505,7 +557,7 @@ MARK = {"byte": 7, "times": 4627}
 
 def header_cases():
     ok, bad = "ok", "header"
-    for of, whole in (("Note", PLAIN), ("Change", PLAIN), ("Checkpoint", PLAIN), ("Welcome", WELCOME), ("Revocation", REVOCATION)):
+    for of, whole in (("Note", PLAIN), ("Change", PLAIN), ("Checkpoint", PLAIN), ("Join", PLAIN), ("Welcome", WELCOME), ("Revocation", REVOCATION)):
         name = f"header of a {of.lower()}"
         yield name, of, whole, ok
         yield f"{name}, field of a later version", of, {**whole, "later": {"x": 1}}, ok, None, whole
@@ -541,14 +593,14 @@ def frame_cases():
     of a signature: base64, or one byte repeated. `signed` is what the
     signature covers, or what the note is bound to."""
     compact = lambda h: json.dumps(h, separators=(",", ":")).encode()
-    contents = {"note": PRIVATE + b"note", "change": PRIVATE + b"commit", "welcome": WELCOMES + b"welcome", "revocation": b"", "checkpoint": b""}
-    headers = {"note": PLAIN, "change": PLAIN, "welcome": WELCOME, "revocation": REVOCATION, "checkpoint": PLAIN}
+    contents = {"note": PRIVATE + b"note", "change": PRIVATE + b"commit", "welcome": WELCOMES + b"welcome", "revocation": b"", "checkpoint": b"", "join": b""}
+    headers = {"note": PLAIN, "change": PLAIN, "welcome": WELCOME, "revocation": REVOCATION, "checkpoint": PLAIN, "join": PLAIN}
 
-    def one(name, kind, verdict="ok", header=None, content=None, cites=2, number=5, pieces=None, data=None, log=ID["log"], signature=MARK, label="agora.frame/0", rewritten=None):
+    def one(name, kind, verdict="ok", header=None, content=None, cites=2, number=5, pieces=None, data=None, log=ID["log"], signature=MARK, label="agora.frame/0", rewritten=None, digest=None):
         header = compact(headers[kind]) if header is None else header
         content = contents.get(kind, b"") if content is None else content
         e = {"number": number, "time": 1798300005, "device": ID["device"], "request": ID["request"], "kind": kind,
-             "cites": {"number": cites, "digest": DIGESTS[cites]}}
+             "cites": {"number": cites, "digest": digest or DIGESTS[cites]}}
         size = signature["times"] if signature else 0
         e["payload"] = pieces if pieces is not None else [b64(content)] if kind == "note" else [
             b64(fields(label, header, content) + size.to_bytes(8, "big"))] + ([signature] if size else [])
@@ -559,7 +611,7 @@ def frame_cases():
                     "signed": b64(bound(log, e, header) if kind == "note" else bound(log, e, header, content))}
         return out
 
-    for k in headers: yield one(k, k)
+    for k in headers: yield one(k, k, cites=0 if k == "join" else 2)
     spaced = json.dumps({**PLAIN, "later": 1}, indent=1).encode()
     for k in ("change", "note"): yield one(f"{k}, header with spaces and a later field", k, header=spaced, rewritten=PLAIN)
     yield one("statement", "statement", "kind", header=compact(PLAIN))
@@ -569,6 +621,10 @@ def frame_cases():
         yield one(f"{k} that cites itself", k, "position", cites=5)
         yield one(f"{k} that cites a later entry", k, "position", cites=6)
         yield one(f"{k} that cites the empty log", k, cites=0)
+    yield one("join that cites an entry", "join", "position")
+    yield one("join that cites the start of another log", "join", "position", cites=0, digest=DIGESTS[1])
+    yield one("join that cites an entry, in another version", "join", "position", label="agora.frame/1")
+    yield one("join with content", "join", "content", cites=0, content=contents["change"])
     yield one("welcome after the change it cites", "welcome", cites=1)
     yield one("welcome after another change than the one it cites", "welcome", "position", cites=1, header=compact(with_(WELCOME, change__digest=DIGESTS[2])))
     yield one("welcome after a change its author had not read", "welcome", "position", cites=1, header=compact(with_(WELCOME, change={"number": 2, "digest": DIGESTS[2]})))
@@ -965,7 +1021,7 @@ def policy_cases():
 
 
 OWNERS = {"ada": {"person": who("ada")}, "bob": {"person": who("bob")}, "eve": {"person": who("eve")}, "bot": {"agent": who("bot"), "person": who("ada")},
-          "bob bot": {"agent": who("bob bot"), "person": who("bob")}, "eve bot": {"agent": who("eve bot"), "person": who("eve")}}
+          "bob bot": {"agent": who("bob bot"), "person": who("bob")}, "ada bot": {"agent": who("ada bot"), "person": who("ada")}, "eve bot": {"agent": who("eve bot"), "person": who("eve")}}
 RUNS = {"desk": "ada", "phone": "ada", "server": "bot", "bob desk": "bob", "bob server": "bob bot"}
 
 
@@ -1479,6 +1535,43 @@ def home_cases():
            .give(0, "signer", by="bob desk").give(0, "after", size=1).done())
 
 
+def home_policy_cases():
+    """Whether a channel is the home of an agent: its policy, and who is there."""
+    home = policy(channel=who("bot"), name="helper")
+    there = ("ada", "bot")
+    for name, change, members, is_home in (("its owner and it", {}, there, True), ("its owner alone", {}, ("ada",), True), ("another name", {"name": "ada"}, there, True),
+                                           ("another channel", {"channel": CHANNEL}, there, False), ("the home of another agent", {"channel": who("bob bot")}, there, False),
+                                           ("internal", {"class": "internal"}, there, False), ("where only people write", {"writers": "people"}, there, False),
+                                           ("another administrator", {"admins": [who("bob")]}, there, False), ("a second administrator", {"admins": [who("ada"), who("bob")]}, there, False),
+                                           ("someone else in it", {}, (*there, "bob"), False), ("another agent in it", {}, (*there, "bob bot"), False), ("another agent of the owner in it", {}, (*there, "ada bot"), False)):
+        yield {"name": f"home of an agent, {name}", "agent": who("bot"), "owner": who("ada"), "policy": {**home, **change}, "members": [OWNERS[m] for m in members], "home": is_home}
+
+
+def approval_cases():
+    """An approval of a draft, whose message is given byte for byte."""
+    draft = json.dumps(DRAFT).encode()
+    signed = lambda agent="bot", text=draft, scope="once": fields("agora.message/0 approval", who(agent).encode(), scope.encode(), hashlib.sha384(text).digest())
+    def one(name, verdict="ok", k="desk/authority", what=signed(), size=4627, by="desk", known=True, authority=True, scope="once"):
+        device = {"owner": OWNERS[RUNS[by]], "authority": [key(by + "/authority")] if authority else None, "revoked": False}
+        return {"name": f"approval, {name}", "agent": who("bot"), "owner": who("ada"), "draft": b64(draft), "scope": scope, "signature": [{**toy(key(k), what), "size": size}], "device": device if known else None,
+                "verdict": verdict, "signed": b64(signed(scope=scope))}
+    yield one("by the owner")
+    yield one("on another device", by="phone", k="phone/authority")
+    yield one("for a day", what=signed(scope="day"), scope="day")
+    yield one("signed for once, shown for a day", "signature", scope="day")
+    yield one("signed for a day, shown for once", "signature", what=signed(scope="day"))
+    yield one("by someone else", "signer", by="bob desk", k="bob desk/authority")
+    yield one("by the agent", "signer", by="server", k="server/authority")
+    yield one("by a device without that key", "signer", authority=False)
+    yield one("by an unknown device", "signer", known=False)
+    yield one("by someone else, not signed", "signer", by="bob desk", size=1)
+    for n in (4626, 4628): yield one(f"signature of {n} bytes", "signature", size=n)
+    yield one("by the key that signs all day", "signature", k="desk")
+    yield one("of another draft", "signature", what=signed(text=draft + b" "))
+    yield one("for another agent", "signature", what=signed("bob bot"))
+    yield one("of the bare draft", "signature", what=draft)
+
+
 def case(names, name, extra, doc, verdict, blind=None, reads_as=None):
     """`reads_as` is what a reader keeps of a document that holds more than it
     knows. Without it, a reader keeps everything."""
@@ -1508,13 +1601,15 @@ def files():
     events = [{"name": name, "event": event, "line": line} for name, event, line in event_lines()]
     n = set(); configs = [case(n, x[0], {"type": x[1]} if x[1] != "Config" else {}, x[2], *x[3:]) for x in config_cases()]
     settings, homes = list(setting_cases()), list(home_cases())
-    for named in (settings, homes): assert len({c["name"] for c in named}) == len(named)
+    home_policies, approvals = list(home_policy_cases()), list(approval_cases())
+    for named in (settings, homes, home_policies, approvals): assert len({c["name"] for c in named}) == len(named)
     chain_ = {"log": ID["log"], "origin": origin, "entries": ENTRIES, "digests": DIGESTS[1:]}
     return {"relay.json": relay, "cursors.json": cursors, "chain.json": chain_, "message.json": message, "introductions.json": list(line_cases()),
             "tidy.json": list(tidy_cases()), "claims.json": list(claim_cases()), "frame-headers.json": headers, "frames.json": frames,
             "directory-lines.json": lines, "directory.json": directory,
             "policies.json": policies, "channels.json": channels, "harness.json": harness, "events.json": events,
-            "configs.json": configs, "settings.json": settings, "homes.json": homes}
+            "configs.json": configs, "settings.json": settings, "homes.json": homes,
+            "home-policies.json": home_policies, "approvals.json": approvals}
 
 
 def main():

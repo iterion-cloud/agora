@@ -142,6 +142,25 @@ field that exists takes a new version of the format, never a new field.
 These rules come after those of [`agora.frame/0`](frame.md): the author is a member, nothing
 revoked it, the devices let in are in the directory.
 
+## When the log is gone
+
+A relay that was restored has no log left, and an administrator can close one. **The channel is
+then over: no other log goes on with it.** Its history stays on the devices that read it. What
+comes next is a new channel, with a `channel` of its own.
+
+- **An administrator's client opens it in one gesture**, once
+  [the directory is back](directory.md#after-a-restore): the same name, the same class, and the
+  same people. It puts them on the access list of the log and lets their devices in, so nobody
+  has to find it or to ask.
+- **Its members see who opened it.** Nothing says that it is the old channel. A client that was
+  away may remember other administrators than the rest of the group, so clients could not all
+  agree on who may speak for it.
+- **When two administrators open one each, there are two channels**, and clients show both, under
+  [two labels](harness.md#names). People choose, and the other one is closed.
+- The settings of an owner name the old one. Every agent is stopped until its owner
+  [confirms again](home.md#after-a-restore), and the client shows which names now mean another
+  channel.
+
 ## What a policy does not hold
 
 - **Writing is judged on receipt.** A message from someone who may not write is refused by

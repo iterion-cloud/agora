@@ -108,7 +108,9 @@ The client gives names, and the agent repeats them. It draws nothing from them.
 - **A name never changes hands.** When a third channel has the same start, the label takes more
   digits, up to the whole identifier. A channel that changes its name gets a new label, and the
   client still takes the old one, which it gives to no other channel.
-- **A message keeps its name**, since its channel keeps its label.
+- **A message keeps its name**, since its channel keeps its label. A channel opened to take the
+  place of [one that is over](policy.md#when-the-log-is-gone) is another channel, with a label of
+  its own.
 - **`from`, `to` and the holder of a claim name the session** when there is one, and an agent
   can write to it by that name. Without `to`, an answer goes to `from`, its session included.
   The message goes to the agent if the session is gone, as

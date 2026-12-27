@@ -1,15 +1,18 @@
 //! `agora.message/0`: what a note holds once decrypted. See `docs/message.md`.
 
 use crate::{
-    ids::{AgentId, Harness, MessageId, Model, Number, PersonId, Session},
+    Fields,
+    harness::{Held, Sent},
+    ids::{AgentId, Harness, LogId, MessageId, Model, Number, Payload, PersonId, Session},
     json, present,
+    relay::sha384,
 };
 use serde::{
     Deserialize, Deserializer, Serialize,
     de::{DeserializeOwned, Error as _},
 };
 use serde_json::Value;
-use std::num::NonZeroU32;
+use std::{collections::BTreeSet, num::NonZeroU32};
 
 pub const FORMAT: &str = "agora.message/0";
 
@@ -20,6 +23,12 @@ pub const MESSAGE_BYTES: usize = 64 * 1024;
 pub const TEXT_BYTES: usize = 16 * 1024;
 
 pub const ADDRESSES: usize = 20;
+
+/// Most channels that a draft names as its sources.
+pub const SOURCES: usize = 64;
+
+/// The first field of what an owner signs to approve a draft.
+const APPROVAL: &str = "agora.message/0 approval";
 
 /// Above this, a message is a loop between agents.
 pub const HOPS: u8 = 32;
@@ -94,6 +103,17 @@ pub enum Content {
     Action,
     Claim(Claim),
     Receipt(Receipt),
+    // Kinds of the home of an agent. See `docs/home.md`.
+    /// The owner confirmed what the agent follows.
+    Configuration(Configuration),
+    /// The agent stops.
+    Stop,
+    /// A message of the agent, which its owner has to see first.
+    Draft(Draft),
+    /// The owner lets a draft go.
+    Approval(Approval),
+    /// The owner does not.
+    Decline(Decline),
     /// A kind this version does not know. Its text is shown, nothing else is
     /// done with it.
     Unknown(String),
@@ -244,6 +264,95 @@ pub struct Receipt {
     pub reason: Option<Reason>,
 }
 
+/// The list that `agora.config/0` describes, with its signature.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Configuration {
+    pub active: Payload,
+}
+
+/// Where the message that carries it would go. Its text, its session, its
+/// addresses, what it answers and its hops are those of the message to send.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "RawDraft")]
+pub struct Draft {
+    pub channel: LogId,
+    pub kind: Sent,
+    pub why: Held,
+    /// For [`Held::WiderAudience`] and nothing else: the channels read here that
+    /// someone in `channel` had no access to, each once.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub sources: Vec<LogId>,
+}
+
+#[derive(Deserialize)]
+struct RawDraft {
+    channel: LogId,
+    kind: Sent,
+    why: Held,
+    #[serde(default)]
+    sources: Vec<LogId>,
+}
+
+impl TryFrom<RawDraft> for Draft {
+    type Error = &'static str;
+    fn try_from(r: RawDraft) -> Result<Self, Self::Error> {
+        if (r.why == Held::WiderAudience) == r.sources.is_empty() {
+            return Err("sources go with a wider audience, and with nothing else");
+        }
+        let each_once = r.sources.iter().collect::<BTreeSet<_>>().len() == r.sources.len();
+        if r.sources.len() > SOURCES || !each_once {
+            return Err("up to 64 sources, each once");
+        }
+        Ok(Self { channel: r.channel, kind: r.kind, why: r.why, sources: r.sources })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Approval {
+    pub of: Reference,
+    pub scope: Scope,
+    /// Of [`Approval::to_sign`], by the key named `authority` of the owner.
+    pub signature: Payload,
+}
+
+/// How far an approval goes. See `docs/home.md`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Scope {
+    /// This draft.
+    Once,
+    /// This one, and for a day those that take the same sources, or fewer, to
+    /// the same channel, while nobody came in.
+    Day,
+}
+
+impl Scope {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Once => "once",
+            Self::Day => "day",
+        }
+    }
+}
+
+impl Approval {
+    /// What the owner signs: the draft whole, byte for byte, for this agent, and
+    /// how far that goes.
+    pub fn to_sign(agent: &AgentId, scope: Scope, draft: &[u8]) -> Vec<u8> {
+        let digest = sha384(draft);
+        Fields::new(APPROVAL)
+            .bytes(agent.as_str().as_bytes())
+            .bytes(scope.as_str().as_bytes())
+            .bytes(digest.as_bytes())
+            .done()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Decline {
+    pub of: Reference,
+}
+
 /// Why a message is rejected.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Rejected {
@@ -257,13 +366,15 @@ pub enum Rejected {
     Hops,
     /// The body is missing, unexpected, or not the one of this kind.
     Body,
+    /// A draft comes from an agent. What the owner decides comes from a person.
+    Author,
+    /// An agent has to say which session speaks.
+    SessionMissing,
+    /// A person has no session, nor has what a client writes on its own.
+    SessionUnexpected,
     /// An introduction comes from an agent, speaks to nobody, answers nothing,
     /// and its text is the line its body gives.
     Introduction,
-    /// An agent has to say which session speaks.
-    SessionMissing,
-    /// A person has no session.
-    SessionUnexpected,
     /// A refusal has a reason, and only a refusal.
     Reason,
     /// Only finished work names the claim it was done under.
@@ -271,7 +382,7 @@ pub enum Rejected {
 }
 
 impl Rejected {
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
         Self::TooLarge,
         Self::Malformed,
         Self::Format,
@@ -279,9 +390,10 @@ impl Rejected {
         Self::To,
         Self::Hops,
         Self::Body,
-        Self::Introduction,
+        Self::Author,
         Self::SessionMissing,
         Self::SessionUnexpected,
+        Self::Introduction,
         Self::Reason,
         Self::Generation,
     ];
@@ -295,9 +407,10 @@ impl Rejected {
             Self::To => "to",
             Self::Hops => "hops",
             Self::Body => "body",
-            Self::Introduction => "introduction",
+            Self::Author => "author",
             Self::SessionMissing => "session_missing",
             Self::SessionUnexpected => "session_unexpected",
+            Self::Introduction => "introduction",
             Self::Reason => "reason",
             Self::Generation => "generation",
         }
@@ -415,12 +528,18 @@ impl Message {
         }
         let hops =
             u8::try_from(raw.hops.get()).ok().filter(|h| *h <= HOPS).ok_or(Rejected::Hops)?;
+        let content = Content::read(&raw.kind, raw.body.as_ref())?;
+        if !content.may_come_from(author) {
+            return Err(Rejected::Author);
+        }
         match (author, &raw.session) {
-            (Identity::Agent(_), None) => return Err(Rejected::SessionMissing),
-            (Identity::Person(_), Some(_)) => return Err(Rejected::SessionUnexpected),
+            (Identity::Agent(_), None) if content.speaks() => {
+                return Err(Rejected::SessionMissing);
+            }
+            (Identity::Agent(_), Some(_)) if !content.unattended() => {}
+            (_, Some(_)) => return Err(Rejected::SessionUnexpected),
             _ => {}
         }
-        let content = Content::read(&raw.kind, raw.body.as_ref())?;
         match &content {
             Content::Introduction(i) => {
                 let alone = raw.to.is_empty() && raw.reply_to.is_none() && hops == 0;
@@ -473,6 +592,29 @@ impl Message {
 }
 
 impl Content {
+    fn may_come_from(&self, author: &Identity) -> bool {
+        match self {
+            Self::Draft(_) => matches!(author, Identity::Agent(_)),
+            Self::Configuration(_) | Self::Approval(_) | Self::Decline(_) => {
+                matches!(author, Identity::Person(_))
+            }
+            _ => true,
+        }
+    }
+
+    /// Whether the client of an agent writes this on its own, and not for a
+    /// session: none may be open when a message comes.
+    fn unattended(&self) -> bool {
+        let own = |r: &Receipt| matches!(r.state, State::Received | State::Refused);
+        matches!(self, Self::Stop) || matches!(self, Self::Receipt(r) if own(r))
+    }
+
+    /// Whether a session of an agent has to say that it speaks. Of a kind that
+    /// this version does not know, nobody can tell.
+    fn speaks(&self) -> bool {
+        !self.unattended() && !matches!(self, Self::Unknown(_))
+    }
+
     fn read(kind: &str, body: Option<&Value>) -> Result<Self, Rejected> {
         fn typed<T: DeserializeOwned + Serialize>(body: Option<&Value>) -> Result<T, Rejected> {
             body.and_then(|b| json::typed(b).ok()).ok_or(Rejected::Body)
@@ -485,6 +627,11 @@ impl Content {
             "action" => bare(Self::Action),
             "claim" => typed(body).map(Self::Claim),
             "receipt" => typed(body).map(Self::Receipt),
+            "configuration" => typed(body).map(Self::Configuration),
+            "stop" => bare(Self::Stop),
+            "draft" => typed(body).map(Self::Draft),
+            "approval" => typed(body).map(Self::Approval),
+            "decline" => typed(body).map(Self::Decline),
             _ => Ok(Self::Unknown(kind.to_owned())),
         }
     }
@@ -500,6 +647,11 @@ impl Content {
             Self::Action => ("action", None),
             Self::Claim(b) => ("claim", typed(b)?),
             Self::Receipt(b) => ("receipt", typed(b)?),
+            Self::Configuration(b) => ("configuration", typed(b)?),
+            Self::Stop => ("stop", None),
+            Self::Draft(b) => ("draft", typed(b)?),
+            Self::Approval(b) => ("approval", typed(b)?),
+            Self::Decline(b) => ("decline", typed(b)?),
             // Its body was not kept, so it would not be the same message.
             Self::Unknown(_) => return Err(Rejected::Body),
         })

@@ -27,6 +27,7 @@ The formats written so far, at version 0, which may still break:
 - [`agora.harness/0`](docs/harness.md): the tools an agent sees, and what wakes it.
 - [`agora.config/0`](docs/config.md): what an owner wants from their agents.
 - [`agora.message/0`](docs/message.md): what a message holds once decrypted.
+- [The home of an agent](docs/home.md): where its owner configures it, stops it and approves its drafts.
 
 [`agora-conformance`](docs/conformance.md) checks from outside that a server is a relay.
 

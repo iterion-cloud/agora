@@ -8,7 +8,7 @@ use crate::{
     Fields, encode,
     ids::{DeviceId, Digest, EntryNumber, LogId, Payload, RequestId},
     json,
-    relay::{Append, Entry, Kind, Position},
+    relay::{Append, Chain, Entry, Kind, Position},
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::collections::BTreeSet;
@@ -58,6 +58,7 @@ pub enum Detail {
         statement: EntryNumber,
     },
     Checkpoint,
+    Join,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -89,6 +90,7 @@ impl Header {
             Kind::Note => plain(Detail::Note),
             Kind::Change => plain(Detail::Change),
             Kind::Checkpoint => plain(Detail::Checkpoint),
+            Kind::Join => plain(Detail::Join),
             Kind::Welcome => {
                 let Welcome { directory, to, change } = as_type(bytes)?;
                 let each_once = to.iter().collect::<BTreeSet<_>>().len() == to.len();
@@ -111,7 +113,7 @@ impl Header {
     pub fn write(&self) -> Vec<u8> {
         let directory = self.directory;
         match &self.detail {
-            Detail::Note | Detail::Change | Detail::Checkpoint => {
+            Detail::Note | Detail::Change | Detail::Checkpoint | Detail::Join => {
                 serde_json::to_vec(&Plain { directory })
             }
             Detail::Welcome { to, change } => {
@@ -131,6 +133,7 @@ impl Header {
             Detail::Welcome { .. } => Kind::Welcome,
             Detail::Revocation { .. } => Kind::Revocation,
             Detail::Checkpoint => Kind::Checkpoint,
+            Detail::Join => Kind::Join,
         }
     }
 
@@ -149,7 +152,7 @@ impl Header {
         match self.detail {
             Detail::Note | Detail::Change => content.starts_with(&PRIVATE_MESSAGE),
             Detail::Welcome { .. } => content.starts_with(&WELCOME),
-            Detail::Revocation { .. } | Detail::Checkpoint => content.is_empty(),
+            Detail::Revocation { .. } | Detail::Checkpoint | Detail::Join => content.is_empty(),
         }
     }
 }
@@ -194,7 +197,7 @@ impl<'a> Envelope<'a> {
         }
         let bytes = header.write();
         let header = Header::read(kind, &bytes)?;
-        if !header.agrees(self.cites) {
+        if !from_the_start(self.log, kind, self.cites) || !header.agrees(self.cites) {
             return Err(Rejected::Position);
         }
         if !header.holds(&content) {
@@ -251,6 +254,9 @@ impl<'a> Frame<'a> {
             return Err(Rejected::Kind);
         }
         cites_the_past(entry)?;
+        if !from_the_start(log, entry.kind, entry.cites) {
+            return Err(Rejected::Position);
+        }
         let (format, rest) = encode::first(entry.payload.as_bytes()).ok_or(Rejected::Framing)?;
         if format != FORMAT.as_bytes() {
             let ours = format.starts_with(b"agora.frame/");
@@ -290,6 +296,12 @@ pub fn read_note(log: &LogId, entry: &Entry, data: &[u8]) -> Result<Header, Reje
 /// The relay takes an entry that cites itself or a later one. Clients do not.
 fn cites_the_past(e: &Entry) -> Result<(), Rejected> {
     if e.cites.number.get() < e.number.get() { Ok(()) } else { Err(Rejected::Position) }
+}
+
+/// Who asks to come in has read nothing of the log that it can vouch for: it
+/// cites its start, which everyone can compute.
+fn from_the_start(log: &LogId, kind: Kind, cites: Position) -> bool {
+    kind != Kind::Join || cites == Chain::start(log).position()
 }
 
 /// Why a frame is ignored. Every reader finds the same reason: the first one

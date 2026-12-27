@@ -22,6 +22,7 @@
     "Note": { "$ref": "#/$defs/Plain" },
     "Change": { "$ref": "#/$defs/Plain" },
     "Checkpoint": { "$ref": "#/$defs/Plain" },
+    "Join": { "$ref": "#/$defs/Plain" },
     "Welcome": {
       "type": "object",
       "required": ["directory", "to", "change"],

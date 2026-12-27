@@ -8,7 +8,7 @@ use crate::{
     directory::{Device, Owner},
     encode,
     frame::SIGNATURE_BYTES,
-    ids::{ChannelName, DeviceId, Digest, LogId, PersonId},
+    ids::{AgentId, ChannelName, DeviceId, Digest, LogId, PersonId},
     json, present,
     relay::sha384,
 };
@@ -131,6 +131,25 @@ impl Policy {
             Writers::People => matches!(author, Owner::Person(_)),
             Writers::Admins => self.administers(author),
         }
+    }
+
+    /// Whether this is the home of an agent: its owner alone decides there, and
+    /// nobody else has a device in it. See `docs/home.md`.
+    pub fn is_home<'a>(
+        &self,
+        agent: &AgentId,
+        owner: &PersonId,
+        members: impl IntoIterator<Item = &'a Owner>,
+    ) -> bool {
+        let ours = |member: &Owner| match member {
+            Owner::Person(p) => p == owner,
+            Owner::Agent(a, _) => a == agent,
+        };
+        self.channel.as_str() == agent.as_str()
+            && self.class == Class::Restricted
+            && self.writers == Writers::Everyone
+            && self.admins == [owner.clone()]
+            && members.into_iter().all(ours)
     }
 }
 

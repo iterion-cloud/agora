@@ -161,6 +161,7 @@ content.
 | `revocation` | A key or a device that no longer counts, readable without the group's keys |
 | `checkpoint` | A signed "this is the log I have read" |
 | `statement` | A line of the organisation's directory |
+| `join` | A device asks to come into the group |
 
 The bytes inside each kind are in [`agora.frame/0`](frame.md), and those of a `statement` in
 [`agora.directory/0`](directory.md).

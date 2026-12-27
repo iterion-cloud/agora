@@ -12,7 +12,10 @@ use agora_contract::{
         AccountId, Address, AgentId, ChannelLabel, DeviceId, Digest, EntryNumber, Folder, Harness,
         Key, LogId, MessageName, Model, Number, Party, Payload, PersonId, Program, Session,
     },
-    message::{Content, Identity, Introduction, Language, Message, Reference, Rejected, tidy},
+    message::{
+        Approval, Content, Identity, Introduction, Language, Message, Reference, Rejected, Scope,
+        tidy,
+    },
     policy::{self, Change, InForce, Invited, Leaver, Policy},
     relay::{self, BadPage, Chain, Cursor, Entry, Kind, Progress},
 };
@@ -673,6 +676,8 @@ fn no_frame_leaves_that_readers_would_ignore() {
     refused("a change that holds a welcome", 2, &change, bytes, "content");
     let note = header("frame, note", Kind::Note);
     refused("a note", 2, &note, content("frame, note"), "kind");
+    let join = header("frame, join", Kind::Join);
+    refused("a join after an entry", 2, &join, vec![], "position");
     let draft = envelope(2).draft(&change, content("frame, change")).unwrap();
     let short = draft.seal(&[7; frame::SIGNATURE_BYTES - 1]).err().map(|e| e.as_str());
     failures.same("draft, a short signature", "refused", short, Some("signature"));
@@ -1015,11 +1020,6 @@ fn the_prose_is_complete() {
         let row = format!("| `{}` | ", serde_json::to_value(e).unwrap().as_str().unwrap());
         assert!(prose.contains(&row), "docs/harness.md lacks {row}");
     }
-    let prose = file("../../docs/message.md");
-    for r in Rejected::ALL {
-        let row = format!("| `{}` | ", r.as_str());
-        assert!(prose.contains(&row), "docs/message.md lacks {row}");
-    }
     // Readers name the first reason that applies: the order is part of the format.
     let ordered = |page: &str, reasons: &[&str]| {
         let whole = file(page);
@@ -1027,6 +1027,7 @@ fn the_prose_is_complete() {
         let rows: Vec<_> = reasons.iter().map(|r| prose.find(&format!("| `{r}` | "))).collect();
         assert!(rows.iter().all(Option::is_some) && rows.is_sorted(), "{page}: {rows:?}");
     };
+    ordered("../../docs/message.md", &Rejected::ALL.map(Rejected::as_str));
     ordered("../../docs/frame.md", &frame::Rejected::ALL.map(frame::Rejected::as_str));
     ordered("../../docs/directory.md", &directory::Rejected::ALL.map(directory::Rejected::as_str));
     ordered("../../docs/policy.md", &policy::Rejected::ALL.map(policy::Rejected::as_str));
@@ -1564,6 +1565,73 @@ fn homes() {
     }
     for r in config::Rejected::ALL {
         assert!(reasons.contains(r.as_str()), "no configuration is refused as {}", r.as_str());
+    }
+    failures.done();
+}
+
+/// Which channel is the home of an agent.
+#[test]
+fn home_policies() {
+    #[derive(Deserialize)]
+    struct There {
+        name: String,
+        agent: AgentId,
+        owner: PersonId,
+        policy: Policy,
+        members: Vec<Someone>,
+        home: bool,
+    }
+    let mut failures = Failures::default();
+    for case in vectors::<Vec<There>>("home-policies.json") {
+        let members: Vec<_> = case.members.into_iter().map(Someone::owner).collect();
+        let home = case.policy.is_home(&case.agent, &case.owner, &members);
+        failures.same(&case.name, "home", home, case.home);
+    }
+    failures.done();
+}
+
+#[test]
+fn approvals() {
+    #[derive(Deserialize)]
+    struct By {
+        owner: Someone,
+        authority: Option<Vec<Piece>>,
+    }
+    #[derive(Deserialize)]
+    struct Given {
+        name: String,
+        agent: AgentId,
+        owner: PersonId,
+        draft: String,
+        scope: Scope,
+        signature: Vec<Piece>,
+        device: Option<By>,
+        verdict: String,
+        signed: String,
+    }
+    let mut failures = Failures::default();
+    let of = Reference {
+        author: agent("00000000000000000000000000000001"),
+        id: "00000000000000000000000000000002".try_into().unwrap(),
+    };
+    for case in vectors::<Vec<Given>>("approvals.json") {
+        let draft = STANDARD.decode(case.draft).unwrap();
+        let signed = Approval::to_sign(&case.agent, case.scope, &draft);
+        failures.same(&case.name, "signed", signed, STANDARD.decode(case.signed).unwrap());
+        let home = Home::new(case.agent, case.owner, Number::default());
+        let signature = Payload::try_from(joined(case.signature)).unwrap();
+        let approval = Approval { of: of.clone(), scope: case.scope, signature };
+        let device = case.device.map(|by| directory::Device {
+            owner: by.owner.owner(),
+            key: vec![],
+            authority: by.authority.map(joined),
+            level: None,
+            enrolled: EntryNumber::try_from(1).unwrap(),
+            revoked: None,
+        });
+        let verdict = home.approves(&approval, &draft, device.as_ref(), toy);
+        let verdict = verdict.map_or_else(|e| e.as_str(), |()| "ok");
+        failures.same(&case.name, "verdict", verdict, &case.verdict);
     }
     failures.done();
 }

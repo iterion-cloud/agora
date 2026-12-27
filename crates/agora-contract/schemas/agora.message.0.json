@@ -31,8 +31,12 @@
   },
   "allOf": [
     {
-      "if": { "properties": { "kind": { "enum": ["note", "question", "action"] } } },
+      "if": { "properties": { "kind": { "enum": ["note", "question", "action", "stop"] } } },
       "then": { "properties": { "body": false } }
+    },
+    {
+      "if": { "properties": { "kind": { "enum": ["configuration", "stop", "approval", "decline"] } } },
+      "then": { "properties": { "session": false } }
     },
     {
       "if": { "properties": { "kind": { "const": "introduction" } } },
@@ -53,10 +57,40 @@
     {
       "if": { "properties": { "kind": { "const": "receipt" } } },
       "then": { "required": ["body"], "properties": { "body": { "$ref": "#/$defs/Receipt" } } }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": { "const": "receipt" },
+          "body": { "properties": { "state": { "enum": ["received", "refused"] } } }
+        }
+      },
+      "then": { "properties": { "session": false } }
+    },
+    {
+      "if": { "properties": { "kind": { "const": "configuration" } } },
+      "then": { "required": ["body"], "properties": { "body": { "$ref": "#/$defs/Configuration" } } }
+    },
+    {
+      "if": { "properties": { "kind": { "const": "draft" } } },
+      "then": { "required": ["session", "body"], "properties": { "body": { "$ref": "#/$defs/Draft" } } }
+    },
+    {
+      "if": { "properties": { "kind": { "const": "approval" } } },
+      "then": { "required": ["body"], "properties": { "body": { "$ref": "#/$defs/Approval" } } }
+    },
+    {
+      "if": { "properties": { "kind": { "const": "decline" } } },
+      "then": { "required": ["body"], "properties": { "body": { "$ref": "#/$defs/Decline" } } }
     }
   ],
   "$defs": {
     "Id": { "type": "string", "pattern": "^[0-9a-f]{32}$" },
+    "Payload": {
+      "description": "Standard base64, padded, never empty.",
+      "type": "string",
+      "pattern": "^([A-Za-z0-9+/]{4})*([A-Za-z0-9+/]{4}|[A-Za-z0-9+/]{3}=|[A-Za-z0-9+/]{2}==)$"
+    },
     "Session": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,23}-[a-z0-9]{4}$" },
     "Address": {
       "type": "object",
@@ -116,6 +150,40 @@
           "then": { "properties": { "generation": false } }
         }
       ]
+    },
+    "Configuration": {
+      "description": "The list that agora.config/0 describes, with its signature.",
+      "type": "object",
+      "required": ["active"],
+      "properties": { "active": { "$ref": "#/$defs/Payload" } }
+    },
+    "Draft": {
+      "description": "Where the message that carries it would go. Its text, session, addresses, reply_to and hops are those of the message to send.",
+      "type": "object",
+      "required": ["channel", "kind", "why"],
+      "properties": {
+        "channel": { "$ref": "#/$defs/Id" },
+        "kind": { "enum": ["note", "question", "action"] },
+        "why": { "enum": ["wider_audience", "first_contact", "secret", "always"] },
+        "sources": { "type": "array", "items": { "$ref": "#/$defs/Id" }, "maxItems": 64, "uniqueItems": true }
+      },
+      "if": { "properties": { "why": { "const": "wider_audience" } } },
+      "then": { "required": ["sources"], "properties": { "sources": { "minItems": 1 } } },
+      "else": { "properties": { "sources": { "maxItems": 0 } } }
+    },
+    "Approval": {
+      "type": "object",
+      "required": ["of", "scope", "signature"],
+      "properties": {
+        "of": { "$ref": "#/$defs/Reference" },
+        "scope": { "enum": ["once", "day"] },
+        "signature": { "$ref": "#/$defs/Payload" }
+      }
+    },
+    "Decline": {
+      "type": "object",
+      "required": ["of"],
+      "properties": { "of": { "$ref": "#/$defs/Reference" } }
     }
   }
 }
