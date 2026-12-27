@@ -971,9 +971,10 @@ RUNS = {"desk": "ada", "phone": "ada", "server": "bot", "bob desk": "bob", "bob 
 
 class Channel:
     """The policy of a channel, and the changes of its group one after another."""
-    def __init__(self, name, writers="everyone", first=None, opens="ok", writes=None, signed="desk/authority", size=4627, **options):
+    def __init__(self, name, writers="everyone", first=None, opens="ok", writes=None, signed="desk/authority", size=4627, log=CHANNEL, inviter="desk", newcomer="eve", **options):
         text = json.dumps(policy(writers, **options), separators=(",", ":")).encode()
-        self.name, self.first, self.opens, self.writes, self.steps = name, first, opens, writes or {}, []
+        self.name, self.log, self.first, self.opens, self.writes, self.steps = name, log, first, opens, writes or {}, []
+        self.invited = {"inviter": who(inviter), "invited_by": OWNERS[RUNS[inviter]], "newcomer": OWNERS[newcomer]}
         if first is None: self.first = self.sealed(text, signed, size)
         self.start = self.digest = hashlib.sha384(fields("agora.policy/0 policy", text)).hexdigest()
 
@@ -996,7 +997,7 @@ class Channel:
     def done(self):
         # What the directory says of the devices that sign a policy.
         known = [{"device": who(d), "authority": [key(d + "/authority")]} for d in ("desk", "phone", "bob desk")]
-        return {"name": self.name, "known": known, "policy": self.first, "opens": self.opens, "digest": self.start, "writes": [{"owner": OWNERS[k], "may": v} for k, v in self.writes.items()], "steps": self.steps}
+        return {"name": self.name, "log": self.log, **self.invited, "known": known, "policy": self.first, "opens": self.opens, "digest": self.start, "writes": [{"owner": OWNERS[k], "may": v} for k, v in self.writes.items()], "steps": self.steps}
 
 
 def channel_cases():
@@ -1091,6 +1092,15 @@ def channel_cases():
                                  ("the policy of someone unknown", "signer", {"by": "eve desk", "signed": "eve desk/authority"}), ("the policy of an agent", "signer", {"by": "server", "signed": "server/authority"}),
                                  ("a later field and a wrong signature", "signature", {"later": 1, "signed": "desk"})):
         yield Channel(f"channel, opened with {name}", opens=opens, **options).done()
+    # A member of another channel took its policy into a group of their own.
+    yield Channel("channel, opened in another log", opens="channel", log=who("another")).done()
+    yield Channel("channel, opened in another log, by someone unknown", opens="signer", log=who("another"), by="eve desk", signed="eve desk/authority").done()
+    # Whoever let the device in had to have the right to.
+    for name, opens, options in (("by someone who may not", "adds", {"inviter": "bob desk"}), ("by an agent of the administrator", "adds", {"inviter": "server"}), ("by someone who may not, with a short signature", "signature", {"inviter": "bob desk", "size": 4626}),
+                                 ("by its owner", "ok", {"inviter": "bob desk", "newcomer": "bob bot"}), ("by another device of the administrator", "ok", {"inviter": "phone"}), ("by someone, in an internal channel", "ok", {"inviter": "bob desk", "class": "internal"}),
+                                 ("with the policy that hands over", "ok", {"admins": ["bob"]}), ("after its administrator handed over", "adds", {"admins": ["bob"], "inviter": "phone"})):
+        yield Channel(f"channel, a device let in {name}", opens=opens, **options).done()
+    yield Channel("channel, opened in another log, with a short signature", opens="channel", log=who("another"), size=4626).done()
     yield Channel("channel, opened long after its administrator left", admins=["bob"]).change("bob desk", adds=["eve"]).done()
 
 

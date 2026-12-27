@@ -154,7 +154,8 @@ the fingerprint that a person gave it, and takes the rest from the member who in
   It computes the digest from that point on.
 
 It checks that this change is in the log at that number, comes from the author of the welcome,
-and follows rule 4 for itself and for that author. The header of the change gives the position
+and follows rule 4 for itself and for that author. It checks
+[the policy](policy.md#changing-the-policy) too, and the right of that author. The header of the change gives the position
 of the directory that the next changes cannot go below. No revocation waits from before: rule
 5 saw to it. From there it judges like everyone else, and the first entry of someone else that
 cites the log tells it whether both read the same one.

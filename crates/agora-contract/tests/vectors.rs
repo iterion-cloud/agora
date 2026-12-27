@@ -11,7 +11,7 @@ use agora_contract::{
         PersonId, Session,
     },
     message::{Content, Identity, Introduction, Language, Message, Reference, Rejected, tidy},
-    policy::{self, Change, InForce, Leaver, Policy},
+    policy::{self, Change, InForce, Invited, Leaver, Policy},
     relay::{self, BadPage, Chain, Cursor, Entry, Kind, Progress},
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -1068,6 +1068,10 @@ fn channels() {
     #[derive(Deserialize)]
     struct Channel {
         name: String,
+        log: LogId,
+        inviter: DeviceId,
+        invited_by: Someone,
+        newcomer: Someone,
         known: Vec<Known>,
         policy: Vec<Piece>,
         opens: String,
@@ -1082,7 +1086,9 @@ fn channels() {
         let known: Vec<_> =
             channel.known.into_iter().map(|k| (k.device, joined(k.authority))).collect();
         let authority = |id: &DeviceId| known.iter().find(|k| k.0 == *id).map(|k| k.1.clone());
-        let opened = InForce::open(&joined(channel.policy), authority, toy);
+        let (owner, newcomer) = (channel.invited_by.owner(), channel.newcomer.owner());
+        let invited = Invited { author: &channel.inviter, owner: &owner, newcomer: &newcomer };
+        let opened = InForce::open(&joined(channel.policy), &channel.log, invited, authority, toy);
         let verdict = opened.as_ref().map_or_else(|e| e.as_str(), |_| "ok");
         failures.same(name, "opens", verdict, &channel.opens);
         reasons.insert(channel.opens);
@@ -1129,7 +1135,17 @@ fn channels() {
                     );
                     if let Some(new) = new {
                         // A newcomer reads in the group what this change put there.
-                        let opened = InForce::open(content.as_deref().unwrap(), authority, toy);
+                        let opened = InForce::open(
+                            content.as_deref().unwrap(),
+                            &channel.log,
+                            Invited {
+                                author: &step.author,
+                                owner: &device.owner,
+                                newcomer: &owner,
+                            },
+                            authority,
+                            toy,
+                        );
                         failures.same(name, &format!("{what}, opened"), opened, Ok(new.clone()));
                         now = new;
                     }
@@ -1157,7 +1173,13 @@ fn a_policy_is_written_whole() {
     let content = joined(serde_json::from_value(channel["policy"].clone()).unwrap());
     let key: Vec<Piece> = serde_json::from_value(channel["known"][0]["authority"].clone()).unwrap();
     let key = joined(key);
-    let read = InForce::open(&content, |_| Some(key.clone()), toy).unwrap();
+    let log = serde_json::from_value(channel["log"].clone()).unwrap();
+    let owner = directory::Owner::Person(
+        serde_json::from_value(channel["invited_by"]["person"].clone()).unwrap(),
+    );
+    let author = serde_json::from_value(channel["inviter"].clone()).unwrap();
+    let invited = Invited { author: &author, owner: &owner, newcomer: &owner };
+    let read = InForce::open(&content, &log, invited, |_| Some(key.clone()), toy).unwrap();
     let mut failures = Failures::default();
     let bytes = read.policy.write().unwrap();
     let signature = &content[content.len() - frame::SIGNATURE_BYTES..];

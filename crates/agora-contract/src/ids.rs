@@ -97,12 +97,6 @@ text!(
 );
 text!(PersonId, ID, id);
 text!(
-    /// A channel. It stays the same in another log or another group.
-    ChannelId,
-    ID,
-    id
-);
-text!(
     /// What people and agents type to say which channel. The alphabet has no two
     /// letters that look alike and nothing to quote.
     ChannelName,

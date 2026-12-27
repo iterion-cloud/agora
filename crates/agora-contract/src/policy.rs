@@ -8,7 +8,7 @@ use crate::{
     directory::{Device, Owner},
     encode,
     frame::SIGNATURE_BYTES,
-    ids::{ChannelId, ChannelName, DeviceId, Digest, PersonId},
+    ids::{ChannelName, DeviceId, Digest, LogId, PersonId},
     json, present,
     relay::sha384,
 };
@@ -53,7 +53,8 @@ pub enum Writers {
 /// The policy as it is written.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Policy {
-    pub channel: ChannelId,
+    /// Its log. A policy serves in that one, and nobody can carry it elsewhere.
+    pub channel: LogId,
     pub name: ChannelName,
     pub class: Class,
     pub writers: Writers,
@@ -154,6 +155,14 @@ pub struct Leaver<'a> {
     pub revoked: bool,
 }
 
+/// How a device came into a group: who made the change that let it in.
+#[derive(Clone, Copy, Debug)]
+pub struct Invited<'a> {
+    pub author: &'a DeviceId,
+    pub owner: &'a Owner,
+    pub newcomer: &'a Owner,
+}
+
 /// The policy that a group follows.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InForce {
@@ -163,19 +172,29 @@ pub struct InForce {
 }
 
 impl InForce {
-    /// The policy of a group that this device is let into. `authority` gives the
-    /// key named so of a person's device, revoked since or not.
+    /// The policy of a group that a device is let into, in this log. `authority`
+    /// gives the key named so of a person's device, revoked since or not.
     pub fn open(
         content: &[u8],
+        log: &LogId,
+        invited: Invited,
         authority: impl Fn(&DeviceId) -> Option<Vec<u8>>,
         holds: impl Fn(&[u8], &[u8], &[u8]) -> bool,
     ) -> Result<Self, Rejected> {
         let (bytes, signature) = unseal(content)?;
         let (policy, known) = Policy::parse(bytes)?;
         let key = authority(&policy.by).ok_or(Rejected::Signer)?;
-        Self::confirmed(policy, known, bytes, |signed| {
+        if policy.channel != *log {
+            return Err(Rejected::Channel);
+        }
+        let read = Self::confirmed(policy, known, bytes, |signed| {
             signature.len() == SIGNATURE_BYTES && holds(&key, signed, signature)
-        })
+        })?;
+        // The change that let the device in may have brought this policy, which
+        // its author has to have signed. The one before then judged it.
+        let Invited { author, owner, newcomer } = invited;
+        let allowed = read.policy.by == *author || read.policy.lets_in(owner, newcomer);
+        if allowed { Ok(read) } else { Err(Rejected::Adds) }
     }
 
     /// Whether the change may be made under this policy, and the one it puts in

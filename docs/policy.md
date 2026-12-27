@@ -23,7 +23,7 @@ members, nor its rules.
 
 | Field | Meaning |
 |---|---|
-| `channel` | 32 hexadecimal digits, drawn when the channel is created. They stay the same when the channel moves to another log or to another group |
+| `channel` | The identifier of the log of this channel, which never changes |
 | `name` | What people and agents type: 1 to 32 lower-case letters, digits or `-`, starting with a letter |
 | `class` | Who the channel is meant for: `public`, `internal` or `restricted` |
 | `writers` | Who writes: `everyone`, `people` (no agent) or `admins` |
@@ -33,6 +33,10 @@ members, nor its rules.
 
 **A name is not an identifier.** Two channels can have the same one, and an administrator can
 change it. A setting that names a channel keeps its identifier beside the name.
+
+**A policy names its log**, so the client that opens a channel creates the log first. Without
+that, any member could carry a policy that an administrator had signed into a group of their
+own, and a newcomer would take one for the other.
 
 ## Who lets in, who removes
 
@@ -96,8 +100,10 @@ nothing after the last:
 policy it brings. The new policy judges the next one.
 
 The policy of a group comes with it. A newcomer takes it from the member who lets it in, like
-the rest of the group, and checks its signature under the `authority` key that the directory
-gave to `by`. That device may be revoked since, and its owner no longer an administrator.
+the rest of the group, and checks three things: that it names the log it reads; its signature,
+under the `authority` key that the directory gave to `by`, a device that may be revoked since,
+and whose owner may no longer be an administrator; and that it lets this member let the
+newcomer in, unless `by` made that very change. The reason is then `adds`, and comes last.
 
 ## What is refused
 
@@ -113,7 +119,7 @@ first that applies in this order:
 | `framing` | Not the list above |
 | `malformed` | Not strict JSON, or a field that is missing, null, or not of its type |
 | `signer` | `by` is not the author of the change; for the first policy, not a person's device |
-| `channel` | The policy of another channel |
+| `channel` | The policy of another channel: it does not name this log |
 | `class` | It goes into `public`, or out of it |
 | `admins` | None of its administrators has a device in the group once the change is made |
 | `replaces` | Not written to take the place of the policy in force |
