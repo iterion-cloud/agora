@@ -11,7 +11,7 @@ use agora_contract::{
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{
-    cell::Cell,
+    cell::RefCell,
     collections::BTreeMap,
     sync::Mutex,
     thread::sleep,
@@ -22,27 +22,35 @@ use std::{
 /// a server that lags is asked again.
 pub const PATIENCE: usize = 5;
 
-thread_local! {
-    /// How long this thread slept because the relay asked it to.
-    static HELD: Cell<Duration> = const { Cell::new(Duration::ZERO) };
+/// The time during which the relay had one request in hand. One that it refuses
+/// for the rate is sent again: that makes another trip, and the time between the
+/// two is in neither.
+#[derive(Clone, Copy)]
+pub struct Trip {
+    left: Instant,
+    came: Instant,
 }
 
-/// The time that a relay takes, without the time that it asked to wait.
-pub struct Watch(Instant, Duration);
-
-impl Watch {
-    pub fn start() -> Self {
-        Self(Instant::now(), HELD.get())
-    }
-
-    /// How long this thread was asked to wait since the start.
-    pub fn held(&self) -> Duration {
-        HELD.get() - self.1
-    }
-
+impl Trip {
     pub fn took(&self) -> Duration {
-        self.0.elapsed().saturating_sub(self.held())
+        self.came - self.left
     }
+
+    /// The part of it that comes after this moment.
+    pub fn after(&self, moment: Instant) -> Duration {
+        self.came.saturating_duration_since(self.left.max(moment))
+    }
+}
+
+thread_local! {
+    static TRIPS: RefCell<Vec<Trip>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Runs this, and gives the trips of the requests that it sent.
+pub fn trips<T>(run: impl FnOnce() -> T) -> (T, Vec<Trip>) {
+    let before = TRIPS.with_borrow(Vec::len);
+    let result = run();
+    (result, TRIPS.with_borrow(|all| all[before..].to_vec()))
 }
 
 /// The device tokens of an organisation made for one run, and of another one.
@@ -198,7 +206,9 @@ impl<'a> Bench<'a> {
         let fault = |what: String| format!("{} {}: {what}", r.method, r.path);
         let mut tries = 0;
         loop {
+            let left = Instant::now();
             let answer = self.wire.send(r)?;
+            TRIPS.with_borrow_mut(|all| all.push(Trip { left, came: Instant::now() }));
             let reply = match answer.status {
                 200 => Reply::Body(answer.body),
                 204 if answer.body.is_empty() => Reply::Nothing,
@@ -223,9 +233,7 @@ impl<'a> Bench<'a> {
             if tries > PATIENCE {
                 return Err(fault(format!("still too fast after {PATIENCE} waits")));
             }
-            let delay = Duration::from_secs(delay);
-            sleep(delay);
-            HELD.set(HELD.get() + delay);
+            sleep(Duration::from_secs(delay));
         }
     }
 
@@ -367,7 +375,8 @@ impl<'a> Bench<'a> {
     }
 
     /// Waits like a client that knows every entry the relay took: an answer that
-    /// does not count them all comes from a server that lags.
+    /// does not count them all comes from a server that lags. One with nothing to
+    /// say has to come at the end of the wait.
     pub fn wait(&self, by: Seat, wait: &Wait) -> Result<Ready, String> {
         let up_to_date = |ready: &Ready| {
             let given = self.given.lock().expect("no check panics");
@@ -377,7 +386,19 @@ impl<'a> Bench<'a> {
                 ready.unavailable.contains(log) || given.get(log).is_none_or(|g| last >= *g)
             })
         };
-        self.settled(|| self.post(by, "/v0/wait", wait), up_to_date)
+        let least = self.seat(by).limits.wait_seconds.get() as f64 * 0.9;
+        let ask = || {
+            let (ready, trips) = trips(|| self.post::<Ready>(by, "/v0/wait", wait));
+            let took = trips.last().map_or(0.0, |trip| trip.took().as_secs_f64());
+            if ready == Ok(Ready::default()) && took < least {
+                // A server about to stop does it too.
+                return Err(format!(
+                    "a wait ended after {took:.1} s with nothing to say, before {least:.1} s"
+                ));
+            }
+            ready
+        };
+        self.settled(ask, up_to_date)
     }
 
     /// Every entry of a log that nothing emptied.

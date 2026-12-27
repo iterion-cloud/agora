@@ -43,8 +43,10 @@ A run takes as long as the longest wait of the relay, and a few seconds more: mo
 run at the same time. The last two run alone, because the others would disturb them.
 
 A relay stays free where its page leaves it free. One that answers `rate_exceeded` is asked
-again after its `Retry-After`. A server that lags behind the one that took an entry is asked
-again for a second. Pages may be of any size, and lists in any order.
+again after its `Retry-After`, and that time is not held against it. A server that lags behind
+the one that took an entry is asked again for a second. Pages may be of any size, and lists in
+any order. But a wait with nothing to say lasts `wait_seconds`, and one with something to say
+answers within half of that, or two seconds.
 
 ## What it cannot see
 

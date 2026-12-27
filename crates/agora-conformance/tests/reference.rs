@@ -3,13 +3,13 @@
 //! time and reads it.
 
 use agora_conformance::{
-    bench::Tokens,
+    bench::{Bench, Tokens},
     checks::{CHECKS, run},
     reference::{Holder, Reference},
     wire::{Answer, Request, Wire},
 };
 use agora_contract::{
-    ids::{AccountId, DeviceId, LogId},
+    ids::{AccountId, DeviceId, LogId, Number},
     relay::{Limits, Wait},
 };
 use serde_json::{Value, json};
@@ -230,6 +230,87 @@ fn a_delay_for_the_rate_is_no_fault() {
             s.spawn(move || passes(&Busy { relay: reference(), held, seen: Mutex::default() }));
         }
     });
+}
+
+/// A relay that answers a wait before its time, with nothing to say, on a log that
+/// has an entry already.
+struct Hasty(Reference);
+
+impl Wire for Hasty {
+    fn send(&self, request: &Request) -> Result<Answer, String> {
+        if request.path == "/v0/wait"
+            && let Ok(asked) = serde_json::from_slice::<Wait>(request.body.unwrap_or_default())
+        {
+            let news = |(log, after): (&LogId, &Number)| {
+                let path = format!("/v0/logs/{log}/entries?after={}", after.get());
+                let page =
+                    self.0.send(&Request { method: "GET", path: &path, body: None, ..*request });
+                let page = page.unwrap();
+                let body: Value = serde_json::from_slice(&page.body).unwrap();
+                page.status != 200 || body["last"].as_u64() != Some(after.get())
+            };
+            if asked.after.values().any(|n| n.get() > 0) && !asked.after.iter().any(news) {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+                let body = json!({ "logs": {}, "unavailable": [] }).to_string().into();
+                return Ok(Answer { status: 200, retry_after: None, body });
+            }
+        }
+        self.0.send(request)
+    }
+}
+
+/// A relay that asks to wait, for the wait and for what the wait is there to see,
+/// then keeps its answer for a while.
+struct Tardy {
+    relay: Busy,
+    late: Mutex<BTreeSet<String>>,
+}
+
+impl Wire for Tardy {
+    fn send(&self, request: &Request) -> Result<Answer, String> {
+        let answer = self.relay.send(request)?;
+        let body = text(request);
+        let first = request.path == "/v0/wait"
+            && answer.status == 200
+            && body.contains(":1")
+            && self.late.lock().unwrap().insert(body);
+        if first {
+            std::thread::sleep(std::time::Duration::from_secs(3));
+        }
+        Ok(answer)
+    }
+}
+
+/// The checks on waits that fail, with what they say.
+fn faults(wire: &dyn Wire) -> Vec<(&'static str, String)> {
+    let tokens = tokens();
+    let bench = Bench::new(wire, &tokens).unwrap();
+    let waits = CHECKS.iter().filter(|check| check.name.starts_with("wait: "));
+    waits.filter_map(|check| Some((check.name, (check.run)(&bench).err()?))).collect()
+}
+
+#[test]
+fn a_wait_that_keeps_its_answer_or_comes_empty_is_a_fault() {
+    let held = |r: &Request| {
+        let again = r.authorization == Some("Bearer iag_first-again");
+        let act = r.method == "POST" && again && r.path.ends_with("/entries");
+        let wait = r.path == "/v0/wait" && text(r).contains(":1");
+        (act || wait).then(|| format!("{} {}", r.path, text(r)))
+    };
+    let relay = Busy { relay: reference(), held, seen: Mutex::default() };
+    let tardy = Tardy { relay, late: Mutex::default() };
+    let hasty = Hasty(reference());
+    let (hasty, tardy) = std::thread::scope(|s| {
+        let hasty = s.spawn(|| faults(&hasty));
+        let tardy = faults(&tardy);
+        (hasty.join().unwrap(), tardy)
+    });
+    let names = |faults: &[(&'static str, String)]| faults.iter().map(|f| f.0).collect::<Vec<_>>();
+    println!("{hasty:?}\n{tardy:?}");
+    let waits =
+        ["wait: it ends empty when nothing comes", "wait: it answers when another number is there"];
+    assert_eq!(names(&hasty), waits);
+    assert_eq!(names(&tardy), waits[1..]);
 }
 
 fn text(request: &Request) -> String {

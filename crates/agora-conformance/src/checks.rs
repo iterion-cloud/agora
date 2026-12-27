@@ -2,8 +2,8 @@
 
 use crate::{
     bench::{
-        Bench, PATIENCE, Seat, Tokens, Watch, entries, entry, fresh, numbers, payload, role_of,
-        same,
+        Bench, PATIENCE, Seat, Tokens, Trip, entries, entry, fresh, numbers, payload, role_of,
+        same, trips,
     },
     wire::{Request, Wire},
 };
@@ -35,7 +35,7 @@ pub type Outcome = Result<(), String>;
 #[derive(Clone, Copy)]
 pub struct Check {
     pub name: &'static str,
-    run: fn(&Bench) -> Outcome,
+    pub run: fn(&Bench) -> Outcome,
 }
 
 /// What this program cannot see from outside, or in the time of a run.
@@ -608,32 +608,35 @@ fn wait_answers(b: &Bench) -> Outcome {
     // Then what comes during the wait: an entry, and the end of an access. The
     // answer must not wait for the end. A relay may look only now and then, so a
     // wait of a second or two shows nothing.
-    let most = (b.seat(First).limits.wait_seconds.get() as f64 * 0.75).max(2.0);
+    let most = (b.seat(First).limits.wait_seconds.get() as f64 / 2.0).max(2.0);
     let during = |who: Seat, wait: Wait, act: &dyn Fn() -> Outcome| {
-        let (watch, acted) = (Watch::start(), AtomicBool::new(false));
-        let (ready, held) = thread::scope(|s| {
+        let acted = AtomicBool::new(false);
+        let ((ready, trips), done) = thread::scope(|s| {
             let waiting = s.spawn(|| {
-                let watch = Watch::start();
-                loop {
-                    // When the relay holds the act back for longer than a wait, it
-                    // takes another wait.
-                    let last = acted.load(SeqCst);
-                    let ready = b.wait(who, &wait)?;
-                    if last || ready != Ready::default() {
-                        return Ok::<_, String>((ready, watch.held()));
+                trips(|| {
+                    loop {
+                        // When the relay holds the act back for longer than a
+                        // wait, it takes another wait.
+                        let last = acted.load(SeqCst);
+                        let ready = b.wait(who, &wait);
+                        if last || ready != Ok(Ready::default()) {
+                            return ready;
+                        }
                     }
-                }
+                })
             });
             thread::sleep(Duration::from_millis(300));
-            let done = act();
+            let done = act().map(|()| Instant::now());
             acted.store(true, SeqCst);
-            done.and(waiting.join().expect("no check panics"))
-        })?;
-        let took = watch.took().saturating_sub(held).as_secs_f64();
+            (waiting.join().expect("no check panics"), done)
+        });
+        // How long the relay had both in hand: the wait, and what it is there for.
+        let done = done?;
+        let took = trips.iter().map(|trip| trip.after(done)).sum::<Duration>().as_secs_f64();
         if took > most {
-            return Err(format!("something came after 0.3 s, and the answer after {took:.1} s"));
+            return Err(format!("the wait answered {took:.1} s after there was something to say"));
         }
-        Ok(ready)
+        ready
     };
     let ready = during(First, wait(1), &|| b.fill(FirstAgain, &log, &[Kind::Checkpoint]))?;
     same("an entry during the wait", ready, one(2))?;
@@ -647,18 +650,20 @@ fn wait_answers(b: &Bench) -> Outcome {
 }
 
 fn wait_ends(b: &Bench) -> Outcome {
-    let log = b.log(First, Audience::Members)?;
-    let wait = Wait { after: BTreeMap::from([(log, 0u8.into())]) };
-    let (watch, most) = (Watch::start(), b.seat(First).limits.wait_seconds.get());
-    let ready: Ready = b.post(First, "/v0/wait", &wait)?;
-    same("a wait on a quiet log", ready, Ready::default())?;
-    let took = watch.took().as_secs_f64();
-    let (least, most) = (most as f64 * 0.9, most as f64 + 10.0);
-    if took < least {
-        // A server about to stop does it too.
-        return Err(format!("it ended after {took:.1} s, before {least:.1} s"));
-    }
-    if took > most { Err(format!("it ended after {took:.1} s")) } else { Ok(()) }
+    let most = b.seat(First).limits.wait_seconds.get() + 10;
+    let quiet = |entries: u8| {
+        let log = b.log(First, Audience::Members)?;
+        (0..entries).try_for_each(|_| b.fill(First, &log, &[Kind::Checkpoint]))?;
+        let wait = Wait { after: BTreeMap::from([(log, entries.into())]) };
+        let (ready, trips) = trips(|| b.wait(First, &wait));
+        same("a wait on a quiet log", ready?, Ready::default())?;
+        let took = trips.iter().map(Trip::took).max().unwrap_or_default().as_secs();
+        if took > most { Err(format!("a wait ended after {took} s")) } else { Ok(()) }
+    };
+    thread::scope(|s| {
+        let empty = s.spawn(|| quiet(0));
+        quiet(1).and(empty.join().expect("no check panics"))
+    })
 }
 
 /// The accounts on the list of a log, with their role.
