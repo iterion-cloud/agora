@@ -10,7 +10,7 @@ use crate::{
     frame::SIGNATURE_BYTES,
     harness::Asked,
     ids::{
-        Address, AgentId, ChannelId, ChannelLabel, DeviceId, Digest, Folder, Nickname, Number,
+        Address, AgentId, ChannelLabel, DeviceId, Digest, Folder, LogId, Nickname, Number,
         PersonId, Program,
     },
     json,
@@ -439,7 +439,7 @@ pub struct Active {
     pub agent: AgentId,
     pub config: Config,
     /// Exactly the names that the file uses, each for another channel.
-    pub channels: BTreeMap<ChannelLabel, ChannelId>,
+    pub channels: BTreeMap<ChannelLabel, LogId>,
     /// The device whose owner confirmed it.
     pub by: DeviceId,
     /// How far this device had read the home of the agent.

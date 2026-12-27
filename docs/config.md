@@ -154,10 +154,10 @@ matches no channel.
 
 - **A name belongs to one owner.** `camille` is an identifier that this file ties to a name.
   Nobody can take that name by choosing it for themself.
-- **A channel keeps its identifier beside its name**, in what the owner confirms. When an
-  administrator renames the channel, the setting still follows it. Another channel that takes
-  the old name gets `release-room.3f2b`, and none of the settings. The label takes more digits
-  when two channels start alike.
+- **A channel keeps its identifier, the one of its log, beside its name**, in what the owner
+  confirms. When an administrator renames the channel, the setting still follows it. Another
+  channel that takes the old name gets `release-room.3f2b`, and none of the settings. The label
+  takes more digits when two channels start alike.
 
 ## What a client follows
 
