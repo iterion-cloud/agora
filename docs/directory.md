@@ -42,13 +42,15 @@ last:
 |---|---|---|---|
 | `organisation` | `key`, `log`, `again` | `key` | The organisation |
 | `person` | `person`, `device`, `level`, `key`, `authority`, `recovery` | `key`, `authority` | The organisation |
-| `device` | `person`, `device`, `level`, `key`, `authority`, `recovery` | `key`, `authority`, then the key of the recovery code when it signs | One of: a `separate` device of that person; two devices of two other people; the recovery code |
+| `device` | `person`, `device`, `level`, `key`, `authority`, `recovery` | `key`, `authority` | One of: a `separate` device of that person; two devices of two other people, both in the directory before them; the recovery code |
 | `agent` | `agent`, `person`, `device`, `key` | `key` | A device of that person |
 | `revocation` | One of `person`, `agent`, `device` | — | The organisation; or, for an agent or a device, any device of the person it belongs to |
 | `checkpoint` | `lines`, `digest` | — | The organisation |
 
 Every line also has `kind` and `by`: the list of its signers, each `organisation`, `recovery`
-or the identifier of a device. An agent's device signs no line.
+or the identifier of a device. An agent's device signs no line. When `recovery` is in `by`,
+whatever the kind, the key of the code comes after the other attached keys: nobody has seen it
+before.
 
 - **A person's device has two keys.** `key` signs its frames and stands in the groups, all
   day, without asking. `authority` signs lines, and only what its owner has just confirmed.
@@ -59,7 +61,9 @@ or the identifier of a device. An agent's device signs no line.
   that it signs names the next one. So does a line signed by two other people. A separate
   device may replace the code, or leave it.
 - **The organisation's key alone never gives a known person a new device.** Whoever steals it
-  can invent a person, and everybody sees the line. They cannot become one who is there.
+  can invent a person, and everybody sees the line. They cannot become one who is there: two
+  people they invent came after everyone else, and vouch only for those who come later still.
+  The first two people have nobody before them, so only their code brings them back.
 - An agent belongs to one person for good, and may run on several machines: one line each.
 
 ## The first line
@@ -67,6 +71,23 @@ or the identifier of a device. An agent's device signs no line.
 `organisation` is the first line that counts. Its key is the one whose fingerprint the client
 got **from a person**, with the invitation, never from the relay. Its `log` is the log it is
 in: the first line of an earlier directory does not open this one.
+
+## When the organisation's key is lost or stolen
+
+No line replaces it: whoever stole it could sign that line too. Another key makes another
+directory. Its holder signs a `person` line for each person, who may keep their identifier and
+their keys, and each person signs again for their own devices and agents. **A client follows
+the new directory only once its owner has compared the new fingerprint with a person**, as for
+the first one.
+
+Until then the old one goes on without new people. But after a restore of the relay, nobody
+can open it again. So the holder keeps a copy of the key away from any network.
+
+## What a line that counts for nothing costs
+
+It stays in the log, since nothing there is emptied, and everyone reads it once. It uses up no
+identifier and no key, and does not change the digest. The relay limits what one account can
+add: see [`agora.relay/0`](relay.md).
 
 ## After a restore
 
@@ -76,16 +97,17 @@ earlier lines in their order, then a `checkpoint`.
 
 - **Until that checkpoint counts, clients let nobody in.** The directory is not settled.
   Someone could post an old line of a stolen device before the line that revokes it.
-- A checkpoint gives the number of lines that counted, and their digest. It counts only when
-  both match what the reader has. When a line too many slipped in, its owner sees the
-  difference, revokes what it brought, and signs another checkpoint.
+- A checkpoint gives the number of lines that counted after the first, and their digest. It
+  counts only when both match what the reader has. When a line too many slipped in, its owner
+  sees the difference, revokes what it brought, and signs another checkpoint.
 - A client that remembers the earlier directory compares its own digest at the same number of
   lines. When they differ, or when it knew more lines, it says so and does not follow.
 
 **The digest of the lines** starts at the SHA-384 of the list: the text `agora.directory/0`,
-the fingerprint of the organisation's key (48 bytes). Each line that counts, checkpoints
-apart, gives the SHA-384 of the list: the text `agora.directory/0 line`, the digest before it
-(48 bytes), the line byte for byte.
+the fingerprint of the organisation's key (48 bytes). Each line that counts gives the SHA-384
+of the list: the text `agora.directory/0 line`, the digest before it (48 bytes), the line byte
+for byte. The first line and the checkpoints are left out, and not numbered: they belong to
+one log, and the same people give the same digest in the next one.
 
 ## What is refused
 
@@ -102,7 +124,7 @@ same reason, the first that applies in this order:
 | `key` | An attached key is not 2592 bytes long, or not the one the line names |
 | `signer` | These signers may not sign this line. Also every line before the first |
 | `organisation` | The key of another organisation, or another log |
-| `taken` | An identifier or a key that has served already, even in another role, even revoked |
+| `taken` | An identifier or a key that has served already, even in another role, even revoked. Only an agent that gets another machine comes back under its own |
 | `absent` | The person, the agent or the device is not in the directory, or is revoked |
 | `checkpoint` | The number of lines or their digest differs |
 | `signature` | A signature that is not 4627 bytes long, or that does not hold |

@@ -319,6 +319,8 @@ pub struct Device {
 
 #[derive(Clone, Debug)]
 struct Person {
+    /// The line that brought them.
+    at: EntryNumber,
     recovery: Digest,
     revoked: bool,
 }
@@ -335,7 +337,9 @@ pub struct Directory {
     people: BTreeMap<PersonId, Person>,
     agents: BTreeMap<AgentId, (PersonId, bool)>,
     devices: BTreeMap<DeviceId, Device>,
-    /// Every fingerprint seen. A key never serves twice, not even in two roles.
+    /// Every identifier given. One never serves twice, not even in two roles.
+    ids: HashSet<String>,
+    /// Every fingerprint seen. The same holds for a key.
     keys: HashSet<Digest>,
     digests: Vec<Digest>,
 }
@@ -353,6 +357,7 @@ impl Directory {
             people: BTreeMap::new(),
             agents: BTreeMap::new(),
             devices: BTreeMap::new(),
+            ids: HashSet::new(),
             keys: HashSet::new(),
             digests: vec![sha384(&start)],
         }
@@ -363,7 +368,9 @@ impl Directory {
         self.open
     }
 
-    /// How many lines counted, and their digest, whatever log they came in.
+    /// How many lines counted after the first, and their digest. The first line
+    /// names its log and the checkpoints come and go: without them, the same
+    /// lines give the same digest in another log.
     pub fn checkpoint(&self) -> Checkpoint {
         let last = self.digests.len() - 1;
         let lines = Number::try_from(last as u64).expect("fewer lines than entries");
@@ -424,7 +431,7 @@ impl Directory {
             return Err(Rejected::Signature);
         }
         self.apply(&line.statement, keys, entry.number);
-        if !matches!(line.statement, Statement::Checkpoint(_)) {
+        if !matches!(line.statement, Statement::Checkpoint(_) | Statement::Organisation { .. }) {
             let last = self.checkpoint().digest;
             let next = Fields::new(LINE).bytes(last.as_bytes()).bytes(bytes).done();
             self.digests.push(sha384(&next));
@@ -472,7 +479,11 @@ impl Directory {
                 [Signer::Device(one), Signer::Device(two)],
             ) => {
                 let ((a, _, first), (b, _, second)) = (self.hand(one)?, self.hand(two)?);
-                if a != b && a != person && b != person { Ok(vec![first, second]) } else { refused }
+                // Those who came later can be inventions of whoever holds the
+                // organisation's key.
+                let earlier =
+                    |id| self.people.get(person).is_none_or(|p| self.people[id].at < p.at);
+                if a != b && earlier(a) && earlier(b) { Ok(vec![first, second]) } else { refused }
             }
             _ => refused,
         }
@@ -494,8 +505,10 @@ impl Directory {
             let new = each_once && keys.iter().all(|k| !self.keys.contains(k));
             if new { Ok(()) } else { Err(Rejected::Taken) }
         };
-        let new_device = |d: &DeviceId| {
-            if self.devices.contains_key(d) { Err(Rejected::Taken) } else { Ok(()) }
+        let unused = |ids: &[&str]| {
+            let each_once = ids.iter().collect::<HashSet<_>>().len() == ids.len();
+            let new = each_once && ids.iter().all(|id| !self.ids.contains(*id));
+            if new { Ok(()) } else { Err(Rejected::Taken) }
         };
         match s {
             Statement::Organisation { key, log, .. } => {
@@ -505,14 +518,11 @@ impl Directory {
                 fresh(&[*key])
             }
             Statement::Person { person, own, recovery } => {
-                if self.people.contains_key(person) {
-                    return Err(Rejected::Taken);
-                }
-                new_device(&own.device)?;
+                unused(&[person.as_str(), own.device.as_str()])?;
                 fresh(&[own.key, own.authority, *recovery])
             }
             Statement::Device { person, own, recovery } => {
-                new_device(&own.device)?;
+                unused(&[own.device.as_str()])?;
                 let mut keys = vec![own.key, own.authority];
                 keys.extend(recovery);
                 fresh(&keys)?;
@@ -521,10 +531,10 @@ impl Directory {
             }
             Statement::Agent { agent, person, device, key } => {
                 let known = self.agents.get(agent);
-                if known.is_some_and(|(whose, _)| whose != person) {
-                    return Err(Rejected::Taken);
+                match known {
+                    Some((whose, _)) if whose == person => unused(&[device.as_str()])?,
+                    _ => unused(&[agent.as_str(), device.as_str()])?,
                 }
-                new_device(device)?;
                 fresh(&[*key])?;
                 if known.is_some_and(|(_, revoked)| *revoked) {
                     return Err(Rejected::Absent);
@@ -559,6 +569,7 @@ impl Directory {
                 enrolled: at,
                 revoked: None,
             };
+            self.ids.insert(id.as_str().to_owned());
             self.devices.insert(id.clone(), device);
         };
         match s {
@@ -569,7 +580,8 @@ impl Directory {
             }
             Statement::Person { person, own, recovery } => {
                 enrol(&own.device, Owner::Person(person.clone()), Some(own.level), Some(keys[1]));
-                let new = Person { recovery: *recovery, revoked: false };
+                let new = Person { at, recovery: *recovery, revoked: false };
+                self.ids.insert(person.as_str().to_owned());
                 self.people.insert(person.clone(), new);
                 self.keys.extend([own.key, own.authority, *recovery]);
             }
@@ -583,6 +595,7 @@ impl Directory {
             }
             Statement::Agent { agent, person, device, key } => {
                 enrol(device, Owner::Agent(agent.clone(), person.clone()), None, None);
+                self.ids.insert(agent.as_str().to_owned());
                 self.agents.insert(agent.clone(), (person.clone(), false));
                 self.keys.insert(*key);
             }

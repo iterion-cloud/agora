@@ -722,7 +722,7 @@ class History:
         if verdict == "ok":
             assert not self.standing & set(joins) and set(leaves) <= self.standing, self.name
             self.standing = self.standing - set(leaves) | set(joins)
-            if doc.get("kind") != "checkpoint": self.digests.append(hashlib.sha384(fields("agora.directory/0 line", bytes.fromhex(self.digests[-1]), text)).hexdigest())
+            if doc.get("kind") not in ("organisation", "checkpoint"): self.digests.append(hashlib.sha384(fields("agora.directory/0 line", bytes.fromhex(self.digests[-1]), text)).hexdigest())
             if settled is not None: self.settled = settled
         self.steps.append({"kind": kind, "payload": payload, "verdict": verdict, "settled": self.settled,
                            "lines": len(self.digests) - 1, "digest": self.digests[-1], "standing": sorted(map(who, self.standing))})
@@ -738,11 +738,11 @@ class History:
 
 
 def directory_cases():
-    def start(name, again=False):
-        """An organisation of three people. Ada has an agent and a phone, that
-        two others vouched for."""
-        h = History(f"directory, {name}").post(organisation(again), settled=not again)
-        for p, d in (("ada", "desk"), ("bob", "bob desk"), ("cyr", "cyr desk")): h.post(person(p, d), joins=[d])
+    def start(name, again=False, log=DIRLOG):
+        """An organisation of three people. Ada came last, and has an agent and
+        a phone, that the two others vouched for."""
+        h = History(f"directory, {name}", log=log).post(organisation(again, log), settled=not again)
+        for p, d in (("bob", "bob desk"), ("cyr", "cyr desk"), ("ada", "desk")): h.post(person(p, d), joins=[d])
         h.post(agent("bot", "ada", "server", ["desk"]), joins=["server"])
         return h.post(device("ada", "phone", ["bob desk", "cyr desk"], recovery="ada/code 2"), joins=["phone"])
 
@@ -804,6 +804,8 @@ def directory_cases():
             ("a device by its own person second", device("ada", "tablet", ["bob desk", "desk"], recovery="ada/code 3")),
             ("a device by a member and an agent", device("ada", "tablet", ["bob desk", "server"], recovery="ada/code 3")),
             ("a device by three members", device("ada", "tablet", [*two, "bob desk"], recovery="ada/code 3")),
+            ("a device by two members, the first came later", device("cyr", "tablet", ["phone", "bob desk"], recovery="cyr/code 2")),
+            ("a device by two members, the second came later", device("cyr", "tablet", ["bob desk", "phone"], recovery="cyr/code 2")),
             ("a device by two members, without a new code", device("ada", "tablet", two)),
             ("a device by the code, without a new one", device("ada", "tablet", ["recovery"]), "ada/code 2"),
             ("a device by the code of someone else", device("ada", "tablet", ["recovery"], recovery="ada/code 3"), "bob/code"),
@@ -819,11 +821,13 @@ def directory_cases():
             ("a revocation of a person by themselves", revocation(["phone"], person="ada")),
             ("a revocation of someone else's agent", revocation(["bob desk"], agent="bot")),
             ("a revocation by nobody", revocation([], device="phone")),
-            ("a checkpoint by a device", {"kind": "checkpoint", "by": signers(["phone"]), "lines": 6, "digest": ORG})):
+            ("a checkpoint by a device", {"kind": "checkpoint", "by": signers(["phone"]), "lines": 5, "digest": ORG})):
         if code: key(code[0])
         options = {"sign": ["server/authority"]} if name == "an agent by an agent" else {}
         yield after(f"refused: {name}", (line, "signer", *code, options))
     yield after("two members, one of them revoked", (revocation(["organisation"], person="cyr"), "ok", {"leaves": ["cyr desk"]}), (device("ada", "tablet", two, recovery="ada/code 3"), "signer"))
+    yield after("two members that the organisation has just invented", (person("eve", "eve desk", "separate"), "ok", {"joins": ["eve desk"]}), (person("mal", "mal desk", "separate"), "ok", {"joins": ["mal desk"]}),
+                (device("ada", "tablet", ["eve desk", "mal desk"], recovery="ada/code 3"), "signer"), (device("ada", "tablet", two, recovery="ada/code 3"), "ok", {"joins": ["tablet"]}))
     yield after("two members for a stranger", (device("eve", "tablet", two, recovery="ada/code 3"), "absent"))
 
     yield after("identifiers and keys that served",
@@ -840,6 +844,12 @@ def directory_cases():
                 (person("eve", "eve desk", recovery="eve desk"), "taken"), (person("eve", "eve desk", recovery="ada/code 2"), "taken"),
                 (organisation(), "taken"))
 
+    yield after("identifiers that served in another role",
+                (person("eve", "eve"), "taken"), (person("desk", "eve desk"), "taken"), (person("bot", "eve desk"), "taken"), (person("eve", "bob"), "taken"), (person("eve", "bot"), "taken"),
+                (device("ada", "bob", ["phone"]), "taken"), (device("ada", "ada", ["phone"]), "taken"), (device("ada", "bot", ["phone"]), "taken"),
+                (agent("box", "ada", "box", ["desk"]), "taken"), (agent("bob", "ada", "box", ["desk"]), "taken"), (agent("ada", "ada", "box", ["desk"]), "taken"), (agent("desk", "ada", "box", ["desk"]), "taken"),
+                (agent("helper", "ada", "bob", ["desk"]), "taken"), (agent("bot", "ada", "ada", ["desk"]), "taken"), (agent("bot", "ada", "bot", ["desk"]), "taken"))
+
     h = History("directory, nothing before the organisation")
     h.post(person("ada", "desk"), "signer").checkpoint("signer").post(organisation(), settled=True).post(person("ada", "desk"), joins=["desk"])
     yield h.done()
@@ -851,12 +861,15 @@ def directory_cases():
     yield h.post({**organisation(), "by": signers(["desk"])}, "signer").done()
 
     yield start("restored, then closed", True).checkpoint().post(device("ada", "tablet", ["phone"]), joins=["tablet"]).done()
+    elsewhere = start("restored in another log, the same lines", True, ID["log2"])
+    assert elsewhere.digests == start("before the restore").digests
+    yield elsewhere.checkpoint().done()
     h = start("restored, with a line too many", True)
     then = {"lines": len(h.digests) - 1, "digest": h.digests[-1]}
     h.post(agent("spy", "ada", "box", ["desk"]), joins=["box"])
     yield h.checkpoint("checkpoint", **then).post(revocation(["organisation"], device="box"), leaves=["box"]).checkpoint().done()
     h = start("restored, with a line missing", True)
-    yield h.checkpoint("checkpoint", lines=7).checkpoint("checkpoint", digest=ORG).checkpoint("checkpoint", lines=5, digest=h.digests[5]).done()
+    yield h.checkpoint("checkpoint", lines=6).checkpoint("checkpoint", digest=ORG).checkpoint("checkpoint", lines=4, digest=h.digests[4]).done()
     yield start("a checkpoint with nothing to close").checkpoint().post(agent("bot", "ada", "laptop", ["desk"]), joins=["laptop"]).done()
 
     ok = agent("helper", "ada", "box", ["desk"])
@@ -884,8 +897,8 @@ def directory_cases():
                 (revocation(["organisation"], agent="eve"), "absent", {"sign": ["desk/authority"]}),
                 (b"[]", "framing", {"payload": [b64(fields("agora.directory/0", b"[]") + b"rest")]}),
                 (revocation(["organisation"], agent="bot"), "ok", {"leaves": ["server"]}), spare(agent("bot", "ada", "phone", ["desk"]), "taken"),
-                (revocation(["organisation"], person="cyr"), "ok", {"leaves": ["cyr desk"]}),
-                spare(device("cyr", "server", ["phone", "bob desk"], recovery="cyr/code 2"), "taken"), (device("cyr", "tablet", ["phone", "bob desk"], recovery="cyr/code"), "taken"))
+                (revocation(["organisation"], person="ada"), "ok", {"leaves": ["desk", "phone"]}),
+                spare(device("ada", "server", two, recovery="ada/code 3"), "taken"), (device("ada", "tablet", two, recovery="ada/code"), "taken"))
 
 
 def case(names, name, extra, doc, verdict, blind=None, reads_as=None):
