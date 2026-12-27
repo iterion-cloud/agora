@@ -54,7 +54,8 @@ could tell, which is not to say that the relay is late.
 
 A server that lags behind the one that took an entry is asked again for a second. Pages may be of
 any size, and lists in any order. But a wait with nothing to say lasts `wait_seconds`, and one
-with something to say answers within half of that, or two seconds.
+with something to say answers within half of that, or two seconds. The reader that times it may
+be sent to a server that lags: a wait that is late by less than that second can pass.
 
 ## What it cannot see
 
