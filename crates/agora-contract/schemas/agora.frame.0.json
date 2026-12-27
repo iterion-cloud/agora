@@ -1,0 +1,40 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/iterion-cloud/agora/main/crates/agora-contract/schemas/agora.frame.0.json",
+  "title": "agora.frame/0",
+  "description": "The header of a frame, one definition per kind of entry. An unknown field is ignored, and signed all the same. docs/frame.md holds the frame around it and the rules between positions.",
+  "$defs": {
+    "Id": { "type": "string", "pattern": "^[0-9a-f]{32}$" },
+    "Digest": { "type": "string", "pattern": "^[0-9a-f]{96}$" },
+    "EntryNumber": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+    "Point": {
+      "description": "One entry of a log, and the digest of the log up to it.",
+      "type": "object",
+      "required": ["number", "digest"],
+      "properties": { "number": { "$ref": "#/$defs/EntryNumber" }, "digest": { "$ref": "#/$defs/Digest" } },
+      "additionalProperties": false
+    },
+    "Plain": {
+      "type": "object",
+      "required": ["directory"],
+      "properties": { "directory": { "$ref": "#/$defs/Point" } }
+    },
+    "Note": { "$ref": "#/$defs/Plain" },
+    "Change": { "$ref": "#/$defs/Plain" },
+    "Checkpoint": { "$ref": "#/$defs/Plain" },
+    "Welcome": {
+      "type": "object",
+      "required": ["directory", "to", "change"],
+      "properties": {
+        "directory": { "$ref": "#/$defs/Point" },
+        "to": { "type": "array", "items": { "$ref": "#/$defs/Id" }, "minItems": 1, "uniqueItems": true },
+        "change": { "$ref": "#/$defs/Point" }
+      }
+    },
+    "Revocation": {
+      "type": "object",
+      "required": ["directory", "statement"],
+      "properties": { "directory": { "$ref": "#/$defs/Point" }, "statement": { "$ref": "#/$defs/EntryNumber" } }
+    }
+  }
+}

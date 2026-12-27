@@ -493,6 +493,119 @@ def claim_cases():
         yield {"name": f"claims, {name}", "of": job, "log": out}
 
 
+# --- agora.frame/0 ---------------------------------------------------------
+
+DIRECTORY = {"number": 9, "digest": hashlib.sha384(b"directory").hexdigest()}
+PLAIN = {"directory": DIRECTORY}
+WELCOME = {"directory": DIRECTORY, "to": [ID["device"], ID["device2"]], "change": {"number": 1, "digest": DIGESTS[1]}}
+REVOCATION = {"directory": DIRECTORY, "statement": 7}
+PRIVATE, WELCOMES = bytes([0, 1, 0, 2]), bytes([0, 1, 0, 3])
+MARK = {"byte": 7, "times": 4627}
+
+
+def header_cases():
+    ok, bad = "ok", "header"
+    for of, whole in (("Note", PLAIN), ("Change", PLAIN), ("Checkpoint", PLAIN), ("Welcome", WELCOME), ("Revocation", REVOCATION)):
+        name = f"header of a {of.lower()}"
+        yield name, of, whole, ok
+        yield f"{name}, field of a later version", of, {**whole, "later": {"x": 1}}, ok, None, whole
+        yield f"{name}, a field given twice", of, '{"directory":1,%s' % json.dumps(whole)[1:], bad, TWICE
+        yield f"{name}, as an array", of, list(whole.values()), bad
+        yield f"{name}, directory never read", of, with_(whole, directory__number=0), bad
+        yield f"{name}, unknown field in the position", of, with_(whole, directory__log=ID["log"]), bad
+        for at, how, doc in damaged(whole): yield f"{name}, {at or 'the document'} {how}", of, doc, bad
+    n = "header of a note"
+    yield f"{n}, largest directory number", "Note", with_(PLAIN, directory__number=SAFE), ok
+    yield f"{n}, directory number above 2^53 - 1", "Note", with_(PLAIN, directory__number=SAFE + 1), bad
+    yield f"{n}, short digest", "Note", with_(PLAIN, directory__digest=DIRECTORY["digest"][:-1]), bad
+    w = "header of a welcome"
+    yield f"{w}, for a device in capitals", "Welcome", with_(WELCOME, to=["A" + ID["device"][1:]]), bad
+    yield f"{w}, for nobody", "Welcome", with_(WELCOME, to=[]), bad
+    yield f"{w}, for one device", "Welcome", with_(WELCOME, to=[ID["device"]]), ok
+    yield f"{w}, for a device given twice", "Welcome", with_(WELCOME, to=[ID["device"], ID["device2"], ID["device"]]), bad
+    yield f"{w}, unknown field in the change", "Welcome", with_(WELCOME, change__log=ID["log"]), bad
+    yield f"{w}, change zero", "Welcome", with_(WELCOME, change__number=0), bad
+    r = "header of a revocation"
+    yield f"{r}, statement zero", "Revocation", with_(REVOCATION, statement=0), bad
+    yield f"{r}, the last statement read", "Revocation", with_(REVOCATION, statement=9), ok
+    yield f"{r}, a statement not read yet", "Revocation", with_(REVOCATION, statement=10), "position", "a schema does not compare two fields"
+
+
+def bound(log, e, *rest):
+    return fields("agora.frame/0 entry", log.encode(), e["device"].encode(), e["request"].encode(), e["kind"].encode(),
+                  e["cites"]["number"], bytes.fromhex(e["cites"]["digest"]), *rest)
+
+
+def frame_cases():
+    """Whole entries. A payload is a list of pieces, to spare the file the bytes
+    of a signature: base64, or one byte repeated. `signed` is what the
+    signature covers, or what the note is bound to."""
+    compact = lambda h: json.dumps(h, separators=(",", ":")).encode()
+    contents = {"note": PRIVATE + b"note", "change": PRIVATE + b"commit", "welcome": WELCOMES + b"welcome", "revocation": b"", "checkpoint": b""}
+    headers = {"note": PLAIN, "change": PLAIN, "welcome": WELCOME, "revocation": REVOCATION, "checkpoint": PLAIN}
+
+    def one(name, kind, verdict="ok", header=None, content=None, cites=2, number=5, pieces=None, data=None, log=ID["log"], signature=MARK, label="agora.frame/0", rewritten=None):
+        header = compact(headers[kind]) if header is None else header
+        content = contents.get(kind, b"") if content is None else content
+        e = {"number": number, "time": 1798300005, "device": ID["device"], "request": ID["request"], "kind": kind,
+             "cites": {"number": cites, "digest": DIGESTS[cites]}}
+        size = signature["times"] if signature else 0
+        e["payload"] = pieces if pieces is not None else [b64(content)] if kind == "note" else [
+            b64(fields(label, header, content) + size.to_bytes(8, "big"))] + ([signature] if size else [])
+        out = {"name": f"frame, {name}", "log": ID["log"], "entry": e, "verdict": verdict}
+        if kind == "note": out["data"] = b64(bound(log, e, header) if data is None else data(e, header))
+        if verdict == "ok":
+            out |= {"header": rewritten or json.loads(header), "content": b64(content), "same_bytes": rewritten is None,
+                    "signed": b64(bound(log, e, header) if kind == "note" else bound(log, e, header, content))}
+        return out
+
+    for k in headers: yield one(k, k)
+    spaced = json.dumps({**PLAIN, "later": 1}, indent=1).encode()
+    for k in ("change", "note"): yield one(f"{k}, header with spaces and a later field", k, header=spaced, rewritten=PLAIN)
+    yield one("statement", "statement", "kind", header=compact(PLAIN))
+    yield one("statement that cites itself", "statement", "kind", header=compact(PLAIN), cites=5)
+    for k in ("checkpoint", "note"):
+        yield one(f"{k} that cites the entry before it", k, cites=4)
+        yield one(f"{k} that cites itself", k, "position", cites=5)
+        yield one(f"{k} that cites a later entry", k, "position", cites=6)
+        yield one(f"{k} that cites the empty log", k, cites=0)
+    yield one("welcome after the change it cites", "welcome", cites=1)
+    yield one("welcome after another change than the one it cites", "welcome", "position", cites=1, header=compact(with_(WELCOME, change__digest=DIGESTS[2])))
+    yield one("welcome after a change its author had not read", "welcome", "position", cites=1, header=compact(with_(WELCOME, change={"number": 2, "digest": DIGESTS[2]})))
+    yield one("revocation by a statement its author had not read", "revocation", "position", header=compact(with_(REVOCATION, statement=10)))
+    for k in ("change", "note"): yield one(f"{k} without its directory", k, "header", header=b"{}")
+    yield one("change whose header is not JSON", "change", "header", header=b"\xff")
+
+    yield one("another version", "change", "format", label="agora.frame/1")
+    yield one("another version with other fields", "change", "format", pieces=[b64(fields("agora.frame/1", b"x"))])
+    yield one("another version, then anything", "change", "format", pieces=[b64(fields("agora.frame/1") + b"x")])
+    yield one("another format", "change", "framing", label="agora.message/0")
+    yield one("a bare message", "change", "framing", pieces=[b64(contents["change"])])
+    yield one("a length past the end", "change", "framing", pieces=[b64((2**64 - 1).to_bytes(8, "big") + b"agora.frame/0")])
+    whole = fields("agora.frame/0", compact(PLAIN), contents["change"]) + (4627).to_bytes(8, "big")
+    yield one("a signature one byte short of its length", "change", "framing", pieces=[b64(whole), {"byte": 7, "times": 4626}])
+    yield one("a byte after the signature", "change", "framing", pieces=[b64(whole), {"byte": 7, "times": 4628}])
+    yield one("no signature field", "change", "framing", pieces=[b64(fields("agora.frame/0", compact(PLAIN), contents["change"]))])
+    for name, n in (("empty signature", 0), ("signature of 4626 bytes", 4626), ("signature of 4628 bytes", 4628)):
+        yield one(name, "change", "signature", signature={"byte": 7, "times": n})
+
+    yield one("change that is a public message", "change", "content", content=bytes([0, 1, 0, 1]) + b"commit")
+    yield one("change that is a welcome", "change", "content", content=contents["welcome"])
+    yield one("change without content", "change", "content", content=b"")
+    yield one("change of another MLS version", "change", "content", content=bytes([0, 2, 0, 2]) + b"commit")
+    yield one("welcome that is a change", "welcome", "content", content=contents["change"])
+    for k in ("revocation", "checkpoint"): yield one(f"{k} with content", k, "content", content=contents["change"])
+    yield one("note that is a public message", "note", "content", content=bytes([0, 1, 0, 1]) + b"note")
+
+    yield one("note encrypted for another log", "note", "bound", log=ID["log2"])
+    for name, change in (("device", {"device": ID["device2"]}), ("request", {"request": "0" * 32}), ("kind", {"kind": "change"}),
+                         ("number cited", {"cites": {"number": 3, "digest": DIGESTS[2]}}), ("digest cited", {"cites": {"number": 2, "digest": DIGESTS[3]}})):
+        yield one(f"note encrypted for another {name}", "note", "bound", data=lambda e, h, change=change: bound(ID["log"], {**e, **change}, h))
+    yield one("note bound to nothing", "note", "bound", data=lambda e, h: b"")
+    yield one("note without a header", "note", "bound", data=lambda e, h: bound(ID["log"], e))
+    yield one("note with a field after its header", "note", "bound", data=lambda e, h: bound(ID["log"], e, h, b"x"))
+
+
 def case(names, name, extra, doc, verdict, blind=None, reads_as=None):
     """`reads_as` is what a reader keeps of a document that holds more than it
     knows. Without it, a reader keeps everything."""
@@ -512,9 +625,11 @@ def files():
     n = set(); cursors = [{"name": name, "after": after, "saw": saw or after, "pages": [{"page": p, "verdict": v, "then": then} for p, v, then in pages]}
                         for name, after, saw, pages in cursor_cases()]
     n = set(); message = [case(n, x[0], {"author": x[1]}, x[2], *x[3:]) for x in message_cases()]
+    n = set(); headers = [case(n, x[0], {"type": x[1]}, x[2], *x[3:]) for x in header_cases()]
+    frames = list(frame_cases()); assert len({f["name"] for f in frames}) == len(frames)
     chain_ = {"log": ID["log"], "origin": origin, "entries": ENTRIES, "digests": DIGESTS[1:]}
     return {"relay.json": relay, "cursors.json": cursors, "chain.json": chain_, "message.json": message, "introductions.json": list(line_cases()),
-            "tidy.json": list(tidy_cases()), "claims.json": list(claim_cases())}
+            "tidy.json": list(tidy_cases()), "claims.json": list(claim_cases()), "frame-headers.json": headers, "frames.json": frames}
 
 
 def main():

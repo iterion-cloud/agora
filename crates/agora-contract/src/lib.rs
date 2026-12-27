@@ -6,6 +6,7 @@
 
 pub mod claims;
 mod encode;
+pub mod frame;
 pub mod ids;
 mod json;
 pub mod message;

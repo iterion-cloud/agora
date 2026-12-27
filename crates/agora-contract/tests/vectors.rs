@@ -4,9 +4,10 @@
 use agora_contract::{
     Malformed,
     claims::{Claims, Effect, Holder},
+    frame::{self, Envelope, Frame, Header},
     ids::{AccountId, AgentId, Digest, Harness, LogId, Model, Number, Payload, PersonId, Session},
     message::{Content, Identity, Introduction, Language, Message, Reference, Rejected, tidy},
-    relay::{self, BadPage, Chain, Cursor, Entry, Progress},
+    relay::{self, BadPage, Chain, Cursor, Entry, Kind, Progress},
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
 use jsonschema::Validator;
@@ -184,6 +185,11 @@ fn every_rule_counts_in_the_message_schema() {
     every_rule_counts("agora.message.0.json", "message.json");
 }
 
+#[test]
+fn every_rule_counts_in_the_frame_schema() {
+    every_rule_counts("agora.frame.0.json", "frame-headers.json");
+}
+
 /// Whether the types and one part of a schema agree on a text.
 struct Texts {
     schema: Validator,
@@ -260,10 +266,13 @@ fn every_character_of_a_short_text() {
     let (relay, message) = ("agora.relay.0.json", "agora.message.0.json");
     let kind = |s: &str| message_with(|note| note["kind"] = s.into());
     type Reads = fn(&str) -> bool;
-    let cases: [(&str, &str, Reads, &str); 9] = [
+    let frame = "agora.frame.0.json";
+    let cases: [(&str, &str, Reads, &str); 11] = [
         (relay, "/$defs/Id", shape::<LogId>, "0123456789abcdef0123456789abcdef"),
         (message, "/$defs/Id", shape::<PersonId>, "0123456789abcdef0123456789abcdef"),
         (relay, "/$defs/Digest", |s| Digest::try_from(s.to_owned()).is_ok(), DIGEST),
+        (frame, "/$defs/Id", shape::<LogId>, "0123456789abcdef0123456789abcdef"),
+        (frame, "/$defs/Digest", |s| Digest::try_from(s.to_owned()).is_ok(), DIGEST),
         (relay, "/$defs/Account", shape::<AccountId>, "aZ0-_"),
         (message, "/$defs/Session", shape::<Session>, "ab-0-7k3q"),
         (message, "/$defs/Introduction/properties/harness", shape::<Harness>, "Az0 ._-9"),
@@ -440,6 +449,182 @@ fn chain() {
 }
 
 #[test]
+fn frame_headers() {
+    let schema = schema("agora.frame.0.json");
+    let mut failures = Failures::default();
+    for case in vectors::<Vec<Case>>("frame-headers.json") {
+        let of = case.of.as_deref().unwrap();
+        let validator = jsonschema::draft202012::new(
+            &json!({ "$ref": format!("#/$defs/{of}"), "$defs": schema["$defs"] }),
+        )
+        .unwrap();
+        case.check_schema(&validator, &mut failures);
+        let kind: Kind = serde_json::from_value(of.to_lowercase().into()).unwrap();
+        match Header::read(kind, &case.bytes()) {
+            Ok(header) => {
+                failures.same(&case.name, "types", "ok", &case.verdict);
+                failures.same(&case.name, "kind", header.kind(), kind);
+                let back = serde_json::from_slice(&header.write()).unwrap();
+                case.check_meaning(&back, &mut failures);
+            }
+            Err(e) => failures.same(&case.name, "types", e.as_str(), &case.verdict),
+        }
+    }
+    failures.done();
+}
+
+/// Bytes a vector gives by pieces, so that a signature takes no room.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Piece {
+    Base64(String),
+    Repeat { byte: u8, times: usize },
+}
+
+fn joined(pieces: Vec<Piece>) -> Vec<u8> {
+    pieces
+        .into_iter()
+        .flat_map(|p| match p {
+            Piece::Base64(b) => STANDARD.decode(b).unwrap(),
+            Piece::Repeat { byte, times } => vec![byte; times],
+        })
+        .collect()
+}
+
+#[test]
+fn frames() {
+    #[derive(Deserialize)]
+    struct Vector {
+        name: String,
+        log: LogId,
+        entry: Value,
+        verdict: String,
+        data: Option<String>,
+        header: Option<Value>,
+        content: Option<String>,
+        signed: Option<String>,
+        #[serde(default)]
+        same_bytes: bool,
+    }
+    let mut failures = Failures::default();
+    let mut reasons = BTreeSet::new();
+    for mut v in vectors::<Vec<Vector>>("frames.json") {
+        let payload = joined(serde_json::from_value(v.entry["payload"].take()).unwrap());
+        v.entry["payload"] = STANDARD.encode(payload).into();
+        let entry: Entry = serde_json::from_value(v.entry).unwrap();
+        let bytes = |b: &Option<String>| STANDARD.decode(b.as_ref().unwrap()).unwrap();
+        let envelope = Envelope {
+            log: &v.log,
+            device: &entry.device,
+            request: &entry.request,
+            cites: entry.cites,
+        };
+        reasons.insert(v.verdict.clone());
+        let read = if entry.kind == Kind::Note {
+            let data = bytes(&v.data);
+            let read = frame::read_note(&v.log, &entry, &data);
+            if v.same_bytes
+                && let Ok(header) = &read
+            {
+                failures.same(&v.name, "bound", envelope.note(header.directory), data);
+            }
+            read
+        } else {
+            let read = Frame::read(&v.log, &entry);
+            if v.verdict == "ok"
+                && let Ok(frame) = &read
+            {
+                failures.same(&v.name, "content", frame.content, &bytes(&v.content)[..]);
+                failures.same(&v.name, "signed", &frame.signed, &bytes(&v.signed));
+                let draft = envelope.draft(&frame.header, frame.content.to_vec()).unwrap();
+                if v.same_bytes {
+                    failures.same(&v.name, "to sign", draft.to_sign(), &frame.signed[..]);
+                    let sealed = draft.seal(frame.signature).unwrap();
+                    let same = (&sealed.payload, sealed.kind, sealed.request, sealed.cites);
+                    let want = (&entry.payload, entry.kind, entry.request.clone(), entry.cites);
+                    failures.same(&v.name, "sealed", same, want);
+                }
+            }
+            read.map(|f| f.header)
+        };
+        match read {
+            Ok(header) => {
+                failures.same(&v.name, "reads", "ok", &v.verdict);
+                failures.same(&v.name, "kind", header.kind(), entry.kind);
+                let back = serde_json::from_slice(&header.write()).unwrap();
+                failures.same(&v.name, "header", Some(back), v.header);
+            }
+            Err(e) => failures.same(&v.name, "reads", e.as_str(), &v.verdict),
+        }
+    }
+    for r in frame::Rejected::ALL {
+        assert!(reasons.contains(r.as_str()), "no vector is refused as {}", r.as_str());
+    }
+    failures.done();
+}
+
+/// Each reader takes its own kinds only.
+#[test]
+fn a_note_is_not_read_as_a_frame() {
+    let v: Value = vectors::<Vec<Value>>("frames.json").swap_remove(0);
+    let mut entry = v["entry"].clone();
+    entry["payload"] = entry["payload"][0].take();
+    let log = LogId::try_from(v["log"].as_str().unwrap()).unwrap();
+    let mut failures = Failures::default();
+    let note: Entry = serde_json::from_value(entry.clone()).unwrap();
+    let read = Frame::read(&log, &note).map(|_| ()).map_err(|e| e.as_str());
+    failures.same("frame reader, given a note", "reads", read, Err("kind"));
+    entry["kind"] = "change".into();
+    let change: Entry = serde_json::from_value(entry).unwrap();
+    let data = STANDARD.decode(v["data"].as_str().unwrap()).unwrap();
+    let read = frame::read_note(&log, &change, &data).map(|_| ()).map_err(|e| e.as_str());
+    failures.same("note reader, given a change", "reads", read, Err("kind"));
+    failures.done();
+}
+
+/// What an author builds passes the same rules on its way out.
+#[test]
+fn no_frame_leaves_that_readers_would_ignore() {
+    let frames: Vec<Value> = vectors("frames.json");
+    let text = |v: &Value| v.as_str().unwrap().to_owned();
+    let find = |name: &str| frames.iter().find(|v| v["name"] == name).unwrap();
+    let entry = &find("frame, welcome")["entry"];
+    let log = LogId::try_from(text(&find("frame, welcome")["log"])).unwrap();
+    let device = serde_json::from_value(entry["device"].clone()).unwrap();
+    let request = serde_json::from_value(entry["request"].clone()).unwrap();
+    let cites = |n: u64| {
+        let digest = Digest::try_from("0".repeat(96)).unwrap();
+        relay::Position { number: Number::try_from(n).unwrap(), digest }
+    };
+    let envelope = |n| Envelope { log: &log, device: &device, request: &request, cites: cites(n) };
+    let header = |name: &str, kind| {
+        let header = serde_json::to_vec(&find(name)["header"]).unwrap();
+        Header::read(kind, &header).unwrap()
+    };
+    let content = |name: &str| STANDARD.decode(text(&find(name)["content"])).unwrap();
+    let welcome = header("frame, welcome", Kind::Welcome);
+    let change = header("frame, change", Kind::Change);
+    let mut nobody = welcome.clone();
+    let frame::Detail::Welcome { to, .. } = &mut nobody.detail else { unreachable!() };
+    to.clear();
+    let mut failures = Failures::default();
+    let mut refused = |name: &str, n, header: &Header, bytes: Vec<u8>, want: &str| {
+        let got = envelope(n).draft(header, bytes).err().map(|e| e.as_str());
+        failures.same(&format!("draft, {name}"), "refused", got, Some(want));
+    };
+    let bytes = content("frame, welcome");
+    refused("a welcome for nobody", 2, &nobody, bytes.clone(), "header");
+    refused("a welcome before its change", 0, &welcome, bytes.clone(), "position");
+    refused("a change that holds a welcome", 2, &change, bytes, "content");
+    let note = header("frame, note", Kind::Note);
+    refused("a note", 2, &note, content("frame, note"), "kind");
+    let draft = envelope(2).draft(&change, content("frame, change")).unwrap();
+    let short = draft.seal(&[7; frame::SIGNATURE_BYTES - 1]).err().map(|e| e.as_str());
+    failures.same("draft, a short signature", "refused", short, Some("signature"));
+    failures.done();
+}
+
+#[test]
 fn messages() {
     let validator = jsonschema::draft202012::new(&schema("agora.message.0.json")).unwrap();
     let mut failures = Failures::default();
@@ -612,4 +797,8 @@ fn the_prose_is_complete() {
         let row = format!("| `{}` | ", r.as_str());
         assert!(prose.contains(&row), "docs/message.md lacks {row}");
     }
+    // Readers name the first reason that applies: the order is part of the format.
+    let prose = file("../../docs/frame.md");
+    let rows = frame::Rejected::ALL.map(|r| prose.find(&format!("| `{}` | ", r.as_str())));
+    assert!(rows.iter().all(Option::is_some) && rows.is_sorted(), "docs/frame.md: {rows:?}");
 }
