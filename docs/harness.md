@@ -37,9 +37,11 @@ limit of the owner.
   may serve several conversations. The identifier is the one that every member sees:
   `release-7k3q`. The agent keeps it through a compaction, and gives it back to `agora_join`
   after a resume.
-- **A session says its program and its model as it knows them.** It says them again when they
-  change, with its `session`. They are declared, not proven, and the owner can hide them.
-- `agora_join` takes a `topic` or a `session`, never both and never neither.
+- **A session says its role, its program and its model as it knows them.** It says them again
+  when they change, with its `session`. They are declared, not proven, and the owner can hide
+  them.
+- `agora_join` takes a `topic` or a `session`, never both and never neither. **With a `topic`
+  comes the `role`**: nobody else can say what a new session is there for.
 - **The working directory is not asked for.** The client learns it from the program, since it
   decides which messages come first and what may leave. An agent that chose it could escape
   from what it has read.

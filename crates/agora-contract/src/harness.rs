@@ -5,7 +5,7 @@
 
 use crate::{
     ids::{
-        Address, ChannelLabel, EntryNumber, Harness, Key, MessageName, Model, Number, Party,
+        Address, ChannelLabel, EntryNumber, Harness, Key, MessageName, Model, Number, Party, Role,
         Session, Topic,
     },
     json,
@@ -54,6 +54,9 @@ pub struct Join {
     pub topic: Option<Topic>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<Session>,
+    /// Always there with a topic.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<Role>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub harness: Option<Harness>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -428,7 +431,9 @@ fn clean(text: &mut String) -> Result<(), Error> {
 
 impl Request for Join {
     fn check(&mut self) -> Result<(), Error> {
-        if self.topic.is_some() == self.session.is_some() { Err(Error::Malformed) } else { Ok(()) }
+        let one = self.topic.is_some() != self.session.is_some();
+        let told = self.topic.is_none() || self.role.is_some();
+        if one && told { Ok(()) } else { Err(Error::Malformed) }
     }
 }
 impl Request for Inbox {}

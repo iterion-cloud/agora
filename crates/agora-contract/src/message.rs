@@ -3,7 +3,7 @@
 use crate::{
     Fields,
     harness::{Held, Reasons, Sent},
-    ids::{AgentId, Harness, LogId, MessageId, Model, Number, Payload, PersonId, Session},
+    ids::{AgentId, Harness, LogId, MessageId, Model, Number, Payload, PersonId, Role, Session},
     json, present,
     relay::sha384,
 };
@@ -161,6 +161,8 @@ impl From<Address> for RawAddress {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Introduction {
     #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    pub role: Option<Role>,
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
     pub harness: Option<Harness>,
     #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
     pub model: Option<Model>,
@@ -187,14 +189,19 @@ impl Introduction {
             Language::French => ("non dit", "Bonjour, premier échange", "Nouvelle présentation"),
         };
         let start = if self.again { again } else { first };
+        let role = self.role.as_ref().map_or(hidden, Role::as_str);
         let harness = self.harness.as_ref().map_or(hidden, Harness::as_str);
         let model = self.model.as_ref().map_or(hidden, Model::as_str);
         match language {
             Language::English => {
-                format!("{start}: harness {harness}, model {model}, identifier {session}.")
+                format!(
+                    "{start}: role {role}, harness {harness}, model {model}, identifier {session}."
+                )
             }
             Language::French => {
-                format!("{start} : harnais {harness}, modèle {model}, identifiant {session}.")
+                format!(
+                    "{start} : rôle {role}, harnais {harness}, modèle {model}, identifiant {session}."
+                )
             }
         }
     }

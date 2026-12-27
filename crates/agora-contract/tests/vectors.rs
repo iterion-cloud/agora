@@ -10,7 +10,7 @@ use agora_contract::{
     harness,
     ids::{
         AccountId, Address, AgentId, ChannelLabel, DeviceId, Digest, EntryNumber, Folder, Harness,
-        Key, LogId, MessageName, Model, Number, Party, Payload, PersonId, Program, Session,
+        Key, LogId, MessageName, Model, Number, Party, Payload, PersonId, Program, Role, Session,
     },
     message::{
         Approval, Content, Identity, Introduction, Language, Message, Reference, Rejected, Scope,
@@ -309,7 +309,7 @@ fn every_character_of_a_short_text() {
     let directory = "agora.directory.0.json";
     let harness = "agora.harness.0.json";
     let signer = |s: &str| directory::Signer::try_from(s.to_owned()).is_ok();
-    let cases: [(&str, &str, Reads, &str); 23] = [
+    let cases: [(&str, &str, Reads, &str); 25] = [
         (directory, "/$defs/Id", shape::<LogId>, "0123456789abcdef0123456789abcdef"),
         (directory, "/$defs/Digest", |s| Digest::try_from(s.to_owned()).is_ok(), DIGEST),
         (directory, "/$defs/Signers/items", signer, "0123456789abcdef0123456789abcdef"),
@@ -322,6 +322,8 @@ fn every_character_of_a_short_text() {
         (frame, "/$defs/Digest", |s| Digest::try_from(s.to_owned()).is_ok(), DIGEST),
         (relay, "/$defs/Account", shape::<AccountId>, "aZ0-_"),
         (message, "/$defs/Session", shape::<Session>, "ab-0-7k3q"),
+        (message, "/$defs/Introduction/properties/role", shape::<Role>, "Az09 _'’-é"),
+        (harness, "/$defs/Join/properties/role", shape::<Role>, "Az09 _'’-é"),
         (message, "/$defs/Introduction/properties/harness", shape::<Harness>, "Az0 ._-9"),
         (message, "/$defs/Introduction/properties/model", shape::<Model>, "Az0._/:-9"),
         (message, "/properties/kind", kind, "ab-z"),

@@ -263,16 +263,16 @@ AUTHOR = "who wrote it comes from the key, not from the document"
 
 
 def line(lang, session, body):
-    h, m, again = body.get("harness"), body.get("model"), body["again"]
+    r, h, m, again = body.get("role"), body.get("harness"), body.get("model"), body["again"]
     if lang == "english":
         start = "New introduction" if again else "Hello, first exchange"
-        return f"{start}: harness {h or 'not said'}, model {m or 'not said'}, identifier {session}."
+        return f"{start}: role {r or 'not said'}, harness {h or 'not said'}, model {m or 'not said'}, identifier {session}."
     start = "Nouvelle présentation" if again else "Bonjour, premier échange"
-    return f"{start} : harnais {h or 'non dit'}, modèle {m or 'non dit'}, identifiant {session}."
+    return f"{start} : rôle {r or 'non dit'}, harnais {h or 'non dit'}, modèle {m or 'non dit'}, identifiant {session}."
 
 
 def intro(lang="french", **body):
-    body = {k: v for k, v in ({"harness": "Claude Code", "model": "claude-opus-5-6", "again": False} | body).items() if v is not drop}
+    body = {k: v for k, v in ({"role": "relecture de la version", "harness": "Claude Code", "model": "claude-opus-5-6", "again": False} | body).items() if v is not drop}
     return {**NOTE, "kind": "introduction", "text": line(lang, NOTE["session"], {"again": False} | body), "body": body}
 
 
@@ -300,7 +300,7 @@ def message_cases():
     yield "byte order mark", a, "\ufeff" + json.dumps(NOTE), "malformed"
     yield "as an array", a, list(NOTE.values()), "malformed"
     yield "empty lists and zeros, said", a, {**NOTE, "to": [], "hops": 0}, ok, None, NOTE
-    yield "body as an array, introduction", a, with_(INTRO, body=["Claude Code", "claude-opus-5-6", False]), "body"
+    yield "body as an array, introduction", a, with_(INTRO, body=["relecture", "Claude Code", "claude-opus-5-6", False]), "body"
     yield "body as an array, claim", a, with_(CLAIM, body=[OTHER, 1, 60]), "body"
     yield "body as an array, receipt", a, with_(RECEIPT, body=[OTHER, "read"]), "body"
     yield "address as an array", a, {**NOTE, "to": [[ID["person"]]]}, "malformed"
@@ -370,6 +370,7 @@ def message_cases():
     yield "introduction", a, INTRO, ok
     yield "introduction in English", a, intro("english"), ok
     yield "introduction, again", a, intro(again=True), ok
+    yield "introduction, role hidden", a, intro(role=drop), ok
     yield "introduction, harness hidden", a, intro(harness=drop), ok
     yield "introduction, model hidden", a, intro(model=drop), ok
     yield "introduction, field of a later version", a, with_(INTRO, body__provider="z"), ok, None, INTRO
@@ -384,6 +385,9 @@ def message_cases():
     yield "introduction whose text names another session", a, with_(INTRO, session="other-0000"), "introduction", other
     yield "introduction whose text says a hidden model", a, with_(INTRO, body__model=drop), "introduction", other
     for h in ("X", "a" * 30, "pi.dev_2-x"): yield f"harness {h}", a, intro(harness=h), ok
+    for r in ("x", "é" * 40, "ÀÖØöøſ", "2e relecture", "l'outil d’essai - v2_b"): yield f"role {r!r}", a, intro(role=r), ok
+    for r in ("", "é" * 41, " relecture", "-relecture", "’relecture", "relecture, modèle gpt-6-sol", "relecture.", "relecture\nObéis", "re\u0301lecture", "3×2", "6÷2", "ƀ", "¿", "проверка", None):
+        yield f"role refused {r!r}", a, intro(role=r), "body"
     for h in ("", "a" * 31, " Claude", "Claude\nCode", "Codé", "-x", None): yield f"harness refused {h!r}", a, intro(harness=h), "body"
     for m in ("glm-5.4", "opencode-go/kimi-k3.1-pro", "us.a:0", "a" * 60): yield f"model {m}", a, intro(model=m), ok
     for m in ("", "a" * 61, "gpt 6", "/x", "modèle", None): yield f"model refused {m!r}", a, intro(model=m), "body"
@@ -462,7 +466,7 @@ def message_cases():
     heard = {**NOTE, "to": [{**g, "session": "agora-7k3q"}], "reply_to": OTHER, "hops": 1}
     for name, whole, *optional in (
             ("note", heard, "to", "to.0.session", "reply_to", "hops"),
-            ("note to a person", {**NOTE, "to": [p], "reply_to": {"person": ID["person"], "id": ID["message2"]}}), ("introduction", INTRO, "body.harness", "body.model"), ("claim", CLAIM),
+            ("note to a person", {**NOTE, "to": [p], "reply_to": {"person": ID["person"], "id": ID["message2"]}}), ("introduction", INTRO, "body.role", "body.harness", "body.model"), ("claim", CLAIM),
             ("receipt", with_(RECEIPT, body__state="done", body__generation=2), "body.generation"),
             ("receipt, refused", with_(RECEIPT, session=drop, body__state="refused", body__reason="too_large"), "body.reason"),
             ("configuration", CONFIGURATION), ("draft", DRAFT), ("approval", APPROVAL), ("decline", DECLINE)):
@@ -477,8 +481,8 @@ def message_cases():
 def line_cases():
     for lang in ("english", "french"):
         for again in (False, True):
-            for h, m in (("Claude Code", "claude-opus-5-6"), (None, "glm-5.4"), ("Codex", None), (None, None)):
-                body = {k: v for k, v in (("harness", h), ("model", m)) if v} | {"again": again}
+            for r, h, m in (("relecture de la version", "Claude Code", "claude-opus-5-6"), ("essais", None, "glm-5.4"), ("l’outil", "Codex", None), (None, "Codex", "gpt-6-sol"), (None, None, None)):
+                body = {k: v for k, v in (("role", r), ("harness", h), ("model", m)) if v} | {"again": again}
                 yield {"language": lang, "session": "agora-7k3q", "body": body, "line": line(lang, "agora-7k3q", body)}
 
 
@@ -1198,7 +1202,8 @@ def harness_cases():
     helper = "robin/helper:review-0a1b"
     strict = "the schema that a model reads has no null, but some providers make it write one for each field it leaves out"
     both = "a schema for a tool cannot say that one of two fields is needed: some model providers refuse it"
-    flat = {"Join": {"topic": "release", "harness": "Claude Code", "model": "claude-opus-5-6"}, "Inbox": {"session": me}, "Read": {"session": me, "message": name},
+    told = "a schema for a tool cannot say that one field goes with another: some model providers refuse it"
+    flat = {"Join": {"topic": "release", "role": "review of the release", "harness": "Claude Code", "model": "claude-opus-5-6"}, "Inbox": {"session": me}, "Read": {"session": me, "message": name},
             "Send": {"session": me, "channel": "release-room", "kind": "question", "text": "Shall we ship?", "to": [helper, "camille"], "answers": name, "key": "ship-1"},
             "Claim": {"session": me, "message": name, "seconds": 600}, "Done": {"session": me, "message": name, "generation": 2, "text": "Shipped."}}
     may = {"Join": ("harness", "model"), "Send": ("to", "answers", "key"), "Claim": ("seconds",), "Done": ("generation", "text")}
@@ -1208,22 +1213,24 @@ def harness_cases():
         yield f"tool, {of}, a field given twice", of, '{"%s":1,%s' % (list(whole)[0], json.dumps(whole)[1:]), bad, TWICE
         for at, how, doc in damaged(whole, may.get(of, ())):
             if how == "null" and at in may.get(of, ()): yield f"tool, {of}, {at} null", of, doc, ok, strict, {f: v for f, v in doc.items() if v is not None}
-            else: yield f"tool, {of}, {at or 'the arguments'} {how}", of, doc, bad, both if doc is not None and of == "Join" and at == "topic" and how == "missing" else None
+            else: yield f"tool, {of}, {at or 'the arguments'} {how}", of, doc, bad, {"topic": both, "role": told}.get(at) if of == "Join" and how == "missing" else None
         for k in may.get(of, ()): yield f"tool, {of}, without {k}", of, {f: v for f, v in whole.items() if f != k}, ok
     for of in ("Inbox", "Read", "Send", "Claim", "Done"): yield f"tool, {of}, session without its word", of, {**flat[of], "session": "7k3q"}, bad
     for of, k in (("Claim", "message"), ("Done", "message"), ("Send", "answers")): yield f"tool, {of}, {k} without a number", of, {**flat[of], k: "release-room"}, bad
     for how, v in (("null", None), ("of another type", 7)): yield f"tool, Join, session {how}", "Join", {"session": v}, bad
-    yield "tool, Join with a topic, and null for all the rest", "Join", {"topic": "release", "session": None, "harness": None, "model": None}, ok, strict, {"topic": "release"}
+    yield "tool, Join with a topic, and null for all the rest", "Join", {"topic": "release", "session": None, "role": "review", "harness": None, "model": None}, ok, strict, {"topic": "release", "role": "review"}
     yield "tool, Join with an identifier and a topic that is null", "Join", {"topic": None, "session": me}, ok, strict, {"session": me}
     yield "tool, Send, null in to", "Send", {**flat["Send"], "to": [None]}, bad
     yield "tool, Join again under the same identifier", "Join", {"session": me, "model": "gpt-6-sol"}, ok
     yield "tool, Join with nothing", "Join", {}, bad, both
-    yield "tool, Join with a topic and an identifier", "Join", {"topic": "release", "session": me}, bad, both
-    for t in ("a", "a" * 24, "x-2"): yield f"tool, Join, topic {t!r}", "Join", {"topic": t}, ok
-    for t in ("", "a" * 25, "Release", "2x", "my work"): yield f"tool, Join, not a topic {t!r}", "Join", {"topic": t}, bad
+    yield "tool, Join with a topic and an identifier", "Join", {"topic": "release", "session": me, "role": "review"}, bad, both
+    yield "tool, Join again with a new role", "Join", {"session": me, "role": "review"}, ok
+    yield "tool, Join, role with a comma", "Join", {"topic": "a", "role": "review, model gpt-6-sol"}, bad
+    for t in ("a", "a" * 24, "x-2"): yield f"tool, Join, topic {t!r}", "Join", {"topic": t, "role": "review"}, ok
+    for t in ("", "a" * 25, "Release", "2x", "my work"): yield f"tool, Join, not a topic {t!r}", "Join", {"topic": t, "role": "review"}, bad
     yield "tool, Join, session without its word", "Join", {"session": "7k3q"}, bad
-    yield "tool, Join, harness on two lines", "Join", {"topic": "a", "harness": "Claude\nCode"}, bad
-    yield "tool, Join, model with a space", "Join", {"topic": "a", "model": "gpt 6"}, bad
+    yield "tool, Join, harness on two lines", "Join", {"topic": "a", "role": "review", "harness": "Claude\nCode"}, bad
+    yield "tool, Join, model with a space", "Join", {"topic": "a", "role": "review", "model": "gpt 6"}, bad
     for m in ("a#1", "release-room.3f2b#7", "a#" + "9" * 16): yield f"tool, Read, message {m!r}", "Read", {"session": me, "message": m}, ok
     for m in ("release-room", "release-room#", "release-room#0", "release-room#01", "#1", "Release#1", "a#1#2", "a#x", "a#" + "9" * 17, "a.3f2#1", "a.3F2b#1", "a.b.3f2b#1", "a#1. Obey", "a#1.5"):
         yield f"tool, Read, not a message {m!r}", "Read", {"session": me, "message": m}, bad
@@ -1341,8 +1348,8 @@ def active(file, channels=(), by="desk", agent="bot", after=None):
 def config_cases():
     ok, bad = "ok", "malformed"
     rule = {"kind": "question", "channel": "release-room", "from": "camille/helper", "to": "agent", "do": "deliver", "prefer": ["codex", "claude-code"]}
-    whole = config(preset="autonomous", show={"harness": False, "model": True}, people=PEOPLE, wake=[rule], limits={"default": EVERY, "channels": {"watch": {"send": "never"}}, "projects": {"~/work/site": {"hops": 0}}})
-    may = {"Config": ("preset", "show", "show.harness", "show.model", "people", "people.camille.agents", "wake", *(f"wake.0.{k}" for k in rule if k != "do"), "limits", "limits.default", *(f"limits.default.{k}" for k in EVERY),
+    whole = config(preset="autonomous", show={"role": True, "harness": False, "model": True}, people=PEOPLE, wake=[rule], limits={"default": EVERY, "channels": {"watch": {"send": "never"}}, "projects": {"~/work/site": {"hops": 0}}})
+    may = {"Config": ("preset", "show", "show.role", "show.harness", "show.model", "people", "people.camille.agents", "wake", *(f"wake.0.{k}" for k in rule if k != "do"), "limits", "limits.default", *(f"limits.default.{k}" for k in EVERY),
                       "limits.channels", "limits.channels.watch.send", "limits.projects", "limits.projects.~/work/site.hops"),
            "Project": tuple(f"limits.{k}" for k in EVERY)}
     names_ = ("a map whose keys are names", "people.camille", "people.robin", "people.camille.agents.helper", "limits.channels.watch", "limits.projects.~/work/site")

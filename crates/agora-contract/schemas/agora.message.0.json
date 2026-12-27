@@ -116,6 +116,7 @@
       "type": "object",
       "required": ["again"],
       "properties": {
+        "role": { "type": "string", "pattern": "^[A-Za-z0-9À-ÖØ-öø-ſ][A-Za-z0-9À-ÖØ-öø-ſ _'’-]{0,39}$" },
         "harness": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9 ._-]{0,29}$" },
         "model": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._/:-]{0,59}$" },
         "again": { "type": "boolean" }

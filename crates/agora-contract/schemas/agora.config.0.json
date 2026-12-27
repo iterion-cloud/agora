@@ -33,10 +33,11 @@
           "enum": ["careful", "autonomous", "quiet"]
         },
         "show": {
-          "description": "What a session tells the others of itself. Without it: both.",
+          "description": "What a session tells the others of itself. Without it: all three.",
           "type": "object",
           "additionalProperties": false,
           "properties": {
+            "role": { "type": "boolean" },
             "harness": { "type": "boolean" },
             "model": { "type": "boolean" }
           }
