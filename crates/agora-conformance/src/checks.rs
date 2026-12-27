@@ -39,22 +39,25 @@ pub struct Check {
 }
 
 /// What this program cannot see from outside, or in the time of a run.
-pub const NOT_CHECKED: [&str; 5] = [
+pub const NOT_CHECKED: [&str; 7] = [
     "that an entry is emptied after its retention, and what a retry gets then",
-    "the ceilings on rate and volume",
+    "the ceilings on rate, on volume and on the waits of a device",
     "what happens to a wait when the server stops",
     "that nothing accepted is lost when the server is killed",
     "that a token of another kind, expired or revoked, is refused",
+    "that an account which leaves the organisation and comes back is on no list",
+    "that a body which never comes whole is malformed",
 ];
 
 /// How many of the last ones run alone: what the others do could end the wait that
 /// one looks at, or change the list that the other compares.
 const ALONE: usize = 2;
 
-pub const CHECKS: [Check; 29] = [
+pub const CHECKS: [Check; 31] = [
     Check { name: "versions: the relay speaks agora.relay/0", run: versions },
     Check { name: "tokens: every route wants one that the relay knows", run: tokens },
     Check { name: "tokens: they say the account, the device and the organisation", run: seats },
+    Check { name: "routes: what the page does not name is malformed", run: elsewhere },
     Check { name: "organisation: nothing works where Agora is off", run: off },
     Check { name: "logs: the same request creates one log", run: create },
     Check { name: "logs: each account lists what it can read", run: list },
@@ -77,6 +80,7 @@ pub const CHECKS: [Check; 29] = [
     Check { name: "directory: open to the organisation, without a list or an end", run: directory },
     Check { name: "key packages: each once, then the last resort", run: packages },
     Check { name: "key packages: 64 at once, and each counts once", run: published_again },
+    Check { name: "key packages: the ceiling on a request is exact", run: packages_ceiling },
     Check { name: "key packages: none after they expire", run: expiry },
     Check { name: "key packages: none left, and no such device", run: no_package },
     Check {
@@ -161,6 +165,24 @@ fn seats(b: &Bench) -> Outcome {
     }
     if first.limits.entry_bytes.get() == 0 || first.limits.wait_seconds.get() == 0 {
         return Err(format!("limits that allow nothing: {:?}", first.limits));
+    }
+    Ok(())
+}
+
+fn elsewhere(b: &Bench) -> Outcome {
+    let log = b.log(First, Audience::Members)?;
+    for (method, path) in [
+        ("GET", "/v0".to_owned()),
+        ("GET", "/v0/nothing".to_owned()),
+        ("GET", format!("/v0/logs/{log}")),
+        ("GET", format!("{}/1", entries(&log))),
+        ("POST", "/versions".to_owned()),
+        ("DELETE", "/v0/relay".to_owned()),
+        ("PUT", entries(&log)),
+        ("GET", "/v0/wait".to_owned()),
+    ] {
+        let refused = b.refused(First, method, &path, None, Code::Malformed);
+        refused.map_err(|e| format!("{method} {}: {e}", path.replace(log.as_str(), "{log}")))?;
     }
     Ok(())
 }
@@ -255,7 +277,11 @@ fn create(b: &Bench) -> Outcome {
     }
     let access: Access = b.get(First, &format!("/v0/logs/{}/access", log.log))?;
     let places: Vec<_> = access.accounts.iter().map(|p| (&p.account, p.role)).collect();
-    same("who is on the list", places, vec![(&b.seat(First).account, Role::Administrator)])
+    same("who is on the list", places, vec![(&b.seat(First).account, Role::Administrator)])?;
+    b.grant(First, &log.log, Second, "administrator")?;
+    b.remove(First, &log.log, First)?;
+    let new = serde_json::to_vec(&new).expect("a request is JSON");
+    b.refused(First, "POST", "/v0/logs", Some(&new), Code::UnknownLog).map(drop)
 }
 
 fn list(b: &Bench) -> Outcome {
@@ -922,8 +948,10 @@ fn packages(b: &Bench) -> Outcome {
         let again = take(First, request)?;
         same("the last resort", (again.last_resort, &again.package), (true, &last.package))?;
     }
+    // One that already expired does not take the place of the last resort.
     let other = package(now, 3600, true);
-    let stock: Stock = b.post(Second, PACKAGES, &Publish { packages: vec![other.clone()] })?;
+    let new = Publish { packages: vec![other.clone(), package(now, -1, true)] };
+    let stock: Stock = b.post(Second, PACKAGES, &new)?;
     same("the stock at the end", stock, Stock { available: 0u8.into(), last_resort: true })?;
     same("the new last resort", take(First, &fresh())?.package, other.package)?;
     same("a request that got the one before", take(First, &late)?.package, last.package)?;
@@ -956,42 +984,70 @@ fn published_again(b: &Bench) -> Outcome {
     same("the packages handed out", given.len(), 2)
 }
 
+fn packages_ceiling(b: &Bench) -> Outcome {
+    unused(b, Outsider)?;
+    let now = clock(b)?;
+    let most = b.seat(Outsider).limits.entry_bytes.get() as usize;
+    let of = |bytes| KeyPackage { package: payload(bytes), ..package(now, 3600, false) };
+    let two = Stock { available: 2u8.into(), last_resort: false };
+    let whole = Publish { packages: vec![of(most - most / 2), of(most / 2)] };
+    same("the stock", b.post(Outsider, PACKAGES, &whole)?, two)?;
+    let more = Publish { packages: vec![of(most - most / 2), of(most / 2 + 1)] };
+    let more = serde_json::to_vec(&more).expect("a request is JSON");
+    let refusal = b.refused(Outsider, "POST", PACKAGES, Some(&more), Code::EntryTooLarge)?;
+    same("the setting it names", refusal.setting.as_deref(), Some("entry_bytes"))?;
+    same("the stock, after the refusal", b.get(Outsider, PACKAGES)?, two)
+}
+
 fn expiry(b: &Bench) -> Outcome {
     unused(b, Third)?;
     let now = clock(b)?;
-    let past = package(now, -1, false);
-    let publish = |packages: Vec<KeyPackage>| -> Result<Stock, String> {
-        b.post(Third, PACKAGES, &Publish { packages })
+    let none = Stock { available: 0u8.into(), last_resort: false };
+    let publish = |packages: &[KeyPackage]| -> Result<Stock, String> {
+        b.post(Third, PACKAGES, &Publish { packages: packages.to_vec() })
     };
     let path = format!("{PACKAGES}/take");
     let device = &b.seat(Third).device;
-    publish(vec![past.clone(), package(now, -1, true)])?;
+    let empty = || {
+        let take = Take { request: fresh(), device: device.clone() };
+        let take = serde_json::to_vec(&take).expect("a request is JSON");
+        b.refused(First, "POST", &path, Some(&take), Code::NoKeyPackage).map(drop)
+    };
+    let mut all = [package(now, -1, false), package(now, -1, false), package(now, -1, true)];
+    same("the stock of packages that came too late", publish(&all)?, none)?;
+    empty()?;
     let mut lasts = 3;
     for _ in 0..PATIENCE {
         let start = Instant::now();
         let expires = Number::try_from(clock(b)? + lasts).expect("a time");
         let read = Instant::now();
-        // The relay has forgotten the bytes that expired.
-        let stock = publish(vec![KeyPackage { expires, ..past.clone() }]);
+        all.iter_mut().for_each(|p| p.expires = expires);
+        let stock = publish(&all);
         let take = Take { request: fresh(), device: device.clone() };
         let taken = b.post::<Taken>(First, &path, &take);
         let took = start.elapsed().as_secs() + 1;
         thread::sleep(Duration::from_secs(lasts + 1).saturating_sub(read.elapsed()));
         if took >= lasts {
-            // The relay is slow, or asked to wait: the package may have expired
-            // before the request came. Another one lasts longer.
+            // The relay is slow, or asked to wait: the packages may have expired
+            // before the request came. The next ones last longer.
             lasts = took * 2;
             continue;
         }
-        same("the stock, one past", stock?, Stock { available: 1u8.into(), last_resort: false })?;
-        same("the one still valid", &taken?.package, &past.package)?;
-        let long = package(now, 3600, false);
-        publish(vec![long.clone()])?;
+        same("the stock", stock?, Stock { available: 2u8.into(), last_resort: true })?;
+        let taken = taken?.package;
+        if !all[..2].iter().any(|p| p.package == taken) {
+            return Err("the package handed out is not one of the two".into());
+        }
+        same("the stock, once they expired", b.get(Third, PACKAGES)?, none)?;
+        empty()?;
+        // The relay has forgotten the bytes and the request. That nothing is left
+        // after it tells the new package from the memory of the one before.
+        all[0].expires = package(now, 3600, false).expires;
+        let one = Stock { available: 1u8.into(), last_resort: false };
+        same("the same bytes, published again", publish(&all[..1])?, one)?;
         let taken: Taken = b.post(First, &path, &take)?;
-        same("the same request, once its package expired", &taken.package, &long.package)?;
-        let other = serde_json::to_vec(&Take { request: fresh(), ..take });
-        let other = other.expect("a request is JSON");
-        return b.refused(First, "POST", &path, Some(&other), Code::NoKeyPackage).map(drop);
+        same("the same request, later", &taken.package, &all[0].package)?;
+        return empty();
     }
     Err(format!("a package that lasts {lasts} s expires before the relay hands it out"))
 }

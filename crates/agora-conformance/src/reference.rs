@@ -210,9 +210,23 @@ impl Reference {
         answer(&Logs { logs: logs.collect() })
     }
 
+    /// What one request carries, once decoded.
+    fn fits(&self, bytes: usize) -> Result<(), Refusal> {
+        if number(bytes) > self.limits.entry_bytes {
+            let setting = Some("entry_bytes".to_owned());
+            return Err(Refusal { setting, ..refuse(Code::EntryTooLarge) });
+        }
+        Ok(())
+    }
+
     fn create(&self, who: &Holder, new: CreateLog) -> Outcome {
         let mut state = self.state();
         let request = (who.device.clone(), new.request);
+        if let Some((_, log)) = state.created.get(&request)
+            && !state.logs[log].lets_read(who)
+        {
+            return Err(refuse(Code::UnknownLog));
+        }
         let (audience, log) = state.created.get(&request).cloned().unwrap_or_else(|| {
             let id = LogId::try_from(random()).expect("32 hexadecimal digits");
             let mut journal = Journal::new(who.organisation, Some(new.audience));
@@ -242,10 +256,7 @@ impl Reference {
         let mut state = self.state();
         let journal = state.readable(log, who)?;
         let new: Append = body(r)?;
-        if number(new.payload.as_bytes().len()) > self.limits.entry_bytes {
-            let setting = Some("entry_bytes".to_owned());
-            return Err(Refusal { setting, ..refuse(Code::EntryTooLarge) });
-        }
+        self.fits(new.payload.as_bytes().len())?;
         let request = (who.device.clone(), new.request.clone());
         if let Some(entry) = journal.accepted.get(&request).map(|i| &journal.entries[*i]) {
             let same =
@@ -382,11 +393,13 @@ impl Reference {
     }
 
     fn publish(&self, who: &Holder, new: Publish) -> Outcome {
+        self.fits(new.packages.iter().map(|p| p.package.as_bytes().len()).sum())?;
+        let now = now();
         let mut state = self.state();
         let State { packages, published, .. } = &mut *state;
         let packages = packages.entry(who.device.clone()).or_default();
-        published.retain(|_, expires| *expires > now());
-        for package in new.packages {
+        published.retain(|_, expires| *expires > now);
+        for package in new.packages.into_iter().filter(|p| p.expires > now) {
             let bytes = (who.device.clone(), package.package.as_bytes().to_vec());
             if published.contains_key(&bytes) {
                 continue;
