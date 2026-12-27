@@ -206,9 +206,9 @@ the same configuration, whatever came to it first.
 
 - **An agent without a configuration in force is stopped**: it reads, and sends nothing. So is
   a new machine, until a configuration comes.
-- **A configuration takes effect when no other configuration and no stop came since `after`.**
-  Of two that were confirmed at the same time, the first in the log holds. The other is
-  refused, its owner sees it, and confirms again if they still want it.
+- **A configuration takes effect when no other configuration, no stop and no new device came
+  since `after`.** Of two that were confirmed at the same time, the first in the log holds. The
+  other is refused, its owner sees it, and confirms again if they still want it.
 - **A stop comes from any member**: the owner on any device, or a machine of the agent where
   someone typed `agora stop`. That machine stops at once, whatever the relay does, and tells
   the others through the home.
@@ -218,9 +218,10 @@ the same configuration, whatever came to it first.
 - **The author of the message is the device that confirmed.** One that was revoked
   [writes nothing any more](frame.md#how-clients-judge). What it had confirmed before stays, for
   a machine that reads it months later too.
-- **A new machine reads the home from the change that let it in**, and cannot judge an `after`
-  from before. The device of the owner that lets it in confirms the configuration again, in
-  the same gesture.
+- **A new device reads the home from the change that let it in**, and cannot judge an `after`
+  from before. So for everyone, what was confirmed before that change and comes later takes no
+  effect. The configuration in force stays. The device of the owner that lets a machine in
+  confirms the configuration again, in the same gesture.
 
 ## What is refused
 
@@ -235,7 +236,7 @@ same reason, the first that applies in this order:
 | `channels` | Not exactly the names that the file uses, or two names for one channel |
 | `agent` | Confirmed for another agent |
 | `signer` | `by` is not the author of the message, or not a device of the owner of this agent |
-| `after` | Another configuration or a stop came since, this client starts later, or the digest is not the one of this log |
+| `after` | Another configuration, a stop or a new device came since, this client starts later, or the digest is not the one of this log |
 | `signature` | Not 4627 bytes, or it does not hold |
 
 ## What this does not do

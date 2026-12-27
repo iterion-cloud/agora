@@ -1403,8 +1403,8 @@ def setting_cases():
 
 
 class Home:
-    """The home of an agent as one client reads it: configurations and stops, in
-    the order of the log."""
+    """The home of an agent as one client reads it: configurations, stops and
+    new devices, in the order of the log."""
     def __init__(self, name, start=1): self.name, self.start, self.at, self.stopped, self.steps = name, start, start, True, []
 
     def digest(self, number): return hashlib.sha384(f"home {number}".encode()).hexdigest()
@@ -1428,6 +1428,11 @@ class Home:
         self.steps.append({"number": self.at, "stop": True, "stopped": True})
         return self
 
+    def lets_in(self):
+        self.at += 1
+        self.steps.append({"number": self.at, "lets_in": True, "stopped": self.stopped})
+        return self
+
     def done(self): return {"name": f"home, {self.name}", "agent": who("bot"), "owner": who("ada"), "start": self.start, "digests": [self.digest(n) for n in range(self.at + 1)], "steps": self.steps}
 
 
@@ -1442,6 +1447,11 @@ def home_cases():
     yield Home("stopped before anything").stop().give(1, "after").give(2).done()
     # A client that comes in cannot tell what happened before.
     yield Home("a newcomer", start=20).give(18, "after").give(19, "after").give(20).done()
+    # Both read the same entries, and follow the same configuration.
+    def then(h): return h.give(2, "after", file=quiet, by="phone").give(3, file=open_).done()
+    yield then(Home("a machine comes in").give(1).lets_in())
+    yield then(Home("a machine comes in, as it reads it", start=3))
+    yield Home("a machine comes in, stopped").give(1).stop().lets_in().give(3, "after").give(4).done()
     yield Home("what follows").give(2, "after").give(4, "after").give(1).done()
     h = Home("another log")
     yield h.give(active(quiet, after={"number": 1, "digest": h.digest(2)}), "after").give(active(quiet, after={"number": 0, "digest": h.digest(0)}), "after").done()

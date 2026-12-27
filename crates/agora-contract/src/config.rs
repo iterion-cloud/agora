@@ -481,8 +481,8 @@ impl Active {
 pub struct Home {
     agent: AgentId,
     owner: PersonId,
-    /// The last configuration that took effect, or the last stop. At first, the
-    /// entry where this client starts.
+    /// The last configuration that took effect, the last stop, or the last change
+    /// that let a device in. At first, the change that let this client in.
     last: Number,
     stopped: bool,
 }
@@ -501,6 +501,13 @@ impl Home {
     pub fn stop(&mut self, at: Number) {
         self.last = at;
         self.stopped = true;
+    }
+
+    /// The change `at` let a device in, which reads nothing before. An older
+    /// `after` counts for nobody any more: that device could not judge it, and
+    /// would follow another configuration than the others.
+    pub fn lets_in(&mut self, at: Number) {
+        self.last = at;
     }
 
     /// Follows the configuration of the entry `at`, that `author` wrote. `digest`
@@ -560,7 +567,8 @@ pub enum Rejected {
     Agent,
     /// Its author did not confirm it, or is not a device of the owner.
     Signer,
-    /// Another configuration or a stop came after what the owner had read.
+    /// Another configuration, a stop or a new device came after what the owner
+    /// had read.
     After,
     /// A signature that does not hold.
     Signature,

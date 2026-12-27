@@ -1496,6 +1496,8 @@ fn homes() {
         number: Number,
         #[serde(default)]
         stop: bool,
+        #[serde(default)]
+        lets_in: bool,
         author: Option<DeviceId>,
         #[serde(default)]
         content: Vec<Piece>,
@@ -1523,6 +1525,8 @@ fn homes() {
             let what = format!("entry {}", step.number.get());
             if step.stop {
                 home.stop(step.number);
+            } else if step.lets_in {
+                home.lets_in(step.number);
             } else {
                 let device = step.device.map(|by| directory::Device {
                     owner: by.owner.owner(),
