@@ -1,0 +1,35 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/iterion-cloud/agora/main/crates/agora-contract/schemas/agora.policy.0.json",
+  "title": "agora.policy/0",
+  "description": "What a channel allows. A field that is not here pauses the channel for the client that meets it. docs/policy.md says what each value allows, and who may change it.",
+  "type": "object",
+  "required": ["channel", "name", "class", "writers", "admins", "by"],
+  "additionalProperties": false,
+  "properties": {
+    "channel": { "$ref": "#/$defs/Id" },
+    "name": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,31}$" },
+    "class": {
+      "description": "Who the channel is meant for, and so who lets people in.",
+      "enum": ["public", "internal", "restricted"]
+    },
+    "writers": { "enum": ["everyone", "people", "admins"] },
+    "admins": {
+      "description": "People, never agents.",
+      "type": "array",
+      "items": { "$ref": "#/$defs/Id" },
+      "minItems": 1,
+      "maxItems": 20,
+      "uniqueItems": true
+    },
+    "by": { "description": "The device whose owner confirmed this policy.", "$ref": "#/$defs/Id" },
+    "replaces": {
+      "description": "The digest of the policy that this one takes the place of. Absent from the first.",
+      "type": "string",
+      "pattern": "^[0-9a-f]{96}$"
+    }
+  },
+  "$defs": {
+    "Id": { "type": "string", "pattern": "^[0-9a-f]{32}$" }
+  }
+}

@@ -119,8 +119,8 @@ yet: whoever learns of it posts it. What the device wrote before stays.
 
 **A change** counts when all of this holds, and the first that counts for an epoch wins:
 
-1. Its author is a member of the group, and the policy **in force before the change** lets it
-   make this change.
+1. Its author is a member of the group, and [the policy](policy.md) **in force before the
+   change** lets it make this change.
 2. It holds only the proposals [listed below](#the-group). The devices let in and removed are
    the ones that those name, even when the same one leaves and comes back at once.
 3. Its `directory` is not lower than the one of the last change that counted. Otherwise, an
@@ -154,10 +154,16 @@ the fingerprint that a person gave it, and takes the rest from the member who in
   It computes the digest from that point on.
 
 It checks that this change is in the log at that number, comes from the author of the welcome,
-and follows rule 4 for itself and for that author. The header of the change gives the position
+and follows rule 4 for itself and for that author. It checks
+[the policy](policy.md#changing-the-policy) too, and the right of that author. The header of the change gives the position
 of the directory that the next changes cannot go below. No revocation waits from before: rule
 5 saw to it. From there it judges like everyone else, and the first entry of someone else that
 cites the log tells it whether both read the same one.
+
+It cannot judge the rest of that change, which only the members of before can open. **One who lies
+can thus let it into a group that the others do not have.** The client shows who invited it and who
+is in that group. It learns of it at the first change of someone else that it cannot open, and
+[comes back as a new device](#how-clients-judge).
 
 ## The group
 

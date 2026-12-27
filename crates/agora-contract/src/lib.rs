@@ -11,6 +11,7 @@ pub mod frame;
 pub mod ids;
 mod json;
 pub mod message;
+pub mod policy;
 pub mod relay;
 
 pub use encode::Fields;

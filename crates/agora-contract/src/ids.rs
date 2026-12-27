@@ -96,6 +96,15 @@ text!(
     id
 );
 text!(PersonId, ID, id);
+text!(
+    /// What people and agents type to say which channel. The alphabet has no two
+    /// letters that look alike and nothing to quote.
+    ChannelName,
+    "1 to 32 lower-case letters, digits or `-`, starting with a letter",
+    |s| (1..=32).contains(&s.len())
+        && s.as_bytes()[0].is_ascii_lowercase()
+        && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+);
 text!(AgentId, ID, id);
 text!(
     /// An account of the server that hosts the relay. Agora gives it no
