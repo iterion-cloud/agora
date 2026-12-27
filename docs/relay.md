@@ -28,8 +28,8 @@ struct.
   holds in a field the reader ignores too: some readers fail on `1e999` and others do not.
 - Identifiers of logs, devices and requests are 16 random bytes, in 32 lower-case
   hexadecimal digits. Digests are SHA-384, in 96.
-- Payloads are standard base64, padded, with one spelling per content. The relay
-  does not read them.
+- Payloads are standard base64, padded, with one spelling per content, and never
+  empty: `""` is `malformed`. The relay does not read them.
 - Times are seconds since 1970.
 
 ## Routes
