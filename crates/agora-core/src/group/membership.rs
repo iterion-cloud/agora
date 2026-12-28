@@ -9,6 +9,7 @@ use agora_contract::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub(super) struct State {
     floor: Point,
     barred: BTreeMap<DeviceId, EntryNumber>,

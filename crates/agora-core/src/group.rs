@@ -161,12 +161,50 @@ impl Identity<'_> {
     }
 }
 
+/// Local metadata only. Authenticate and persist together with the provider state.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+pub struct SavedGroup {
+    rules: InForce,
+    membership: membership::State,
+}
+
 pub struct Group {
     inner: MlsGroup,
     rules: InForce,
     membership: membership::State,
 }
 impl Group {
+    pub fn save(&self) -> SavedGroup {
+        SavedGroup { rules: self.rules.clone(), membership: self.membership.clone() }
+    }
+
+    /// Load from the same authenticated transaction as the MLS storage.
+    pub fn restore(
+        p: &impl OpenMlsProvider,
+        log: &LogId,
+        saved: SavedGroup,
+    ) -> Result<Self, Error> {
+        if saved.rules.policy.channel != *log {
+            return Err(Error::WrongGroup);
+        }
+        let inner = MlsGroup::load(p.storage(), &GroupId::from_slice(log.as_str().as_bytes()))
+            .map_err(|_| Error::Mls("load group"))?
+            .ok_or(Error::Mls("missing group"))?;
+        Ok(Self { inner, rules: saved.rules, membership: saved.membership })
+    }
+
+    /// Match an active local group to the device that owns the store.
+    pub fn check_device(&self, device: &DeviceId) -> Result<(), Error> {
+        if self.inner.is_active()
+            && !self.inner.own_leaf_node().is_some_and(|leaf| {
+                leaf.credential().serialized_content() == device.as_str().as_bytes()
+            })
+        {
+            return Err(Error::Identity);
+        }
+        Ok(())
+    }
+
     fn local(&self, id: &Identity<'_>) -> Result<(), Error> {
         self.active()?;
         self.allowed(id.device)?;
