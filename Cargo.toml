@@ -1,6 +1,11 @@
 [workspace]
 resolver = "3"
-members = ["crates/agora-conformance", "crates/agora-contract"]
+members = [
+    "crates/agora-awslc",
+    "crates/agora-conformance",
+    "crates/agora-contract",
+    "crates/agora-core",
+]
 
 [workspace.package]
 edition = "2024"
@@ -12,3 +17,13 @@ version = "0.0.0"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
+
+[workspace.dependencies]
+# What any provider of OpenMLS answers. The core names no provider: the client picks one.
+openmls_traits = { version = "=0.7.0", features = ["draft-ietf-mls-pq-ciphersuites"] }
+tls_codec = "0.5"
+# A private key leaves no copy of itself behind in memory.
+zeroize = "1"
+# AWS-LC. `aws-lc-sys` comes without its default features: `all-bindings` breaks iPhone builds, for the whole dependency graph.
+aws-lc-rs = { version = "1.20", default-features = false, features = ["alloc", "aws-lc-sys", "ring-io", "ring-sig-verify"] }
+aws-lc-sys = { version = "0.48", default-features = false }

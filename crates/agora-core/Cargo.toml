@@ -1,0 +1,22 @@
+[package]
+name = "agora-core"
+description = "What takes a key in Agora: the directory, the frames, the group and its policy. No input or output."
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+version.workspace = true
+
+[dependencies]
+agora-contract = { path = "../agora-contract" }
+openmls_traits = { workspace = true }
+zeroize = { workspace = true }
+
+[dev-dependencies]
+agora-awslc = { path = "../agora-awslc" }
+agora-conformance = { path = "../agora-conformance" }
+serde_json = "1"
+
+[lints]
+workspace = true

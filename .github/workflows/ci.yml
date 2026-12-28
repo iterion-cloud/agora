@@ -28,6 +28,12 @@ jobs:
           disable-nix-access-token: 'true'
           enable-cache: 'true'
       - run: devbox run -- task check
+      - name: Build the core and its native provider for Android ARM64
+        env:
+          NDK_VERSION: '29.0.14206865'
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$NDK_VERSION"
+          NDK_HOME="$ANDROID_HOME/ndk/$NDK_VERSION" devbox run -- task android
 
   mutants:
     runs-on: ubuntu-24.04
