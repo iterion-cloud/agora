@@ -1,5 +1,5 @@
 //! The primitives: one signature scheme, with the sizes the formats name, the
-//! digests of SHA-2, and nothing else served yet.
+//! digests of SHA-2, and the group suite.
 
 use agora_awslc::AwsLc;
 use agora_contract::{
@@ -10,8 +10,8 @@ use openmls_traits::{
     crypto::OpenMlsCrypto,
     random::OpenMlsRand,
     types::{
-        AeadType, Ciphersuite, CryptoError, HashType, HpkeAeadType, HpkeCiphertext, HpkeConfig,
-        HpkeKdfType, HpkeKemType, SignatureScheme,
+        Ciphersuite, CryptoError, HashType, HpkeAeadType, HpkeConfig, HpkeKdfType, HpkeKemType,
+        SignatureScheme,
     },
 };
 
@@ -141,28 +141,23 @@ fn the_provider_hashes_as_the_contract_does() {
 }
 
 #[test]
-fn no_cipher_suite_is_served_yet() {
-    let none = || Some(CryptoError::UnsupportedCiphersuite);
-    assert_eq!(AwsLc.supports(SUITE).err(), none());
-    assert!(AwsLc.supported_ciphersuites().is_empty());
-    let (hash, key) = (HashType::Sha2_384, [0u8; 32]);
-    assert_eq!(AwsLc.hkdf_extract(hash, &key, &key).err(), none());
-    assert_eq!(AwsLc.hmac(hash, &key, b"").err(), none());
-    assert_eq!(AwsLc.hkdf_expand(hash, &key, b"", 48).err(), none());
-    assert_eq!(AwsLc.aead_encrypt(AeadType::Aes256Gcm, &key, b"", &key[..12], b"").err(), none());
-    assert_eq!(AwsLc.aead_decrypt(AeadType::Aes256Gcm, &key, b"", &key[..12], b"").err(), none());
+fn only_the_group_suite_is_served() {
+    assert_eq!(AwsLc.supported_ciphersuites(), [SUITE]);
+    AwsLc.supports(SUITE).expect("the group suite");
     let config =
         || HpkeConfig(HpkeKemType::MlKem1024, HpkeKdfType::HkdfSha384, HpkeAeadType::AesGcm256);
-    assert_eq!(AwsLc.hpke_seal(config(), &key, b"", b"", b"").err(), none());
-    let sealed =
-        HpkeCiphertext { kem_output: Vec::<u8>::new().into(), ciphertext: Vec::<u8>::new().into() };
-    assert_eq!(AwsLc.hpke_open(config(), &sealed, &key, b"", b"").err(), none());
-    assert_eq!(AwsLc.hpke_setup_sender_and_export(config(), &key, b"", b"", 48).err(), none());
+    let mut wrong = config();
+    wrong.2 = HpkeAeadType::AesGcm128;
     assert_eq!(
-        AwsLc.hpke_setup_receiver_and_export(config(), b"", &key, b"", b"", 48).err(),
-        none()
+        AwsLc.derive_hpke_keypair(wrong, &[1; 48]).err(),
+        Some(CryptoError::UnsupportedCiphersuite)
     );
-    assert_eq!(AwsLc.derive_hpke_keypair(config(), &key).err(), none());
+    let mut wrong = config();
+    wrong.1 = HpkeKdfType::HkdfSha256;
+    assert_eq!(
+        AwsLc.derive_hpke_keypair(wrong, &[1; 48]).err(),
+        Some(CryptoError::UnsupportedCiphersuite)
+    );
 }
 
 #[test]
