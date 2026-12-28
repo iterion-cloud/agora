@@ -21,7 +21,10 @@ The design is [iterion#4721](https://github.com/iterion-cloud/iterion/issues/472
 - A promise of `docs/relay.md` has a check, and a line of the relay in memory that `scripts/mutants.py` breaks. What cannot be seen from outside is listed in `NOT_CHECKED` and in `docs/conformance.md`.
 - The checks run side by side: each one makes its own logs, and a device publishes key packages for one check only.
 
-## Rules kept for later
+## Rules of `agora-core` and `agora-awslc`
+
+- Keep the core independent of the provider. The caller supplies keys and randomness; the core does not read a vault or contact the relay. See [the client core](docs/core.md).
+- Exercise the public readers with real signatures. Check the exact rejection reason, not just failure.
 
 - `aws-lc-sys` is built without its default features: `all-bindings` breaks iPhone builds, for the whole dependency graph.
 - The cipher suite is a draft and OpenMLS is not audited: nothing here is for sensitive data yet.

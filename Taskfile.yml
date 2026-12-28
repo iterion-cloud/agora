@@ -43,8 +43,29 @@ tasks:
     cmds: ['python3 scripts/vectors.py --check']
 
   cross:
-    desc: Check that the contract crate compiles for Android and iPhone
-    cmds: ['cargo check --locked -p agora-contract --target aarch64-linux-android --target aarch64-apple-ios']
+    desc: Check that the contract and core crates compile for Android and iPhone
+    cmds: ['cargo check --locked -p agora-contract -p agora-core --target aarch64-linux-android --target aarch64-apple-ios']
+
+  android:
+    desc: Build and verify the ARM64 libraries with NDK r29 on Linux x86-64
+    cmds:
+      - |
+        set -eu
+        : "${NDK_HOME:?Set NDK_HOME to the Android NDK r29 directory}"
+        grep -Fx 'Pkg.Revision = 29.0.14206865' "$NDK_HOME/source.properties"
+        bin="$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+        export CC_aarch64_linux_android="$bin/aarch64-linux-android24-clang"
+        export AR_aarch64_linux_android="$bin/llvm-ar"
+        export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$CC_aarch64_linux_android"
+        out="${CARGO_TARGET_DIR:-target}"
+        cargo build --locked --target-dir "$out" --target aarch64-linux-android -p agora-core -p agora-awslc
+        for crate in agora_core agora_awslc; do
+          lib="$out/aarch64-linux-android/debug/lib$crate.rlib"
+          headers=$("$bin/llvm-readelf" -h "$lib")
+          printf '%s\n' "$headers" | awk -v lib="$lib" '
+            /Machine:/ { if ($2 != "AArch64") { print lib, $0; exit 1 }; n++ }
+            END { if (!n) { print lib, "has no machine headers"; exit 1 }; print lib, n, "AArch64 objects" }'
+        done
 
   conformance:
     desc: 'Check a running relay from outside: task conformance -- relay.json (docs/conformance.md)'
