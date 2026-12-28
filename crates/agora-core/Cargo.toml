@@ -9,11 +9,13 @@ publish.workspace = true
 version.workspace = true
 
 [dependencies]
+openmls = { workspace = true }
 agora-contract = { path = "../agora-contract" }
 openmls_traits = { workspace = true }
 zeroize = { workspace = true }
 
 [dev-dependencies]
+openmls_memory_storage = { workspace = true }
 agora-awslc = { path = "../agora-awslc" }
 agora-conformance = { path = "../agora-conformance" }
 serde_json = "1"

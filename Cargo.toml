@@ -5,6 +5,7 @@ members = [
     "crates/agora-conformance",
     "crates/agora-contract",
     "crates/agora-core",
+    "crates/agora-kem",
 ]
 
 [workspace.package]
@@ -26,4 +27,8 @@ tls_codec = "0.5"
 zeroize = "1"
 # AWS-LC. `aws-lc-sys` comes without its default features: `all-bindings` breaks iPhone builds, for the whole dependency graph.
 aws-lc-rs = { version = "1.20", default-features = false, features = ["alloc", "aws-lc-sys", "ring-io", "ring-sig-verify"] }
-aws-lc-sys = { version = "0.48", default-features = false }
+aws-lc-sys = { version = "=0.48.0", default-features = false }
+openmls = { version = "=0.10.0", default-features = false, features = ["draft-ietf-mls-pq-ciphersuites"] }
+openmls_memory_storage = { version = "=0.7.0", features = ["draft-ietf-mls-pq-ciphersuites"] }
+hpke-rs = { version = "0.8", default-features = false, features = ["hazmat", "serialization"] }
+hpke-rs-crypto = "0.8"

@@ -409,9 +409,14 @@ impl Directory {
         self.digests.get(usize::try_from(lines.get()).ok()?).copied()
     }
 
+    /// Historical attribution only. This does not grant current signing rights.
+    pub fn enrolled(&self, id: &DeviceId, at: EntryNumber) -> Option<&Device> {
+        self.devices.get(id).filter(|d| d.enrolled <= at)
+    }
+
     /// A device as the directory had it at this number: enrolled, not revoked.
     pub fn device(&self, id: &DeviceId, at: EntryNumber) -> Option<&Device> {
-        self.devices.get(id).filter(|d| d.enrolled <= at && d.revoked.is_none_or(|r| r > at))
+        self.enrolled(id, at).filter(|d| d.revoked.is_none_or(|r| r > at))
     }
 
     /// The devices that stopped counting with this line.

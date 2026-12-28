@@ -9,6 +9,7 @@
 
 pub mod directory;
 pub mod frame;
+pub mod group;
 pub mod ids;
 pub mod keys;
 pub mod seal;

@@ -82,6 +82,10 @@ struct Revocation {
 impl Header {
     /// The header of an entry of this kind.
     pub fn read(kind: Kind, bytes: &[u8]) -> Result<Self, Rejected> {
+        Self::read_at(kind, bytes, None)
+    }
+
+    fn read_at(kind: Kind, bytes: &[u8], cites: Option<Position>) -> Result<Self, Rejected> {
         fn as_type<T: DeserializeOwned + Serialize>(bytes: &[u8]) -> Result<T, Rejected> {
             json::document(bytes).and_then(|d| json::typed(&d)).map_err(|_| Rejected::Header)
         }
@@ -93,6 +97,12 @@ impl Header {
             Kind::Join => plain(Detail::Join),
             Kind::Welcome => {
                 let Welcome { directory, to, change } = as_type(bytes)?;
+                if let Some(at) = cites
+                    && (change.number.get() > at.number.get()
+                        || (change.number.get() == at.number.get() && change.digest != at.digest))
+                {
+                    return Err(Rejected::Position);
+                }
                 let each_once = to.iter().collect::<BTreeSet<_>>().len() == to.len();
                 if to.is_empty() || !each_once {
                     return Err(Rejected::Header);
@@ -134,17 +144,6 @@ impl Header {
             Detail::Revocation { .. } => Kind::Revocation,
             Detail::Checkpoint => Kind::Checkpoint,
             Detail::Join => Kind::Join,
-        }
-    }
-
-    /// What the header says of the log its entry is in.
-    fn agrees(&self, cites: Position) -> bool {
-        match self.detail {
-            Detail::Welcome { change, .. } if change.number.get() == cites.number.get() => {
-                change.digest == cites.digest
-            }
-            Detail::Welcome { change, .. } => change.number.get() < cites.number.get(),
-            _ => true,
         }
     }
 
@@ -196,10 +195,10 @@ impl<'a> Envelope<'a> {
             return Err(Rejected::Kind);
         }
         let bytes = header.write();
-        let header = Header::read(kind, &bytes)?;
-        if !from_the_start(self.log, kind, self.cites) || !header.agrees(self.cites) {
+        if !from_the_start(self.log, kind, self.cites) {
             return Err(Rejected::Position);
         }
+        let header = Header::read_at(kind, &bytes, Some(self.cites))?;
         if !header.holds(&content) {
             return Err(Rejected::Content);
         }
@@ -263,10 +262,7 @@ impl<'a> Frame<'a> {
             return Err(if ours { Rejected::Format } else { Rejected::Framing });
         }
         let [bytes, content, signature] = encode::split(rest).ok_or(Rejected::Framing)?;
-        let header = Header::read(entry.kind, bytes)?;
-        if !header.agrees(entry.cites) {
-            return Err(Rejected::Position);
-        }
+        let header = Header::read_at(entry.kind, bytes, Some(entry.cites))?;
         if !header.holds(content) {
             return Err(Rejected::Content);
         }
@@ -294,7 +290,7 @@ pub fn read_note(log: &LogId, entry: &Entry, data: &[u8]) -> Result<Header, Reje
 }
 
 /// The relay takes an entry that cites itself or a later one. Clients do not.
-fn cites_the_past(e: &Entry) -> Result<(), Rejected> {
+pub fn cites_the_past(e: &Entry) -> Result<(), Rejected> {
     if e.cites.number.get() < e.number.get() { Ok(()) } else { Err(Rejected::Position) }
 }
 

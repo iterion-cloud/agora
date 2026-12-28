@@ -169,6 +169,10 @@ impl Ledger {
         self.directory.device(id, at)
     }
 
+    pub(crate) fn enrolled(&self, id: &DeviceId, at: EntryNumber) -> Option<&Device> {
+        self.directory.enrolled(id, at)
+    }
+
     /// The key that signs the entries of this device at this number of the
     /// directory. None when the device is unknown there, or revoked.
     pub fn key(&self, id: &DeviceId, at: EntryNumber) -> Option<&[u8]> {

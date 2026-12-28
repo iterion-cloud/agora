@@ -1,0 +1,363 @@
+//! Apply signed changes in relay order. A directory event takes effect in this
+//! channel only at the entry which announces it here.
+use super::*;
+use crate::keys::Key;
+use agora_contract::policy::{Change, Leaver};
+use agora_contract::{
+    frame::{Detail, Frame},
+    ids::EntryNumber,
+};
+use std::collections::{BTreeMap, BTreeSet};
+
+pub(super) struct State {
+    floor: Point,
+    barred: BTreeMap<DeviceId, EntryNumber>,
+    pending: Option<(Point, Vec<u8>)>,
+}
+impl State {
+    pub(super) fn new(floor: Point) -> Self {
+        Self { floor, barred: BTreeMap::new(), pending: None }
+    }
+}
+fn device(credential: &Credential) -> Result<DeviceId, Error> {
+    if credential.credential_type() != CredentialType::Basic {
+        return Err(Error::Identity);
+    }
+    DeviceId::try_from(
+        std::str::from_utf8(credential.serialized_content()).map_err(|_| Error::Identity)?,
+    )
+    .map_err(|_| Error::Identity)
+}
+impl Group {
+    pub(super) fn active(&self) -> Result<(), Error> {
+        if self.inner.is_active() { Ok(()) } else { Err(Error::Removed) }
+    }
+    pub(super) fn allowed(&self, id: &DeviceId) -> Result<(), Error> {
+        if self.membership.barred.contains_key(id) { Err(Error::Revoked) } else { Ok(()) }
+    }
+    pub(super) fn allowed_at(&self, id: &DeviceId, n: EntryNumber) -> Result<(), Error> {
+        if self.membership.barred.get(id).is_some_and(|at| *at < n) {
+            Err(Error::Revoked)
+        } else {
+            Ok(())
+        }
+    }
+    pub(super) fn check_position(&self, point: Point) -> Result<(), Error> {
+        let floor = self.membership.floor;
+        if point.number < floor.number
+            || (point.number == floor.number && point.digest != floor.digest)
+        {
+            return Err(Error::OlderDirectory);
+        }
+        Ok(())
+    }
+    fn blocked_member(&self) -> bool {
+        self.inner
+            .members()
+            .any(|m| device(&m.credential).is_ok_and(|id| self.membership.barred.contains_key(&id)))
+    }
+    pub(super) fn ready_to_send(&self) -> Result<(), Error> {
+        if self.membership.pending.is_some() {
+            return Err(Error::Pending);
+        }
+        if self.blocked_member() {
+            return Err(Error::Revoked);
+        }
+        Ok(())
+    }
+    pub(super) fn remember(
+        &mut self,
+        commit: MlsMessageOut,
+        point: Point,
+    ) -> Result<Vec<u8>, Error> {
+        let bytes = commit.to_bytes().map_err(|_| Error::Encoding)?;
+        self.membership.pending = Some((point, bytes.clone()));
+        Ok(bytes)
+    }
+    fn signed<'a>(
+        &self,
+        p: &impl OpenMlsProvider,
+        ledger: &Ledger,
+        entry: &'a Entry,
+    ) -> Result<Frame<'a>, Error> {
+        self.active()?;
+        let log = &self.rules.policy.channel;
+        let frame = verified(p, log, ledger, entry)?;
+        self.allowed_at(&entry.device, entry.number)?;
+        Ok(frame)
+    }
+    /// Keep the first announcement even if another member repeats it.
+    pub fn revoke(
+        &mut self,
+        p: &impl OpenMlsProvider,
+        ledger: &Ledger,
+        entry: &Entry,
+    ) -> Result<(), Error> {
+        let frame = self.signed(p, ledger, entry)?;
+        let Detail::Revocation { statement } = frame.header.detail else {
+            return Err(Error::NotChange);
+        };
+        let mut ids = ledger.revoked_by(statement).peekable();
+        if ids.peek().is_none() {
+            return Err(Error::Identity);
+        }
+        for id in ids {
+            self.membership.barred.entry(id.clone()).or_insert(entry.number);
+        }
+        Ok(())
+    }
+    fn may_remove(
+        &self,
+        snapshot: Snapshot<'_>,
+        author: &Owner,
+        member: &Member,
+    ) -> Result<(), Error> {
+        let id = device(&member.credential)?;
+        if self.membership.barred.contains_key(&id) {
+            return Ok(());
+        }
+        let former = snapshot.ledger.enrolled(&id, snapshot.point.number).ok_or(Error::Identity)?;
+        if self.rules.policy.lets_out(author, &former.owner) {
+            Ok(())
+        } else {
+            Err(Error::Rejected(Rejected::Removes))
+        }
+    }
+    /// Prepare a removal. The signed log entry, not preparation, changes the epoch.
+    pub fn remove(
+        &mut self,
+        p: &impl OpenMlsProvider,
+        id: &Identity<'_>,
+        snapshot: Snapshot<'_>,
+        target: &DeviceId,
+    ) -> Result<Vec<u8>, Error> {
+        self.local(id)?;
+        self.check_position(snapshot.point)?;
+        if self.membership.pending.is_some() {
+            return Err(Error::Pending);
+        }
+        let author = snapshot.owner(id.device, id.pair.key.as_bytes())?;
+        let member = self
+            .inner
+            .members()
+            .find(|m| m.credential.serialized_content() == target.as_str().as_bytes())
+            .ok_or(Error::Identity)?;
+        self.may_remove(snapshot, author, &member)?;
+        let (commit, _, _) = self
+            .inner
+            .remove_members(p, &Signing(p.crypto(), id.pair), &[member.index])
+            .map_err(|_| Error::Mls("stage removal"))?;
+        self.remember(commit, snapshot.point)
+    }
+    pub fn policy(&self) -> &InForce {
+        &self.rules
+    }
+
+    pub fn change_policy(
+        &mut self,
+        p: &impl OpenMlsProvider,
+        id: &Identity<'_>,
+        snapshot: Snapshot<'_>,
+        policy: &[u8],
+    ) -> Result<Vec<u8>, Error> {
+        self.local(id)?;
+        self.ready_to_send()?;
+        self.check_position(snapshot.point)?;
+        snapshot.owner(id.device, id.pair.key.as_bytes())?;
+        self.judge(p, snapshot, id.device, None, Some(policy))?;
+        let mut updated = self.inner.extensions().clone();
+        updated
+            .add_or_replace(Extension::Unknown(POLICY, UnknownExtension(policy.to_vec())))
+            .map_err(|_| Error::Policy)?;
+        let (commit, _, _) = self
+            .inner
+            .update_group_context_extensions(p, updated, &Signing(p.crypto(), id.pair))
+            .map_err(|_| Error::Mls("stage policy"))?;
+        self.remember(commit, snapshot.point)
+    }
+    fn judge(
+        &self,
+        p: &impl OpenMlsProvider,
+        snapshot: Snapshot<'_>,
+        author: &DeviceId,
+        commit: Option<&StagedCommit>,
+        policy: Option<&[u8]>,
+    ) -> Result<Option<InForce>, Error> {
+        let device_record =
+            snapshot.ledger.device(author, snapshot.point.number).ok_or(Error::Identity)?;
+        let mut removed = BTreeSet::new();
+        let mut removes = Vec::new();
+        let mut adds = Vec::new();
+        let mut staying = Vec::new();
+        let mut remaining = BTreeSet::new();
+        let mut proposed = None;
+        if let Some(commit) = commit {
+            for proposal in commit.queued_proposals() {
+                if !matches!(proposal.proposal_or_ref_type(), ProposalOrRefType::Proposal) {
+                    return Err(Error::Policy);
+                }
+                match proposal.proposal() {
+                    Proposal::Remove(r) => {
+                        removed.insert(r.removed());
+                    }
+                    Proposal::Add(_) => (),
+                    Proposal::GroupContextExtensions(ext) if proposed.is_none() => {
+                        let other =
+                            |e: &&Extension| e.extension_type() != ExtensionType::Unknown(POLICY);
+                        if !self
+                            .inner
+                            .extensions()
+                            .iter()
+                            .filter(other)
+                            .eq(ext.extensions().iter().filter(other))
+                        {
+                            return Err(Error::Policy);
+                        }
+                        proposed = Some(
+                            ext.extensions()
+                                .unknown(POLICY)
+                                .ok_or(Error::Rejected(Rejected::Framing))?
+                                .0
+                                .as_slice(),
+                        );
+                    }
+                    _ => return Err(Error::Policy),
+                }
+            }
+        }
+        for member in self.inner.members() {
+            let id = device(&member.credential)?;
+            let owner =
+                &snapshot.ledger.enrolled(&id, snapshot.point.number).ok_or(Error::Identity)?.owner;
+            if removed.contains(&member.index) {
+                removes.push(Leaver { owner, revoked: self.membership.barred.contains_key(&id) });
+            } else {
+                remaining.insert(id);
+                staying.push(owner);
+            }
+        }
+        if let Some(commit) = commit {
+            for add in commit.add_proposals() {
+                if remaining.iter().any(|id| self.membership.barred.contains_key(id)) {
+                    return Err(Error::Revoked);
+                }
+                let leaf = add.add_proposal().key_package().leaf_node();
+                let id = device(leaf.credential())?;
+                self.allowed(&id)?;
+                let owner = snapshot.owner(&id, leaf.signature_key().as_slice())?;
+                if !remaining.insert(id) {
+                    return Err(Error::Identity);
+                }
+                adds.push(owner);
+                staying.push(owner);
+            }
+        }
+        self.rules
+            .judge(
+                &Change {
+                    author,
+                    device: device_record,
+                    adds,
+                    removes,
+                    staying,
+                    policy: proposed.or(policy),
+                },
+                |key, data, sig| crate::holds(p.crypto(), key, data, sig),
+            )
+            .map_err(Error::Rejected)
+    }
+    /// The caller checks the log chain and supplies entries in order. A competing
+    /// accepted change supersedes the local draft for the same epoch.
+    pub fn apply_change(
+        &mut self,
+        p: &impl OpenMlsProvider,
+        ledger: &Ledger,
+        entry: &Entry,
+    ) -> Result<(), Error> {
+        let frame = self.signed(p, ledger, entry)?;
+        if !matches!(frame.header.detail, Detail::Change) {
+            return Err(Error::NotChange);
+        }
+        let point = frame.header.directory;
+        self.check_position(point)?;
+        let snapshot = Snapshot::new(ledger, point)?;
+        let msg = MlsMessageIn::tls_deserialize_exact_bytes(frame.content)
+            .map_err(|_| Error::Encoding)?
+            .try_into_protocol_message()
+            .map_err(|_| Error::NotChange)?;
+        if msg.group_id() != self.inner.group_id() || msg.epoch() != self.inner.epoch() {
+            return Err(Error::WrongGroup);
+        }
+        if msg.content_type() != ContentType::Commit {
+            return Err(Error::NotChange);
+        }
+        let member = self
+            .inner
+            .members()
+            .find(|m| m.credential.serialized_content() == entry.device.as_str().as_bytes())
+            .ok_or(Error::Identity)?;
+        snapshot.owner(&entry.device, &member.signature_key)?;
+        let next;
+        if member.index == self.inner.own_leaf_index() {
+            if !self
+                .membership
+                .pending
+                .as_ref()
+                .is_some_and(|(at, bytes)| *at == point && bytes == frame.content)
+            {
+                return Err(Error::Pending);
+            }
+            next = self.judge(
+                p,
+                snapshot,
+                &entry.device,
+                Some(self.inner.pending_commit().ok_or(Error::Pending)?),
+                None,
+            )?;
+            self.inner.merge_pending_commit(p).map_err(|_| Error::Mls("merge own change"))?;
+        } else {
+            let done = self
+                .inner
+                .process_message_with_lifetime_policy(
+                    p,
+                    msg,
+                    LeafNodeLifetimePolicy::VerifyAt(entry.time.get()),
+                )
+                .map_err(|_| Error::Mls("authenticate change"))?;
+            if done.sender() != &Sender::Member(member.index) {
+                return Err(Error::Identity);
+            }
+            let ProcessedMessageContent::StagedCommitMessage(commit) = done.into_content() else {
+                return Err(Error::NotChange);
+            };
+            if let Some(leaf) = commit.update_path_leaf_node()
+                && (device(leaf.credential())? != entry.device
+                    || leaf.signature_key().as_slice() != member.signature_key)
+            {
+                return Err(Error::Identity);
+            }
+            next = self.judge(p, snapshot, &entry.device, Some(&commit), None)?;
+            self.inner.merge_staged_commit(p, *commit).map_err(|_| Error::Mls("merge change"))?;
+        }
+        if let Some(rules) = next {
+            self.rules = rules;
+        }
+        self.membership.pending = None;
+        self.membership.floor = point;
+        Ok(())
+    }
+}
+
+pub(super) fn verified<'a>(
+    p: &impl OpenMlsProvider,
+    log: &LogId,
+    ledger: &Ledger,
+    entry: &'a Entry,
+) -> Result<Frame<'a>, Error> {
+    let point =
+        Frame::read(log, entry).map_err(|e| Error::Frame(frame::Error::Frame(e)))?.header.directory;
+    Snapshot::new(ledger, point)?;
+    let key = Key::from_bytes(ledger.key(&entry.device, point.number).ok_or(Error::Identity)?)
+        .map_err(|_| Error::Identity)?;
+    frame::open(p.crypto(), log, entry, &key).map_err(Error::Frame)
+}

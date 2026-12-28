@@ -1,0 +1,13 @@
+[package]
+name = "agora-kem"
+description = "The AWS-LC binding for deterministic ML-KEM key generation."
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+version.workspace = true
+
+[dependencies]
+aws-lc-sys = { workspace = true }
+zeroize = { workspace = true }
