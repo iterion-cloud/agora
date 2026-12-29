@@ -67,9 +67,8 @@ impl Group {
         self.check_members(snapshot)
     }
     fn oldest_revoked(&self, snapshot: Snapshot<'_>) -> Option<EntryNumber> {
-        let ids = self.inner.members().filter_map(|m| device(&m.credential).ok());
         let known = |id: &DeviceId| self.membership.barred.contains_key(id);
-        ids.filter(|id| !known(id)).filter_map(|id| snapshot.revoked(&id)).min()
+        self.members().filter(|id| !known(id)).filter_map(|id| snapshot.revoked(&id)).min()
     }
     /// The oldest line of the directory that revokes a member and that the log has not
     /// announced: the `statement` of the revocation to post.
@@ -83,10 +82,12 @@ impl Group {
         snapshot.owner(id.device, id.pair.key.as_bytes())?;
         Ok(self.oldest_revoked(snapshot))
     }
+    pub fn members(&self) -> impl Iterator<Item = DeviceId> {
+        self.inner.members().filter_map(|m| device(&m.credential).ok())
+    }
     /// The members that the log shut out. Nothing leaves until each is removed.
     pub fn shut_out(&self) -> impl Iterator<Item = DeviceId> {
-        let ids = self.inner.members().filter_map(|m| device(&m.credential).ok());
-        ids.filter(|id| self.membership.barred.contains_key(id))
+        self.members().filter(|id| self.membership.barred.contains_key(id))
     }
     /// Refuse to send while the group holds a device that the log shut out, or that the
     /// directory revokes: its reader knows better than the log who must not read this.

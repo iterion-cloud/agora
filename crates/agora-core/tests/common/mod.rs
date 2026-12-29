@@ -323,6 +323,11 @@ impl Grown {
     }
 }
 
+/// Now, in seconds since 1970.
+pub fn clock() -> u64 {
+    std::time::UNIX_EPOCH.elapsed().expect("a clock after 1970").as_secs()
+}
+
 /// A request identifier.
 pub fn request() -> RequestId {
     ids::request(&AwsLc).expect("an identifier")

@@ -1,7 +1,7 @@
 //! Two people in one channel. The host has the client under test. The peer reads the
 //! real log and has no store.
 #![allow(dead_code, reason = "each test file takes its part")]
-use crate::common::{Grown, kept, request};
+use crate::common::{Grown, clock, kept, request};
 use agora_awslc::AwsLc;
 use agora_client::{Client, Error, Provider, Read, Transport};
 use agora_contract::{
@@ -155,8 +155,9 @@ pub fn pair(g: &Grown) -> Pair {
     .unwrap();
     let policy = g.admin.authority().policy(&AwsLc, &bytes).unwrap();
     let mut first = alice.create(&a, &log, now(&g.ledger), &policy).unwrap();
-    let package = bob.package(&b).unwrap();
-    let (change, welcome) = first.invite(&a, &alice, now(&g.ledger), bob.device, &package).unwrap();
+    let package = bob.package(&b, clock(), false).unwrap();
+    let (change, welcome) =
+        first.invite(&a, &alice, now(&g.ledger), &[(bob.device, &package)]).unwrap();
     let mut post = |what| post(g, &g.ledger, &alice, &log, &mut chain, what);
     let (change, pos) = post((Detail::Change, change));
     open(&AwsLc, &log, &change, &alice.pair.key).unwrap();
@@ -256,8 +257,9 @@ impl Peer<'_> {
     pub fn invite_agent(&mut self) -> Entry {
         let (g, p) = (self.g, Provider::default());
         let agent = Identity { device: &g.machine.id, pair: &g.machine.key };
-        let (package, at) = (agent.package(&p).unwrap(), now(&self.ledger));
-        let content = self.group.invite(&self.p, &self.id, at, agent.device, &package).unwrap().0;
+        let (package, at) = (agent.package(&p, clock(), false).unwrap(), now(&self.ledger));
+        let to = [(agent.device, &package[..])];
+        let content = self.group.invite(&self.p, &self.id, at, &to).unwrap().0;
         self.settle(Detail::Change, content)
     }
     /// Announces the last line of the directory, which revokes.

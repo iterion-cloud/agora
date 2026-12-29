@@ -21,16 +21,8 @@ use agora_core::{
     group,
     keys::{Organisation, Pair as Keys},
 };
-use common::{Grown, kept, request};
+use common::{Grown, clock, kept, request};
 use crowd::{AGENT, CAROL, Crowd, Invitation, Judged, LAPTOP, Member, NAMES};
-use openmls::prelude::{
-    BasicCredential, Capabilities, CredentialType, CredentialWithKey, ExtensionType, KeyPackage,
-    Lifetime, MlsMessageOut,
-};
-use openmls_traits::{
-    signatures::{Signer, SignerError},
-    types::SignatureScheme,
-};
 use pair::{Dice, Host, Link, Pair, changed, now, pair, revoke};
 use std::{collections::BTreeMap, sync::atomic::Ordering::Relaxed};
 
@@ -89,15 +81,6 @@ fn the_client_lets_go_of_its_own_change_when_it_counts_for_nothing() {
     host.queue(b"goes on").unwrap();
 }
 
-struct Signing<'a>(&'a agora_core::keys::Pair);
-impl Signer for Signing<'_> {
-    fn sign(&self, data: &[u8]) -> Result<Vec<u8>, SignerError> {
-        self.0.seed.sign(&AwsLc, data).map_err(|_| SignerError::SigningError)
-    }
-    fn signature_scheme(&self) -> SignatureScheme {
-        SignatureScheme::MLDSA87
-    }
-}
 /// A member that never makes a change keeps the key it came in with.
 #[test]
 fn an_old_member_keeps_nobody_out() {
@@ -105,25 +88,10 @@ fn an_old_member_keeps_nobody_out() {
     let (mut alice, _) = start(&crowd);
     // The key of the laptop is valid for a moment, and the relay takes the change in time.
     let (p, laptop) = (Provider::default(), crowd.id(LAPTOP));
-    let clock = || std::time::UNIX_EPOCH.elapsed().unwrap().as_secs();
     let end = clock() + 3;
-    let credential = CredentialWithKey {
-        credential: BasicCredential::new(laptop.device.as_str().as_bytes().to_vec()).into(),
-        signature_key: laptop.pair.key.as_bytes().to_vec().into(),
-    };
-    let capabilities = Capabilities::builder()
-        .ciphersuites(vec![group::SUITE])
-        .extensions([0xfa60, 0xfa61].map(ExtensionType::Unknown).to_vec())
-        .credentials(vec![CredentialType::Basic])
-        .build();
-    let package = KeyPackage::builder()
-        .leaf_node_capabilities(capabilities)
-        .key_package_lifetime(Lifetime::init(end - 3600, end))
-        .build(group::SUITE, &p, &Signing(laptop.pair), credential)
-        .unwrap();
-    let package = MlsMessageOut::from(package.into_key_package()).to_bytes().unwrap();
-    let at = now(&alice.ledger);
-    let (change, _) = alice.group.invite(&alice.p, &alice.id, at, laptop.device, &package).unwrap();
+    let package = laptop.package(&p, end - group::LIFE, false).unwrap();
+    let (at, to) = (now(&alice.ledger), [(laptop.device, &package[..])]);
+    let (change, _) = alice.group.invite(&alice.p, &alice.id, at, &to).unwrap();
     crowd.g.world.faults().ahead.store(-1800, Relaxed);
     alice.post(&alice.sign(Detail::Change, change));
     crowd.g.world.faults().ahead.store(0, Relaxed);

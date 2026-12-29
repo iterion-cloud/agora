@@ -1,6 +1,6 @@
 //! More devices than two, and members without the client: they call `Group::settle` and
 //! do what `docs/core.md` asks of a caller, nothing else.
-use crate::common::{Grown, World, code, kept, machine, person, request};
+use crate::common::{Grown, World, clock, code, kept, machine, person, request};
 use crate::pair::now;
 use agora_awslc::AwsLc;
 use agora_client::Provider;
@@ -241,8 +241,9 @@ impl<'a> Member<'a> {
     }
     pub fn try_invite(&mut self, to: Identity<'a>) -> Result<Invitation<'a>, group::Error> {
         let p = Provider::default();
-        let (package, at) = (to.package(&p).unwrap(), now(&self.ledger));
-        let (change, welcome) = self.group.invite(&self.p, &self.id, at, to.device, &package)?;
+        let (package, at) = (to.package(&p, clock(), false).unwrap(), now(&self.ledger));
+        let (change, welcome) =
+            self.group.invite(&self.p, &self.id, at, &[(to.device, &package)])?;
         Ok(Invitation { to, p, change, welcome })
     }
     /// Sends the welcome of a change that was read, and lets the newcomer in.
