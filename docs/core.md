@@ -29,6 +29,19 @@ Use `Group::remove` to stage the removal, then sign and post the change. Every m
 
 The sender binds the note to its envelope using authenticated data. The reader checks the message, the binding, the directory point, the sender's leaf and the writing policy before returning bytes. Use transactional storage: processing a message can advance MLS state before application checks finish. The caller must roll back and reload on failure. The in-memory exchange does not implement a durable outbox, concurrent changes, recovery, or synchronisation with a live server.
 
+## Before a message leaves
+
+`outgoing` decides whether what a session wrote may go in a channel: it leaves, the owner sees it first, or it is refused. [The configuration](config.md#limits) and [the home](home.md#a-draft) say the rules. The guard reads no clock and no store, so the client gives it everything in `Here`, and keeps what it remembers.
+
+1. **When a message is handed to the agent**, call `Sources::read` with the people of the epoch that encrypted it, not those of today, and the stricter of the classes of that epoch and of today. Save the result in the transaction that marks the message as read, and hand the message over only after. There is one `Sources` for one agent in one project on one machine, shared by its sessions. When it is `Full`, do not hand the message over. When a policy changes a class, call `Sources::reclassify` in every project.
+2. **Before each message is encrypted**, call `Here::judge` with the group it will be encrypted for. Take the verdict, encrypt and write to the outbox in one transaction, so that two sessions cannot both take the last message of an hour. Call `Contacts::wrote` in it too. **A message that is encrypted again is judged again**: someone may have come in.
+3. **On `Hold`**, put the body in the home, in a message with the text, `session`, `to`, `reply_to` and `hops` of the one to send, and an `id` of its own. Keep `There` beside the draft on this machine.
+4. **On an approval**, `Approved::read` checks it against the bytes of the draft. Give it only the first answer in the log, for a draft that has not left. Keep `Approved::day`, if any, then call `Here::release` and send `Approved::message`, which is the text that the owner saw. `Hold` there means a new draft. `Refused` leaves this one waiting.
+
+What the client writes on its own does not pass here: a draft, a receipt without words of the agent, a change of the group. **An introduction holds words of the agent**, its role: it leaves with the message that it goes before, and waits when that one is held. The guard does not look at who may write in the channel: `Group` does.
+
+`secrets::find` names the rule that a text sets off, and never repeats the text. It knows common formats and what looks random. It does not see an ordinary word used as a password, nor a key that was split or encoded on purpose.
+
 ## What the tests cover
 
 `devbox run -- task test` exercises the provider and the core with fresh keys and an in-memory reference relay. The frame fixtures test framing separately. The group tests cover two-way exchange, policy changes, revocation and a third device joining after a directory revocation. `task cross` checks the contract and provider-independent core for Android ARM64 and iPhone. On Linux x86-64, set `NDK_HOME` to the root of Android NDK r29 (29.0.14206865) and run `devbox run -- task android`. CI runs this after `task check`. It builds the core and the native provider for Android API 24 and checks the architecture of both Rust archives. It does not link or run a mobile app, or build the native provider for iPhone.

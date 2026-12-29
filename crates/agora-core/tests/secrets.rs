@@ -1,0 +1,193 @@
+//! What looks like a secret, and what only talks about one. Nothing here is a key:
+//! every sample is put together when the test runs, from a prefix cut in two and
+//! from characters drawn by a small generator.
+
+use agora_core::secrets::find;
+use std::time::{Duration, Instant};
+
+const SMALL: &str = "abcdefghijklmnopqrstuvwxyz";
+const CAPITALS: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+const DIGITS: &str = "0123456789";
+
+/// As random as a key, and the same at each run. No character comes back before the
+/// whole alphabet has been used.
+fn drawn(alphabet: &str, len: usize) -> String {
+    let all: Vec<char> = alphabet.chars().collect();
+    let shared = |a: usize, b: usize| (2..=a).any(|d| a.is_multiple_of(d) && b.is_multiple_of(d));
+    let step = (all.len() / 2..).find(|s| !shared(*s, all.len()));
+    (0..len).map(|i| all[(i * step.unwrap() + 5) % all.len()]).collect()
+}
+
+fn letters(len: usize) -> String {
+    drawn(&format!("{SMALL}{CAPITALS}{DIGITS}"), len)
+}
+
+fn capitals(len: usize) -> String {
+    drawn(&format!("{CAPITALS}{DIGITS}"), len)
+}
+
+/// One sample for each rule, and the secret in it.
+fn samples() -> Vec<(&'static str, String, String)> {
+    let token = |rule, start: [&str; 2], rest: String| {
+        let secret = format!("{}{}{rest}", start[0], start[1]);
+        (rule, secret.clone(), secret)
+    };
+    let within = |rule, before: &str, secret: String| (rule, format!("{before}{secret}"), secret);
+    let jwt = format!(".ey{}.{}", "J".to_owned() + &letters(24), letters(43));
+    vec![
+        token("aws_access_key", ["AK", "IA"], capitals(16)),
+        token("aws_access_key", ["AS", "IA"], capitals(16)),
+        token("github_token", ["gh", "p_"], letters(36)),
+        token("github_token", ["gh", "o_"], letters(36)),
+        token("github_token", ["gh", "u_"], letters(36)),
+        token("github_token", ["gh", "s_"], letters(36)),
+        token("github_refresh", ["gh", "r_"], letters(76)),
+        token(
+            "github_fine_grained",
+            ["github", "_pat_"],
+            format!("{}_{}", letters(22), letters(59)),
+        ),
+        token("slack_bot", ["xo", "xb-"], format!("{0}-{0}-{1}", drawn(DIGITS, 12), letters(24))),
+        token("slack_user", ["xo", "xp-"], format!("{}-{}", drawn(DIGITS, 12), letters(24))),
+        token(
+            "slack_webhook",
+            ["https://hooks.slack", ".com/services/"],
+            format!("T{0}/B{0}/{1}", capitals(9), letters(24)),
+        ),
+        token("stripe_live", ["sk_", "live_"], letters(24)),
+        token("stripe_test", ["sk_", "test_"], letters(24)),
+        token("google_api_key", ["AI", "za"], letters(35)),
+        token("google_service_account", ["\"private_key\"", ": \"-----BEGIN"], String::new()),
+        token("private_key", ["-----BEGIN RSA ", "PRIVATE KEY-----"], String::new()),
+        token("private_key", ["-----BEGIN OPENSSH ", "PRIVATE KEY-----"], String::new()),
+        token("private_key", ["-----BEGIN ", "PRIVATE KEY-----"], String::new()),
+        token("jwt", ["ey", "J"], letters(20) + &jwt),
+        token("anthropic", ["sk-", "ant-"], format!("api03-{}", letters(40))),
+        token("openai", ["sk-", "proj-"], letters(40)),
+        token("gitlab", ["gl", "pat-"], letters(20)),
+        token("npm", ["np", "m_"], letters(36)),
+        token("pypi", ["pypi-AgEI", "cHlwaS5vcmc"], letters(40)),
+        token("openai_legacy", ["s", "k-"], letters(48)),
+        within("aws_secret_key", "aws_secret_access_key = \"", letters(40)),
+        within("bearer", "Authorization: Bearer ", letters(31) + "."),
+        within("assignment", "password = \"", letters(16)),
+        within("assignment", "Le mot de passe : ", letters(16)),
+        within("assignment", "API_KEY=", letters(16)),
+        within("random", "it is ", letters(44)),
+    ]
+}
+
+#[test]
+fn every_rule_sees_its_secret() {
+    for (rule, sample, _) in samples() {
+        assert_eq!(find(&sample), Some(rule), "alone: {sample}");
+        let within = format!("Voilà ce qu’il faut :\n« {sample} »\nMerci 🙂");
+        assert_eq!(find(&within), Some(rule), "in a sentence: {sample}");
+    }
+}
+
+#[test]
+fn the_answer_holds_nothing_of_the_secret() {
+    for (rule, sample, secret) in samples() {
+        let answer = format!("{:?}", find(&sample));
+        assert!(!answer.contains(&secret), "{rule}");
+        let known = answer.trim_start_matches("Some(\"").trim_end_matches("\")");
+        assert!(known.bytes().all(|b| b.is_ascii_lowercase() || b == b'_'), "{answer}");
+    }
+}
+
+/// Cleaning a text drops the escape character, and leaves the letter that ends the
+/// colour against the token.
+#[test]
+fn a_terminal_colour_hides_no_token() {
+    for (rule, sample, secret) in samples().into_iter().filter(|(_, s, t)| s == t) {
+        let coloured = agora_contract::message::tidy(&format!("\u{1b}[32m{secret}\u{1b}[0m"));
+        assert!(coloured.starts_with("[32m"), "{coloured}");
+        assert_eq!(find(&coloured), Some(rule), "{sample}");
+    }
+}
+
+/// A name that a rule takes for a value does not hide the value that follows.
+#[test]
+fn a_rejected_candidate_hides_nothing() {
+    let secret = letters(16);
+    assert_eq!(find(&format!("secret: password: {secret}")), Some("assignment"));
+    assert_eq!(find(&format!("password: changeme\npassword: {secret}")), Some("assignment"));
+}
+
+#[test]
+fn honest_text_is_left_alone() {
+    let hex = |n| drawn("0123456789abcdef", n);
+    let texts = [
+        "hello world this is a normal sentence".to_owned(),
+        "password = \"changeme\"".into(),
+        "api_key = \"abc123\"".into(),
+        "password = \"test-test-test-1234\"".into(),
+        "Authorization: Bearer placeholder".into(),
+        format!("Authorization: Bearer {}", "your-token-here-".repeat(3)),
+        "secret: MyVeryLongServiceName".into(),
+        "api_key = settings.providers.openai_api_key".into(),
+        "GitHub tokens start with ghp_, revoke them in the settings".into(),
+        "the EMEA_ASIA_PACIFIC_REGION constant".into(),
+        "A file with a \"type\": \"service_account\" field.".into(),
+        "the shape is eyJa.eyJb.c, three segments".into(),
+        "eyJmb28iOiJiYXIifQ.eyJiYXoiOiJxdXgifQ.sig".into(),
+        format!("cache_key=sk-{}", "x".repeat(48)),
+        format!("kubectl get secret sk-{} -o yaml", hex(48)),
+        format!("commit {}", hex(40)),
+        format!("md5 {} sha256 {} sha384 {}", hex(32), hex(64), hex(96)),
+        "12345678-1234-1234-1234-123456789abc".into(),
+        format!("integrity sha512-{}==", letters(86)),
+        "NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin".into(),
+        "nix/store/wnf1pv25zc5zliysqbmww7z65n0acgz6-gcc-wrapper-16".into(),
+        "https://example.org/a/long/path/to/some/document?with=a&few=fields".into(),
+    ];
+    for text in texts {
+        assert_eq!(find(&text), None, "{text}");
+    }
+}
+
+/// The pages of this repository talk about keys, digests and signatures all along.
+#[test]
+fn the_documentation_is_left_alone() {
+    let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs");
+    let mut pages = 0;
+    for page in std::fs::read_dir(folder).unwrap() {
+        let path = page.unwrap().path();
+        for line in std::fs::read_to_string(&path).unwrap().lines() {
+            assert_eq!(find(line), None, "{}: {line}", path.display());
+        }
+        pages += 1;
+    }
+    assert!(pages > 8);
+}
+
+/// Each text is made to send one rule back to its start again and again. It is eight
+/// times longer than a message can be. In a time that grows with its length, it takes
+/// a small part of a second; with its square, minutes.
+#[test]
+fn a_crafted_text_costs_its_length() {
+    let pieces = [
+        "aaaaa(bbbbb)*",
+        "a",
+        "password:",
+        "password ",
+        "secret: password: ",
+        "aws key=",
+        "aws aws key key ",
+        "bearer ",
+        "bearer aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa ",
+        "-----BEGIN A ",
+        "eyJaaaaaaaaaaaaaaaaaaaaa..",
+        "xoxb-1111111111-1111111111-",
+        "sk-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa ",
+        "é",
+    ];
+    for piece in pieces {
+        let text: String = piece.chars().cycle().take(128 << 10).collect();
+        let start = Instant::now();
+        assert_eq!(find(&text), None);
+        assert!(start.elapsed() < Duration::from_secs(5), "{piece}: {:?}", start.elapsed());
+    }
+}
