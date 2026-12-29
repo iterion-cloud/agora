@@ -59,17 +59,35 @@ impl Group {
     /// A newcomer has not read the revocations before it. It sees in the directory,
     /// where its change cites it, every device that they shut out.
     pub(super) fn check_newcomers(&self, snapshot: Snapshot<'_>) -> Result<(), Error> {
-        if self.membership.barred.keys().all(|id| snapshot.revoked(id)) {
+        if self.membership.barred.keys().all(|id| snapshot.revoked(id).is_some()) {
             Ok(())
         } else {
             Err(Error::OlderDirectory)
         }
     }
-    pub(super) fn ready_to_send(&self) -> Result<(), Error> {
+    pub(super) fn ready_to_send(&self, snapshot: Snapshot<'_>) -> Result<(), Error> {
         if self.membership.pending.is_some() {
             return Err(Error::Pending);
         }
-        self.check_members()
+        self.check_members()?;
+        // Its author knows better than the log who must not read this.
+        if self.oldest_revoked(snapshot).is_some() { Err(Error::Revoked) } else { Ok(()) }
+    }
+    fn oldest_revoked(&self, snapshot: Snapshot<'_>) -> Option<EntryNumber> {
+        let ids = self.inner.members().filter_map(|m| device(&m.credential).ok());
+        let known = |id: &DeviceId| self.membership.barred.contains_key(id);
+        ids.filter(|id| !known(id)).filter_map(|id| snapshot.revoked(&id)).min()
+    }
+    /// The oldest line of the directory that revokes a member and that the log has not
+    /// announced: the `statement` of the revocation to post.
+    pub fn unannounced(
+        &self,
+        id: &Identity<'_>,
+        snapshot: Snapshot<'_>,
+    ) -> Result<Option<EntryNumber>, Error> {
+        self.local(id, snapshot.ledger)?;
+        snapshot.owner(id.device, id.pair.key.as_bytes())?;
+        Ok(self.oldest_revoked(snapshot))
     }
     /// The members that the log shut out. Nothing leaves until each is removed.
     pub fn shut_out(&self) -> impl Iterator<Item = DeviceId> {
@@ -117,7 +135,7 @@ impl Group {
         // First, whatever the entry cites: a device shut out makes nobody wait.
         self.allowed_at(&entry.device, entry.number)?;
         // A newcomer knows those shut out before it by the last change that counted.
-        if Snapshot::new(ledger, self.membership.floor)?.revoked(&entry.device) {
+        if Snapshot::new(ledger, self.membership.floor)?.revoked(&entry.device).is_some() {
             return Err(Error::Revoked);
         }
         verified(p, &self.rules.policy.channel, ledger, entry)
@@ -197,7 +215,7 @@ impl Group {
         policy: &[u8],
     ) -> Result<Vec<u8>, Error> {
         self.local(id, snapshot.ledger)?;
-        self.ready_to_send()?;
+        self.ready_to_send(snapshot)?;
         self.check_position(snapshot.point)?;
         snapshot.owner(id.device, id.pair.key.as_bytes())?;
         self.judge(p, snapshot, id.device, None, Some(policy))?;

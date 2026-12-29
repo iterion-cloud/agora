@@ -140,8 +140,8 @@ struct Outgoing {
     fate: Fate,
 }
 impl Outgoing {
-    fn is_change(&self) -> bool {
-        self.append.kind == Kind::Change
+    fn is(&self, kind: Kind) -> bool {
+        self.append.kind == kind
     }
 }
 #[derive(Serialize, Deserialize)]
@@ -187,7 +187,8 @@ impl State {
         at.ok_or(Error::NotWaiting)
     }
     fn is_stale(&self, out: &Outgoing) -> bool {
-        !out.is_change() && out.append.cites.number < self.changed
+        let waits = out.is(Kind::Note) && out.fate != Fate::GivenUp;
+        waits && out.append.cites.number < self.changed
     }
     /// Nothing fetched can change the group, and nothing is ready to read. An entry of
     /// another kind may come with every page, and must not hold back what is written.
@@ -209,7 +210,6 @@ impl State {
         if entry.kind == Kind::Change {
             // The relay takes no older note from here on.
             self.changed = here;
-            self.outbox.retain(|out| out.fate != Fate::GivenUp);
         }
         // What the relay said it took is not where it said.
         self.outbox
@@ -233,11 +233,19 @@ impl std::fmt::Debug for NotCreated {
 }
 
 /// An answer to a request after which it may never count.
-#[derive(PartialEq)]
+#[derive(Clone, PartialEq)]
 enum Last {
     Declined(Code),
     /// Under a number that this device has already passed.
     Misplaced(EntryNumber),
+}
+impl Last {
+    fn error(&self, request: RequestId) -> Error {
+        match self {
+            Self::Declined(code) => Error::Declined(request, *code),
+            Self::Misplaced(_) => Error::Misplaced(request),
+        }
+    }
 }
 
 pub struct Client {
@@ -247,8 +255,9 @@ pub struct Client {
     /// The last request sent, with such an answer. The relay must give it twice in a
     /// row. Not stored: after a restart, sending the request again gives it again.
     answer: Option<(RequestId, Last)>,
-    /// That request, once the answer is sure and leaves it no way to count.
-    refused: Option<RequestId>,
+    /// The same, once it is sure and leaves the request no way to count. It is not sent
+    /// again: the log, read since then, says whether it has it.
+    refused: Option<(RequestId, Last)>,
     /// Where the log ended on the first page since the store was opened, and since the
     /// relay refused a request for good. Settled up to there, the log has shown what
     /// this device wrote after an old copy, before that copy writes over it, and whether
@@ -398,29 +407,52 @@ impl Client {
         let state = self.ready(id)?;
         let (p, mut group) = state.load(&self.log)?;
         let content = prepare(&p, &mut group)?;
-        let request = ids::request(&AwsLc).map_err(|_| Error::Random)?;
-        let env = Envelope {
-            log: &self.log,
-            device: &self.device,
-            request: &request,
-            cites: state.settled,
-        };
-        let header = Header { directory: snapshot.point(), detail: Detail::Change };
-        let author = Author { device: id.device, key: &id.pair.seed };
-        let append = author.sign(&AwsLc, env, &header, content).map_err(group::Error::Frame)?;
+        let append = self.sign(id, snapshot, state.settled, Detail::Change, content)?;
         self.keep(state, append, &p, &group)
+    }
+    fn sign(
+        &self,
+        id: &Identity<'_>,
+        snapshot: Snapshot<'_>,
+        cites: Position,
+        detail: Detail,
+        content: Vec<u8>,
+    ) -> Result<Append, Error> {
+        let request = ids::request(&AwsLc).map_err(|_| Error::Random)?;
+        let env = Envelope { log: &self.log, device: &self.device, request: &request, cites };
+        let header = Header { directory: snapshot.point(), detail };
+        let author = Author { device: id.device, key: &id.pair.seed };
+        Ok(author.sign(&AwsLc, env, &header, content).map_err(group::Error::Frame)?)
+    }
+    /// Sign the announcement of the oldest line of the directory that revokes a member
+    /// and that the log does not have, and keep it until the log shows one. Nothing when
+    /// there is none. One waits at a time, and the same one is given again.
+    pub fn announce(
+        &mut self,
+        id: &Identity<'_>,
+        snapshot: Snapshot<'_>,
+    ) -> Result<Option<RequestId>, Error> {
+        let state = self.ready(id)?;
+        if let Some(out) = state.outbox.iter().find(|out| out.is(Kind::Revocation)) {
+            return Ok(Some(out.append.request.clone()));
+        }
+        let (p, group) = state.load(&self.log)?;
+        let Some(statement) = group.unannounced(id, snapshot)? else { return Ok(None) };
+        let detail = Detail::Revocation { statement };
+        let append = self.sign(id, snapshot, state.settled, detail, vec![])?;
+        self.keep(state, append, &p, &group).map(Some)
     }
     /// The notes that the log may still show, the oldest first, those given up left
     /// out. A host that lost the answer of `queue` finds here what the store kept.
     pub fn waiting(&self) -> Result<Vec<RequestId>, Error> {
         let outbox = self.store.read()?.outbox.into_iter();
-        let notes = outbox.filter(|out| !out.is_change() && out.fate != Fate::GivenUp);
+        let notes = outbox.filter(|out| out.is(Kind::Note) && out.fate != Fate::GivenUp);
         Ok(notes.map(|out| out.append.request).collect())
     }
     /// The change that the log may still show. There is one at most.
     pub fn waiting_change(&self) -> Result<Option<RequestId>, Error> {
         let mut outbox = self.store.read()?.outbox.into_iter();
-        Ok(outbox.find(Outgoing::is_change).map(|out| out.append.request))
+        Ok(outbox.find(|out| out.is(Kind::Change)).map(|out| out.append.request))
     }
     fn connect(&self, t: &impl Transport) -> Result<(), Error> {
         let versions: Versions = call(t, "/versions", None)?;
@@ -435,11 +467,8 @@ impl Client {
     }
     /// Send the oldest request that the relay has not taken. A missing reply or a
     /// refusal leaves it queued. While the group holds a device that the log shut
-    /// out, only a change leaves: that device could open a note.
+    /// out, or that this device announces, no note leaves: that device could open it.
     pub fn flush_one(&mut self, t: &impl Transport) -> Result<Option<Appended>, Error> {
-        // A refusal speaks for the last attempt only.
-        self.refused = None;
-        let before = self.answer.take();
         let mut state = self.store.read()?;
         if state.outbox.iter().all(|out| out.fate != Fate::Waiting) {
             return Ok(None);
@@ -448,17 +477,25 @@ impl Client {
         if !state.is_calm() {
             return Err(Error::Pending);
         }
-        let members = state.load(&self.log)?.1.check_members();
+        let mut members = state.load(&self.log)?.1.check_members();
+        if state.outbox.iter().any(|out| out.is(Kind::Revocation)) {
+            // This device knows it already.
+            members = Err(group::Error::Revoked);
+        }
         let next = state
             .outbox
             .iter()
-            .position(|out| out.fate == Fate::Waiting && (members.is_ok() || out.is_change()));
+            .position(|out| out.fate == Fate::Waiting && (members.is_ok() || !out.is(Kind::Note)));
         let Some(next) = next else { return Ok(members.map(|()| None)?) };
         let request = state.outbox[next].append.request.clone();
         if state.is_stale(&state.outbox[next]) {
             return Err(Error::Stale(request));
         }
+        if let Some((_, last)) = self.refused.as_ref().filter(|(refused, _)| *refused == request) {
+            return Err(last.error(request));
+        }
         self.connect(t)?;
+        let before = self.answer.take();
         let body =
             serde_json::to_vec(&state.outbox[next].append).map_err(|_| Error::StorageFormat)?;
         let path = format!("/v0/logs/{}/entries", self.log);
@@ -472,11 +509,11 @@ impl Client {
                         state.seen = state.seen.max(change.ok_or(Error::Protocol)?);
                         self.store.commit(&state)?;
                     }
-                    code @ (Code::LogClosed | Code::EntryTooLarge)
-                        if self.is_sure(&request, Last::Declined(code), before.as_ref()) =>
-                    {
-                        self.let_go(&request);
-                        return Err(Error::Declined(request, code));
+                    code @ (Code::LogClosed | Code::EntryTooLarge) => {
+                        let last = Last::Declined(code);
+                        if self.is_sure(&request, &last, before.as_ref()) {
+                            return Err(self.refuse(request, last));
+                        }
                     }
                     _ => (),
                 }
@@ -486,14 +523,15 @@ impl Client {
         };
         let here = Number::from(ack.number);
         if here <= state.settled.number {
-            if !self.is_sure(&request, Last::Misplaced(ack.number), before.as_ref()) {
+            let last = Last::Misplaced(ack.number);
+            if !self.is_sure(&request, &last, before.as_ref()) {
                 return Err(Error::Protocol);
             }
             if here <= state.outbox[next].append.cites.number {
                 // An entry that is not after what it cites counts for nobody.
-                self.let_go(&request);
+                return Err(self.refuse(request, last));
             }
-            return Err(Error::Misplaced(request));
+            return Err(last.error(request));
         }
         state.seen = state.seen.max(ack.number.into());
         state.outbox[next].fate = Fate::Taken(ack.number);
@@ -503,18 +541,19 @@ impl Client {
     fn is_sure(
         &mut self,
         request: &RequestId,
-        last: Last,
+        last: &Last,
         before: Option<&(RequestId, Last)>,
     ) -> bool {
-        let answer = (request.clone(), last);
+        let answer = (request.clone(), last.clone());
         let twice = before == Some(&answer);
         self.answer = Some(answer);
         twice
     }
     /// This request may be withdrawn, once the log has shown that it does not have it.
-    fn let_go(&mut self, request: &RequestId) {
+    fn refuse(&mut self, request: RequestId, last: Last) -> Error {
         self.until = None;
-        self.refused = Some(request.clone());
+        self.refused = Some((request.clone(), last.clone()));
+        last.error(request)
     }
     /// Let go of a note that a change left behind, or of a request that `flush_one` saw
     /// refused for good, or misplaced before what it cites. Such a request is let go once
@@ -525,34 +564,32 @@ impl Client {
         let mut state = self.store.read()?;
         let at = state.find(request)?;
         if !state.is_stale(&state.outbox[at]) {
-            if self.refused.as_ref() != Some(request) {
+            if self.refused.as_ref().is_none_or(|(refused, _)| refused != request) {
                 return Err(Error::NotRefused);
             }
             self.at_the_end(&state)?;
         }
-        if state.outbox[at].is_change() {
+        if state.outbox[at].is(Kind::Note) {
+            return self.abandon(request);
+        }
+        if state.outbox[at].is(Kind::Change) {
             let (p, mut group) = state.load(&self.log)?;
             group.drop_change(&p)?;
-            state.outbox.remove(at);
             state.capture(&p, &group)?;
-            return self.store.commit(&state);
         }
-        self.abandon(request)
+        state.outbox.remove(at);
+        self.store.commit(&state)
     }
     /// Never send this note again, whatever the relay said of it. It may be in the
-    /// log already. A change is not given up: its author would be cut off.
+    /// log already. A change is not given up: its author would be cut off. Nor is the
+    /// announcement of a revocation: the notes wait for it.
     pub fn abandon(&mut self, request: &RequestId) -> Result<(), Error> {
         let mut state = self.store.read()?;
         let at = state.find(request)?;
-        if state.outbox[at].is_change() {
+        if !state.outbox[at].is(Kind::Note) {
             return Err(Error::NotRefused);
         }
-        if state.is_stale(&state.outbox[at]) {
-            // Every place where it could be was read, and the relay takes it no more.
-            state.outbox.remove(at);
-        } else {
-            state.outbox[at].fate = Fate::GivenUp;
-        }
+        state.outbox[at].fate = Fate::GivenUp;
         self.store.commit(&state)
     }
     /// Fetch the entries after the last one settled, and keep them. The relay must give
@@ -645,8 +682,13 @@ impl Client {
             },
         };
         if entry.kind == Kind::Change && read == Read::Control {
-            // The first change that counts settles the epoch for every other one.
-            state.outbox.retain(|out| !out.is_change());
+            // It settles the epoch for every other change. A note given up counts for
+            // nobody from here on, wherever it comes back.
+            state.outbox.retain(|out| !out.is(Kind::Change) && out.fate != Fate::GivenUp);
+        }
+        if entry.kind == Kind::Revocation && read == Read::Control {
+            // `announce` finds again what this one did not say.
+            state.outbox.retain(|out| !out.is(Kind::Revocation));
         }
         let value = handle(&entry, read)?;
         state.advance(&entry)?;

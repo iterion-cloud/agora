@@ -338,6 +338,9 @@ impl Host<'_> {
     pub fn change_policy(&mut self, policy: &[u8]) -> Result<RequestId, Error> {
         self.client.as_mut().unwrap().change_policy(&self.id, now(&self.ledger), policy)
     }
+    pub fn announce(&mut self) -> Result<Option<RequestId>, Error> {
+        self.client.as_mut().unwrap().announce(&self.id, now(&self.ledger))
+    }
     /// Send all that waits.
     pub fn flush(&mut self, link: &Link) {
         while self.client().flush_one(link).unwrap().is_some() {}

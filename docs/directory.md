@@ -87,8 +87,10 @@ can open it again. So the holder keeps a copy of the key away from any network.
 **A channel keeps the directory that it was made under**, whatever its owners follow
 elsewhere: its members would not agree if they judged with two. They go on with the old one,
 and [their clients refuse the new one there](frame.md#the-group). So a channel lives on after a
-lost key, and people open new ones under the new key. After a theft, they leave the old channels:
-the thief can still revoke devices there.
+lost key, and people open new ones under the new key. No person can be revoked in the old one
+any more: an administrator removes each of their devices, and people leave a `public` channel,
+where any member lets a device in again. After a theft, they leave the old channels: the thief can
+still revoke devices there.
 
 ## What a line that counts for nothing costs
 

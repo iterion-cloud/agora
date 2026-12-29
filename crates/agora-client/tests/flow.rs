@@ -93,8 +93,11 @@ fn only_a_final_refusal_lets_go_of_a_note() {
     let same = bob.client().flush_one(&link);
     assert!(matches!(same, Err(Error::Protocol)));
     assert!(matches!(bob.client().withdraw(&note), Err(Error::NotRefused)));
-    // A ceiling was raised since the refusal: the note leaves, the next one stays.
+    // A ceiling was raised since the refusal: once the store is open again, the note
+    // leaves.
     assert_eq!(declined(bob.client(), &link, Some((413, TOO_LARGE))), note);
+    bob.reopen();
+    bob.read(&link);
     assert_eq!(bob.client().flush_one(&link).unwrap().unwrap().number.get(), cited + 1);
     let sent = bob.client().withdraw(&note);
     assert!(matches!(sent, Err(Error::NotRefused)));
@@ -141,6 +144,30 @@ fn a_note_that_the_log_has_is_not_withdrawn() {
     assert!(matches!(bob.client().withdraw(&note), Err(Error::NotWaiting)));
     alice.catch_up();
     assert_eq!(alice.heard, ["pay the invoice"]);
+}
+
+/// The host may call `flush_one` after each page, in a channel that never rests.
+#[test]
+fn a_request_refused_for_good_is_not_sent_again() {
+    let g = Grown::new();
+    let (mut alice, mut bob) = both(&g);
+    let link = Link::new(&g, &g.member.id);
+    let large = bob.queue(&vec![7; 1 << 20]).unwrap();
+    bob.queue(b"small").unwrap();
+    assert_eq!(declined(bob.client(), &link, None), large);
+    let posts = link.posts.get();
+    let free = (1..5).find(|_| {
+        alice.say(b"meanwhile");
+        bob.client().pull(&link).unwrap();
+        while bob.consume().unwrap().is_some() {}
+        let again = bob.client().flush_one(&link);
+        assert!(matches!(again, Err(Error::Declined(r, Code::EntryTooLarge)) if r == large));
+        bob.client().withdraw(&large).is_ok()
+    });
+    assert_eq!((free, link.posts.get()), (Some(2), posts));
+    bob.flush(&link);
+    alice.catch_up();
+    assert_eq!(alice.heard, ["small"]);
 }
 
 /// A note that was given up may be in the log all the same.
@@ -260,6 +287,36 @@ fn a_note_of_this_device_from_before_a_change_counts_for_nobody() {
     alice.catch_up();
     assert_eq!(alice.heard, ["PastEpoch", "PastEpoch"]);
     bob.queue(b"goes on").unwrap();
+}
+
+/// A change that counts for nothing leaves the epoch as it was: the others read what the
+/// relay takes after it, although it must refuse it.
+#[test]
+fn a_note_let_go_is_known_when_the_relay_took_it_too_late() {
+    let g = Grown::new();
+    let (mut alice, mut bob) = both(&g);
+    let link = Link::new(&g, &g.member.id);
+    g.world.faults().takes_stale_notes.store(true, Relaxed);
+    let one = bob.queue(b"one").unwrap();
+    for _ in 0..2 {
+        alice.post(Detail::Change, b"\0\x01\0\x02 not a commit".to_vec());
+    }
+    link.lose.set(true);
+    assert!(matches!(bob.client().flush_one(&link), Err(Error::Transport)));
+    for _ in 0..2 {
+        link.twist(|page| {
+            page.entries.truncate(1);
+            page.last = page.entries[0].number().into();
+        });
+        bob.client().pull(&link).unwrap();
+    }
+    assert_eq!(bob.consume().unwrap().unwrap(), "Encoding");
+    assert!(matches!(bob.client().flush_one(&link), Err(Error::Stale(r)) if r == one));
+    bob.client().withdraw(&one).unwrap();
+    bob.queue(b"two").unwrap();
+    assert_eq!(bob.read(&link).1, ["Encoding", "sent"]);
+    alice.catch_up();
+    assert_eq!(alice.heard, ["one"]);
 }
 
 /// The host died before it kept what `queue` answered.
@@ -511,6 +568,9 @@ fn a_change_put_before_what_it_cites_is_let_go() {
     assert!(matches!(alice.client().withdraw(&request), Err(Error::NotRefused)));
     let misplaced = alice.client().flush_one(&link);
     assert!(matches!(misplaced, Err(Error::Misplaced(r)) if r == request));
+    let posts = link.posts.get();
+    assert!(matches!(alice.client().flush_one(&link), Err(Error::Misplaced(_))));
+    assert_eq!(link.posts.get(), posts);
     assert!(matches!(alice.client().withdraw(&request), Err(Error::Pending)));
     assert_eq!(alice.read(&link), (Progress::CaughtUp, vec![]));
     alice.client().withdraw(&request).unwrap();
@@ -740,6 +800,89 @@ fn a_queued_note_waits_until_the_revoked_device_is_out() {
     let old = Snapshot::new(&alice.ledger, old).unwrap();
     let older = alice.client.as_mut().unwrap().remove(&alice.id, old, &g.member.id);
     assert!(matches!(older, Err(Error::Group(group::Error::OlderDirectory))));
+}
+
+/// The host reads the directory first: it knows of a revocation that the log does not have.
+#[test]
+fn a_member_that_the_directory_revokes_reads_nothing_more() {
+    let g = Grown::new();
+    let (mut alice, mut bob) = turned(&g);
+    let link = Link::new(&g, &g.admin.id);
+    assert_eq!(alice.announce().unwrap(), None);
+    let note = alice.queue(b"secret plan").unwrap();
+    revoke(&g, &mut alice.ledger, &g.member.id);
+    let known = alice.queue(b"no");
+    assert!(matches!(known, Err(Error::Group(group::Error::Revoked))));
+    let told = alice.announce().unwrap().unwrap();
+    alice.reopen();
+    alice.read(&link);
+    assert_eq!(alice.announce().unwrap().as_ref(), Some(&told));
+    assert!(matches!(alice.client().abandon(&told), Err(Error::NotRefused)));
+    // It goes ahead of the note, which waits for it and for the removal.
+    alice.client().flush_one(&link).unwrap().unwrap();
+    for _ in 0..2 {
+        let held = alice.client().flush_one(&link);
+        assert!(matches!(held, Err(Error::Group(group::Error::Revoked))));
+        alice.read(&link);
+    }
+    assert_eq!(link.posts.get(), 1);
+    assert_eq!(alice.announce().unwrap(), None);
+    alice.remove(&g.member.id).unwrap();
+    alice.client().flush_one(&link).unwrap().unwrap();
+    assert_eq!(alice.read(&link).1, ["change"]);
+    alice.client().withdraw(&note).unwrap();
+    alice.queue(b"secret plan").unwrap();
+    alice.flush(&link);
+    bob.ledger = alice.ledger.clone();
+    bob.catch_up();
+    assert_eq!(bob.heard, ["Removed"]);
+    // The one that is revoked leaves that to the others.
+    revoke(&g, &mut alice.ledger, &g.admin.id);
+    alice.read(&link);
+    let own = alice.announce();
+    assert!(matches!(own, Err(Error::Group(group::Error::Identity))));
+}
+
+/// Every member may announce the same line, and one is enough. An announcement is not a
+/// note: a change does not leave it behind.
+#[test]
+fn an_announcement_is_let_go_when_another_one_counts() {
+    let g = Grown::new();
+    let (mut alice, mut bob) = both(&g);
+    let link = Link::new(&g, &g.member.id);
+    alice.invite_agent();
+    bob.read(&link);
+    // Alice has not read it yet: she still changes the group.
+    let mut tip = alice.ledger.clone();
+    revoke(&g, &mut tip, &g.machine.id);
+    bob.read_directory();
+    let mine = bob.announce().unwrap().unwrap();
+    assert_eq!(declined(bob.client(), &link, Some((413, TOO_LARGE))), mine);
+    bob.read(&link);
+    bob.client().withdraw(&mine).unwrap();
+    let mine = bob.announce().unwrap().unwrap();
+    alice.rename();
+    assert_eq!(bob.read(&link).1, ["change"]);
+    link.lose.set(true);
+    assert!(matches!(bob.client().flush_one(&link), Err(Error::Transport)));
+    assert_eq!(bob.announce().unwrap(), Some(mine));
+    assert_eq!(bob.read(&link).1, ["revocation"]);
+    assert_eq!(bob.announce().unwrap(), None);
+
+    // Elsewhere, Alice is the first one.
+    let g = Grown::new();
+    let (mut alice, mut bob) = both(&g);
+    let link = Link::new(&g, &g.member.id);
+    alice.invite_agent();
+    bob.read(&link);
+    revoke(&g, &mut alice.ledger, &g.machine.id);
+    bob.read_directory();
+    bob.announce().unwrap().unwrap();
+    alice.announce();
+    let posts = link.posts.get();
+    assert_eq!(bob.read(&link).1, ["revocation"]);
+    assert!(bob.client().flush_one(&link).unwrap().is_none());
+    assert_eq!((link.posts.get(), bob.announce().unwrap()), (posts, None));
 }
 
 /// Every member prepares the same removal. The first one in the log counts, the

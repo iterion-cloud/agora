@@ -35,13 +35,13 @@ To send several notes, queue them all, then flush them all.
 |---|---|
 | `Stale(request)` | A change left this note behind. Nothing was sent this time. `withdraw` it, and queue its text again before any newer one |
 | `Refused` with `stale_note` | Read the log: a change is there. The note then answers `Stale` |
-| `Declined(request, code)` | The relay said twice that the log is closed, or that the request is too large. The log may have the request already. Read on, and try to `withdraw` it after each page |
+| `Declined(request, code)` | The relay said twice that the log is closed, or that the request is too large. Nothing is sent any more. The log may have the request already, so read on, and try to `withdraw` it after each page. If the cause is mended, queue its text again |
 | `Pending` | Read on: a fetched entry may shut a device out |
-| `Group(Revoked)` | [Remove the device](#removing-a-device) first |
+| `Group(Revoked)` | [Announce the revocation, and remove the device](#removing-a-device) first |
 | `Misplaced(request)` | The relay gave this request twice the same number, which this device has already passed: one of them has another log. Tell the owner, read on, and try to `withdraw` the request after each page. If the answer is `NotRefused`, the others may read it, and this device will never see it: `abandon` a note, and come back as a new device for a change |
-| Anything else | It concerns the account, the relay, the network or the moment. Keep the request and try later. A refusal for good first comes this way, as `Refused` or `Protocol` |
+| Anything else | It concerns the account, the relay, the network or the moment. Keep the request and try later. A refusal for good first comes this way, as `Refused` or `Protocol`: call `flush_one` once more before you close the store, since only two answers in a row confirm it |
 
-`withdraw` works only in the cases above. Except for `Stale`, it follows the last answers to that request, which are not stored: after a restart, `flush_one` asks the relay again. It answers `Pending` until the log, read since then, has shown that it does not have the request, and `NotWaiting` when the log had it.
+`withdraw` works only in the cases above. Except for `Stale`, it follows the last answers to that request, which are not stored: after a restart, `flush_one` asks the relay again. It answers `Pending` until the log, read since then, has shown that it does not have the request, and `NotWaiting` when the log had it, or when the change of someone else counted first.
 
 When a note never gets through, `abandon` gives it up whatever the relay said. **Write down that the text is given up before you call it**, and call it again after a crash if the note still waits.
 
@@ -51,12 +51,15 @@ When a note never gets through, `abandon` gives it up whatever the relay said. *
 
 ## Removing a device
 
-Once `consume` settled a revocation, `shut_out` names the members to remove. Until they are out, `queue` answers `Group(Revoked)` and nothing but a change leaves: a note encrypted before is still open to them.
+When the directory revokes a member, or the log announces it, `queue` answers `Group(Revoked)` and no note leaves until that member is out: it could still open one encrypted before.
 
-1. Call `remove` for one of them, then `flush_one`, and read the log.
-2. Start again until `shut_out` is empty.
+1. Call `announce`, unless it answers nothing. It signs the revocation for this log, where the others may not know of it yet. Then `flush_one`, and read the log. One announcement waits at a time, and the first one in the log is enough.
+2. Once `consume` settled it, `shut_out` names the members to remove. Call `remove` for one of them, then `flush_one`, and read the log.
+3. Start again until `announce` answers nothing and `shut_out` is empty.
 
-When it names this very device, `remove` answers `Group(Revoked)`: stop, another member does it.
+**Read the directory often**: nothing else tells the client of a revocation before the log does. Several members learn of it at the same moment, so wait up to 10 seconds, drawn at random, before you announce or remove.
+
+When the one to remove is this very device, `announce` answers `Group(Identity)` and `remove` answers `Group(Revoked)`: stop, another member does it.
 
 Every member may do so at once. The first change in the log counts. The client lets go of its own when another one won. **Compare requests to know which one did**: `consume` gives the entry of each change that counts as `Control`, and its `request` is the one that `remove` or `change_policy` gave you, or it is not. After a crash, `waiting_change` gives it again as long as the change waits.
 
@@ -97,9 +100,10 @@ An error of `consume` changes nothing. The entry stays the oldest one, and nothi
 ## Limits
 
 - Each page is fetched twice, and each call first checks the version and the device: count on six requests for a new page. The entire snapshot is rewritten for each transaction. This prototype uses OpenMLS memory storage internally and pins its representation to the current dependency versions.
-- **No invitation yet, no announcement of a revocation, and no new key for a device that stays.** The client judges the first two when others make them. So a member that only the directory shows as revoked still reads what is written here, until someone announces it in the channel.
+- **No invitation yet, and no new key for a device that stays.** The client judges the first when others make it.
 - **An old backup is noticed only if the relay shows what came after it**, as `Stopped(NotRemembered)`. Do not copy a live snapshot to another device or resume a stale backup.
 - **No comparison of the digests that entries cite** with those of this device, although [frame](frame.md) asks for it. Two histories of one log are not reported. A relay that lies twice alike can make one: this device may then be alone in its group, lose notes both ways and be told `Sent`, or end up with `Stopped(NotRemembered)`.
+- **A note can be written twice when three things meet**: the answer to it was lost, the relay then lowered its ceiling below the size of that note, and the page read next came from a server that lags. The client then takes the refusal for the truth. For a change, this device ends up with `Stopped(NotRemembered)`.
 - **1,000 missing notes per sender and epoch.** Beyond that many notes encrypted and never posted, or skipped by a reader, the next ones cannot be read until the group changes. A note that comes after 1,000 newer ones cannot be read either. Nothing tells the sender.
 - **The secrets of the channel stay in the memory of the process** after the client is dropped, since OpenMLS memory storage does not erase them. Allow neither core dumps nor unencrypted swap.
 - No vault, no durable application history, no resynchronisation after retention loss, no built-in TLS transport. The storage format is not a public interchange format.
