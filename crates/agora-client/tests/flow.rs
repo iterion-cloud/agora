@@ -132,7 +132,7 @@ fn a_note_given_up_is_not_sent_again_and_is_known_when_it_comes_back() {
     bob.reopen();
     assert_eq!(bob.client().waiting().unwrap(), [next]);
     bob.flush(&link);
-    bob.client().pull(&link).unwrap();
+    bob.fetch(&link);
     let given_up = bob.consume();
     assert!(matches!(given_up.as_ref().map(Option::as_deref), Ok(Some("sent"))));
     assert_eq!(bob.read(&link).1, ["sent"]);
@@ -184,15 +184,18 @@ fn an_altered_note_of_this_device_is_not_taken_for_its_own() {
     let link = Link::new(&g, &g.member.id);
     bob.queue(b"mine").unwrap();
     bob.flush(&link);
-    link.twist(|page| {
-        let mut bytes = entry_of(page).payload.as_bytes().to_vec();
-        *bytes.last_mut().unwrap() ^= 1;
-        entry_of(page).payload = bytes.try_into().unwrap();
-    });
-    bob.client().pull(&link).unwrap();
+    for _ in 0..2 {
+        link.twist(|page| {
+            let mut bytes = entry_of(page).payload.as_bytes().to_vec();
+            *bytes.last_mut().unwrap() ^= 1;
+            entry_of(page).payload = bytes.try_into().unwrap();
+        });
+        bob.client().pull(&link).unwrap();
+    }
     let altered = bob.consume();
-    assert!(matches!(altered, Err(Error::Doubtful(group::Error::NotRemembered))));
-    bob.client().refetch(&link).unwrap();
+    assert!(matches!(altered, Err(Error::Stopped(group::Error::NotRemembered))));
+    // Nothing is settled: the truth still takes its place.
+    bob.fetch(&link);
     assert_eq!(bob.consume().unwrap().unwrap(), "sent");
 }
 
@@ -209,12 +212,14 @@ fn a_note_of_this_device_from_before_a_change_counts_for_nobody() {
     bob.client().flush_one(&link).unwrap().unwrap();
     link.lose.set(true);
     assert!(matches!(bob.client().flush_one(&link), Err(Error::Transport)));
-    // A page from before both.
-    link.twist(|page| {
-        page.entries.truncate(1);
-        page.last = page.entries[0].number().into();
-    });
-    bob.client().pull(&link).unwrap();
+    // Two pages from before both.
+    for _ in 0..2 {
+        link.twist(|page| {
+            page.entries.truncate(1);
+            page.last = page.entries[0].number().into();
+        });
+        bob.client().pull(&link).unwrap();
+    }
     assert_eq!(bob.consume().unwrap().unwrap(), "change");
     assert!(matches!(bob.client().flush_one(&link), Err(Error::Stale(r)) if r == two));
     bob.client().withdraw(&two).unwrap();
@@ -255,7 +260,7 @@ fn an_acknowledgement_is_only_the_word_of_the_relay() {
     bob.queue(b"one").unwrap();
     link.answer(200, &format!(r#"{{"number":{settled},"time":1}}"#));
     let impossible = bob.client().flush_one(&link);
-    assert!(matches!(impossible, Err(Error::Protocol)));
+    assert!(matches!(impossible, Err(Error::Misplaced(_))));
     // A number that something else has.
     link.answer(200, &format!(r#"{{"number":{},"time":1}}"#, settled + 1));
     bob.client().flush_one(&link).unwrap().unwrap();
@@ -298,7 +303,6 @@ fn a_false_number_does_not_close_the_channel_for_good() {
             bob.reopen();
         }
         assert_eq!(bob.read(&link).0, Progress::Behind, "{lie}");
-        bob.client().refetch(&link).unwrap();
         assert_eq!(bob.read(&link).0, Progress::Behind, "{lie}");
         assert!(matches!(bob.queue(b"second"), Err(Error::Pending)));
         bob.client().forget().unwrap();
@@ -314,47 +318,48 @@ fn a_false_number_does_not_close_the_channel_for_good() {
     }
 }
 
-/// An entry that was changed on the way is read again. No host sees the lie.
+/// An entry that was changed on the way is read again. No host sees the lie, and this
+/// device cites the same log as the others.
 #[test]
 fn a_false_page_heals_before_it_is_settled() {
     let g = Grown::new();
     let (mut alice, mut bob) = both(&g);
+    type Lie<'a> = Box<dyn Fn(&mut Entry) + 'a>;
+    let lies: [Lie; 4] = [
+        Box::new(|entry| entry.payload = junk()),
+        Box::new(|entry| entry.device = g.member.id.clone()),
+        Box::new(|entry| entry.kind = Kind::Checkpoint),
+        // Nobody signs the time, and what this device cites depends on it.
+        Box::new(|entry| entry.time = number(1)),
+    ];
     let link = Link::new(&g, &g.member.id);
-    let me = g.member.id.clone();
-    alice.say(b"note");
-    link.twist(|page| entry_of(page).payload = junk());
-    bob.client().pull(&link).unwrap();
-    let altered = bob.consume();
-    assert!(matches!(altered, Err(Error::Doubtful(group::Error::Encoding))));
-    bob.client().refetch(&link).unwrap();
-    assert_eq!(bob.consume().unwrap().unwrap(), "note");
-
-    alice.say(b"mine");
-    link.twist(move |page| entry_of(page).device = me);
-    bob.client().pull(&link).unwrap();
-    let echo = bob.consume();
-    assert!(matches!(echo, Err(Error::Doubtful(group::Error::NotRemembered))));
-    bob.client().refetch(&link).unwrap();
-    assert_eq!(bob.consume().unwrap().unwrap(), "mine");
-
-    alice.rename();
-    link.twist(|page| entry_of(page).kind = Kind::Checkpoint);
-    bob.client().pull(&link).unwrap();
-    let control = bob.consume();
-    assert!(matches!(control, Err(Error::Doubtful(group::Error::Frame(_)))));
+    for (i, lie) in lies.iter().enumerate() {
+        // Before the truth, then after it.
+        for late in [false, true] {
+            alice.say(b"note");
+            if late {
+                bob.client().pull(&link).unwrap();
+            }
+            link.twist(|page| lie(entry_of(page)));
+            assert_eq!(bob.read(&link), (Progress::CaughtUp, vec!["note".to_owned()]), "{i}");
+        }
+    }
     // Another lie does not confirm the first one.
-    link.twist(|page| entry_of(page).payload = junk());
-    bob.client().refetch(&link).unwrap();
-    let twice_false = bob.consume();
-    assert!(matches!(twice_false, Err(Error::Doubtful(_))));
-    bob.client().refetch(&link).unwrap();
-    assert_eq!(bob.consume().unwrap().unwrap(), "change");
-    alice.say(b"after");
-    assert_eq!(bob.read(&link).1, ["after"]);
+    alice.rename();
+    for lie in &lies[..2] {
+        link.twist(|page| lie(entry_of(page)));
+        assert_eq!(bob.client().pull(&link).unwrap(), Progress::More);
+        assert_eq!(bob.consume().unwrap(), None);
+    }
+    assert_eq!(bob.read(&link).1, ["change"]);
+    let end = g.world.page(&g.member.id, &bob.log, 0).unwrap();
+    let mut chain = Chain::start(&bob.log);
+    end.iter().for_each(|entry| _ = chain.read(entry).unwrap());
+    assert_eq!(bob.client().position().unwrap(), chain.position());
 }
 
-/// One page shows an entry after the last one. Nothing takes its place, since nobody
-/// writes, and nobody here can.
+/// One page shows a signed entry after the last one. Nothing takes its place, since
+/// nobody writes, and nobody here can.
 #[test]
 fn an_entry_that_the_log_does_not_have_is_forgotten() {
     let g = Grown::new();
@@ -363,20 +368,15 @@ fn an_entry_that_the_log_does_not_have_is_forgotten() {
     let real = alice.say(b"hello");
     let mut more = real.clone();
     more.number = (real.number.get() + 1).try_into().unwrap();
-    more.payload = junk();
+    more.kind = Kind::Checkpoint;
     let shown = more.clone();
     link.twist(move |page| {
         page.last = more.number.into();
         page.entries.push(Slot::Entry(more));
     });
-    bob.client().pull(&link).unwrap();
-    assert_eq!(bob.consume().unwrap().unwrap(), "hello");
-    for _ in 0..2 {
-        assert!(matches!(bob.consume(), Err(Error::Doubtful(_))));
-        assert_eq!(bob.client().refetch(&link).unwrap(), Progress::Behind);
-    }
+    assert_eq!(bob.read(&link), (Progress::Behind, vec!["hello".to_owned()]));
     bob.reopen();
-    assert_eq!(bob.client().pull(&link).unwrap(), Progress::Behind);
+    assert_eq!(bob.read(&link), (Progress::Behind, vec![]));
     // It was given once: there is nothing to go past.
     assert_eq!(bob.client().oldest().unwrap().as_ref(), Some(&shown));
     assert!(matches!(bob.client().skip(shown.number), Err(Error::NotWaiting)));
@@ -389,25 +389,69 @@ fn an_entry_that_the_log_does_not_have_is_forgotten() {
     assert_eq!(alice.heard, ["answer"]);
 }
 
-/// One page shows the last signed entry a second time, and it counts twice. The log
-/// then gives the number of the second one to the next entry.
+/// When it is a note, what this device writes takes its place.
 #[test]
-fn a_change_put_before_what_it_cites_is_let_go() {
+fn a_note_that_the_log_does_not_have_holds_nobody_back() {
     let g = Grown::new();
-    let (mut alice, mut bob) = turned(&g);
-    let link = Link::new(&g, &g.admin.id);
-    let mark = bob.post(Detail::Checkpoint, vec![]);
+    let (mut alice, mut bob) = both(&g);
+    let link = Link::new(&g, &g.member.id);
+    let mut more = alice.say(b"hello");
     link.twist(move |page| {
-        let mut more = mark;
         more.number = (more.number.get() + 1).try_into().unwrap();
         page.last = more.number.into();
         page.entries.push(Slot::Entry(more));
     });
-    assert_eq!(alice.read(&link).1, ["checkpoint", "checkpoint"]);
+    assert_eq!(bob.read(&link), (Progress::Behind, vec!["hello".to_owned()]));
+    bob.queue(b"answer").unwrap();
+    bob.flush(&link);
+    assert_eq!(bob.read(&link), (Progress::CaughtUp, vec!["sent".to_owned()]));
+    alice.catch_up();
+    assert_eq!(alice.heard, ["answer"]);
+}
+
+/// Someone writes before every page, so there is always a note that the relay gave once.
+#[test]
+fn a_channel_that_never_rests_can_be_written_to() {
+    let g = Grown::new();
+    let (mut alice, mut bob) = both(&g);
+    let link = Link::new(&g, &g.member.id);
+    bob.reopen();
+    for n in 0..3 {
+        alice.say(format!("{n}").as_bytes());
+        assert_eq!(bob.client().pull(&link).unwrap(), Progress::More);
+        while bob.consume().unwrap().is_some() {}
+    }
+    bob.queue(b"in between").unwrap();
+    bob.client().flush_one(&link).unwrap().unwrap();
+    alice.catch_up();
+    assert_eq!(alice.heard, ["in between"]);
+}
+
+/// The relay shows the last signed entry a second time, twice alike, and it counts twice.
+/// The log then gives the number of the second one to the next entry.
+#[test]
+fn a_change_put_before_what_it_cites_is_let_go() {
+    let g = Grown::new();
+    let (mut alice, mut bob) = turned(&g);
+    let mark = bob.post(Detail::Checkpoint, vec![]);
+    let link = Link::new(&g, &g.admin.id);
+    for _ in 0..2 {
+        link.twist(|page| {
+            let mut more = mark.clone();
+            more.number = (more.number.get() + 1).try_into().unwrap();
+            page.last = more.number.into();
+            page.entries.push(Slot::Entry(more));
+        });
+        alice.client().pull(&link).unwrap();
+    }
+    for _ in 0..2 {
+        assert_eq!(alice.consume().unwrap().unwrap(), "checkpoint");
+    }
     assert_eq!(alice.client().pull(&link).unwrap(), Progress::Behind);
     let policy = changed(&g.admin, &bob.group, |policy| policy.writers = Writers::Admins);
     let request = alice.change_policy(&policy).unwrap();
-    assert!(matches!(alice.client().flush_one(&link), Err(Error::Protocol)));
+    let misplaced = alice.client().flush_one(&link);
+    assert!(matches!(misplaced, Err(Error::Misplaced(r)) if r == request));
     assert!(matches!(alice.client().withdraw(&request), Err(Error::Pending)));
     assert_eq!(alice.read(&link), (Progress::CaughtUp, vec![]));
     alice.client().withdraw(&request).unwrap();
@@ -432,15 +476,7 @@ fn a_worthless_entry_blocks_nobody() {
     alice.post(Detail::Change, b"\0\x01\0\x02 not a commit".to_vec());
     let last = alice.post(Detail::Change, b"\0\x01\0\x02 nor this".to_vec()).number.get();
     alice.say(b"hello");
-    bob.client().pull(&link).unwrap();
-    let first = bob.consume();
-    assert!(matches!(first, Err(Error::Doubtful(_))));
-    // One page confirms all that it holds.
-    bob.client().refetch(&link).unwrap();
-    for _ in 0..2 {
-        assert_eq!(bob.consume().unwrap().unwrap(), "Encoding");
-    }
-    assert_eq!(bob.consume().unwrap().unwrap(), "hello");
+    assert_eq!(bob.read(&link).1, ["Encoding", "Encoding", "hello"]);
     // A lost change of this epoch is not one that this device misses.
     let old = alice.prepare(|policy| policy.writers = Writers::Admins);
     alice.group.drop_change(&alice.p).unwrap();
@@ -455,34 +491,35 @@ fn a_worthless_entry_blocks_nobody() {
     assert_eq!(alice.heard, ["still here"]);
 }
 
-/// Reading an entry again loses nothing of what was fetched.
+/// Neither a restart nor a server that lags loses it, and nothing is written meanwhile.
 #[test]
-fn a_doubt_keeps_what_was_fetched() {
+fn what_was_fetched_waits_for_a_second_answer() {
     let g = Grown::new();
     let (mut alice, mut bob) = both(&g);
     let link = Link::new(&g, &g.member.id);
-    let doubted = alice.post(Detail::Change, b"\0\x01\0\x02 not a commit".to_vec()).number;
+    let first = alice.post(Detail::Change, b"\0\x01\0\x02 not a commit".to_vec()).number;
     alice.say(b"kept");
-    bob.client().pull(&link).unwrap();
     let at = bob.client().position().unwrap();
-    assert!(matches!(bob.consume(), Err(Error::Doubtful(_))));
-    // A server that lags shows neither, and the network fails.
+    assert_eq!(bob.client().pull(&link).unwrap(), Progress::More);
+    assert_eq!(bob.consume().unwrap(), None);
+    // A server that lags shows neither.
     link.twist(|page| {
         page.entries.clear();
         page.last = number(0);
     });
-    bob.client().refetch(&link).unwrap();
-    assert!(matches!(bob.consume(), Err(Error::Doubtful(_))));
+    assert_eq!(bob.client().pull(&link).unwrap(), Progress::Behind);
+    assert_eq!(bob.consume().unwrap(), None);
     assert_eq!(bob.client().position().unwrap(), at);
     assert!(matches!(bob.queue(b"early"), Err(Error::Pending)));
     // The first entry passed its retention: there is no other version to ask for.
     link.twist(move |page| {
         page.entries.truncate(1);
-        page.entries[0] = Slot::Emptied(doubted);
+        page.entries[0] = Slot::Emptied(first);
     });
-    bob.client().refetch(&link).unwrap();
+    assert_eq!(bob.client().pull(&link).unwrap(), Progress::More);
     assert_eq!(bob.consume().unwrap().unwrap(), "Encoding");
-    assert_eq!(bob.consume().unwrap().unwrap(), "kept");
+    assert_eq!(bob.consume().unwrap(), None);
+    assert_eq!(bob.read(&link), (Progress::CaughtUp, vec!["kept".to_owned()]));
 }
 
 /// An entry may cite a line of the directory that does not exist.
@@ -493,7 +530,7 @@ fn an_entry_ahead_of_the_directory_waits_for_the_owner() {
     let link = Link::new(&g, &g.member.id);
     revoke(&g, &mut alice.ledger, &g.machine.id);
     alice.say(b"later");
-    bob.client().pull(&link).unwrap();
+    bob.fetch(&link);
     let ahead = bob.consume();
     assert!(matches!(ahead, Err(Error::Group(group::Error::Directory(Sight::Ahead)))));
     bob.read_directory();
@@ -505,10 +542,12 @@ fn an_entry_ahead_of_the_directory_waits_for_the_owner() {
     let forged = g.world.append(Kind::Checkpoint, at, frame.done().try_into().unwrap());
     let forged = g.world.post(&g.admin.id, &alice.log, &forged).unwrap().number;
     bob.client().pull(&link).unwrap();
+    // Given once, it may not be in the log at all.
+    assert!(matches!(bob.client().skip(forged), Err(Error::NotWaiting)));
     for _ in 0..2 {
+        bob.fetch(&link);
         let nowhere = bob.consume();
         assert!(matches!(nowhere, Err(Error::Group(group::Error::Directory(Sight::Ahead)))));
-        bob.client().refetch(&link).unwrap();
     }
     assert!(matches!(bob.queue(b"early"), Err(Error::Pending)));
     let next = (forged.get() + 1).try_into().unwrap();
@@ -529,18 +568,9 @@ fn a_device_that_cannot_go_on_stops_and_keeps_its_place() {
     let (mut alice, mut bob) = both(&g);
     let link = Link::new(&g, &g.member.id);
     bob.queue(b"written before").unwrap();
-    // The directory came with another time on its last line.
-    bob.ledger = Ledger::new(*g.ledger.organisation(), g.log.clone());
-    for mut line in g.world.page(&g.member.id, &g.log, 0).unwrap() {
-        if line.number == Grown::point(&g.ledger).number {
-            line.time = number(1);
-        }
-        _ = bob.ledger.read(&line, &AwsLc);
-    }
+    bob.ledger = another_directory(&g, &g.ledger);
     alice.say(b"kept");
-    bob.client().pull(&link).unwrap();
-    assert!(matches!(bob.consume(), Err(Error::Doubtful(_))));
-    bob.client().refetch(&link).unwrap();
+    bob.fetch(&link);
     let stopped = bob.consume();
     assert!(matches!(stopped, Err(Error::Stopped(group::Error::Directory(Sight::Another { .. })))));
     let held = bob.client().flush_one(&link);
@@ -554,12 +584,43 @@ fn a_device_that_cannot_go_on_stops_and_keeps_its_place() {
     let mut broken = alice.prepare(|policy| policy.writers = Writers::Admins);
     *broken.last_mut().unwrap() ^= 1;
     alice.post(Detail::Change, broken);
-    bob.client().pull(&link).unwrap();
+    bob.fetch(&link);
     assert_eq!(bob.consume().unwrap().unwrap(), "sent");
-    assert!(matches!(bob.consume(), Err(Error::Doubtful(_))));
-    bob.client().refetch(&link).unwrap();
     let cut = bob.consume();
     assert!(matches!(cut, Err(Error::Stopped(group::Error::Mls(_)))));
+}
+/// This one came with another time on its last line.
+fn another_directory(g: &Grown, tip: &Ledger) -> Ledger {
+    let mut ledger = Ledger::new(*g.ledger.organisation(), g.log.clone());
+    for mut line in g.world.page(&g.member.id, &g.log, 0).unwrap() {
+        if line.number == Grown::point(tip).number {
+            line.time = number(1);
+        }
+        _ = ledger.read(&line, &AwsLc);
+    }
+    ledger
+}
+
+/// Its author cited a directory that nobody else has.
+#[test]
+fn a_change_of_this_device_that_the_owner_skips_is_let_go() {
+    let g = Grown::new();
+    let (mut alice, bob) = turned(&g);
+    let link = Link::new(&g, &g.admin.id);
+    let mut tip = g.ledger.clone();
+    revoke(&g, &mut tip, &g.machine.id);
+    alice.ledger = another_directory(&g, &tip);
+    let policy = changed(&g.admin, &bob.group, |policy| policy.writers = Writers::Admins);
+    alice.change_policy(&policy).unwrap();
+    alice.flush(&link);
+    alice.ledger = tip;
+    alice.fetch(&link);
+    let stopped = alice.consume();
+    assert!(matches!(stopped, Err(Error::Stopped(group::Error::Directory(Sight::Another { .. })))));
+    let mine = alice.client().oldest().unwrap().unwrap().number;
+    alice.client().skip(mine).unwrap();
+    assert_eq!(alice.client().waiting_change().unwrap(), None);
+    alice.queue(b"goes on").unwrap();
 }
 
 /// `docs/core.md`: while a revoked device remains in the group, nothing leaves.
@@ -577,9 +638,12 @@ fn a_queued_note_waits_until_the_revoked_device_is_out() {
     let mut chain = Chain::resume(alice.client().position().unwrap());
     let what = (Detail::Revocation { statement }, vec![]);
     post(&g, &alice.ledger, &alice.id, &alice.log, &mut chain, what);
+    // One answer is enough to hold the note back, and not to settle anything.
     alice.client().pull(&link).unwrap();
     let unread = alice.client().flush_one(&link);
     assert!(matches!(unread, Err(Error::Pending)));
+    assert_eq!(alice.consume().unwrap(), None);
+    alice.fetch(&link);
     assert_eq!(alice.consume().unwrap().unwrap(), "revocation");
     alice.reopen();
     alice.read(&link);
@@ -692,7 +756,7 @@ fn a_new_policy_holds_after_a_restart() {
     link.answer(413, too_large);
     assert_eq!(refused(alice.client(), &link), Code::EntryTooLarge);
     assert!(matches!(alice.client().withdraw(&taken), Err(Error::Pending)));
-    alice.client().pull(&link).unwrap();
+    alice.fetch(&link);
     assert!(matches!(alice.client().withdraw(&taken), Err(Error::Pending)));
     assert_eq!(alice.consume().unwrap().unwrap(), "change");
     assert!(matches!(alice.client().withdraw(&taken), Err(Error::NotWaiting)));
@@ -716,7 +780,7 @@ fn nothing_is_written_over_a_fetched_entry() {
     let (mut alice, mut bob) = both(&g);
     let link = Link::new(&g, &g.member.id);
     alice.rename();
-    bob.client().pull(&link).unwrap();
+    bob.fetch(&link);
     assert!(matches!(bob.queue(b"unreadable"), Err(Error::Pending)));
     assert_eq!(bob.consume().unwrap().unwrap(), "change");
     // A note that waits holds nothing back while no change came after it.
@@ -734,28 +798,38 @@ fn nothing_is_written_over_a_fetched_entry() {
 fn a_relay_that_lags_or_emptied_an_entry_is_noticed() {
     let g = Grown::new();
     let (mut alice, mut bob) = both(&g);
-    let link = Link::new(&g, &g.member.id);
     let one = alice.say(b"one").number;
     let two = alice.say(b"two").number;
-    let at = bob.client().position().unwrap();
-    link.twist(move |page| page.entries[1] = Slot::Emptied(two));
+    let link = Link::new(&g, &g.member.id);
+    // What comes before the emptied one is read first.
+    let emptied = |page: &mut Page| *page.entries.last_mut().unwrap() = Slot::Emptied(two);
+    for _ in 0..2 {
+        link.twist(emptied);
+        assert_eq!(bob.client().pull(&link).unwrap(), Progress::More);
+    }
+    assert_eq!(bob.consume().unwrap().unwrap(), "one");
+    assert_eq!(bob.consume().unwrap(), None);
+    link.twist(emptied);
     assert!(matches!(bob.client().pull(&link), Err(Error::Emptied(n)) if n == two));
-    assert_eq!(bob.client().position().unwrap(), at);
+    assert_eq!(bob.client().position().unwrap().number.get(), one.get());
 
     // A page tells how long the log is.
-    link.twist(|page| page.entries.truncate(1));
-    assert_eq!(bob.client().pull(&link).unwrap(), Progress::More);
-    assert_eq!(bob.consume().unwrap().unwrap(), "one");
+    alice.say(b"three");
+    for _ in 0..2 {
+        link.twist(|page| page.entries.truncate(1));
+        assert_eq!(bob.client().pull(&link).unwrap(), Progress::More);
+    }
+    assert_eq!(bob.consume().unwrap().unwrap(), "two");
     assert!(matches!(bob.queue(b"early"), Err(Error::Pending)));
     link.twist(move |page| {
         page.entries.clear();
-        page.last = one.into();
+        page.last = two.into();
     });
     assert_eq!(bob.client().pull(&link).unwrap(), Progress::Behind);
-    assert_eq!(bob.read(&link), (Progress::CaughtUp, vec!["two".to_owned()]));
+    assert_eq!(bob.read(&link), (Progress::CaughtUp, vec!["three".to_owned()]));
 
     // So does an acknowledgement, after a restart too.
-    bob.queue(b"three").unwrap();
+    bob.queue(b"four").unwrap();
     let ack = bob.client().flush_one(&link).unwrap().unwrap();
     bob.reopen();
     link.twist(move |page| {
@@ -777,12 +851,13 @@ fn a_delivered_note_cannot_be_opened_again() {
     assert_eq!(bob.read(&link).1, ["once"]);
     bob.reopen();
     old.number = alice.say(b"next").number;
-    link.twist(move |page| *entry_of(page) = old);
-    bob.client().pull(&link).unwrap();
-    let again = bob.consume();
-    assert!(matches!(again, Err(Error::Doubtful(group::Error::Mls(_)))));
-    bob.client().refetch(&link).unwrap();
-    assert_eq!(bob.consume().unwrap().unwrap(), "next");
+    for _ in 0..2 {
+        let old = old.clone();
+        link.twist(move |page| *entry_of(page) = old);
+        bob.client().pull(&link).unwrap();
+    }
+    let again = bob.consume().unwrap();
+    assert_eq!(again.unwrap(), "Mls(\"authenticate note\")");
 }
 
 #[test]

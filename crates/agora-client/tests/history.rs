@@ -15,8 +15,6 @@ use agora_core::{directory::Sight, group};
 use common::Grown;
 use pair::{Dice, Host, Link, Peer, both, changed, revoke, turned};
 
-/// The relay that omits an entry, or gives one twice under two numbers, is not here:
-/// it shows another log, and `docs/client.md` says what that costs.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Lie {
     /// The request never reached the relay, which answers this.
@@ -34,12 +32,21 @@ enum Lie {
     Device,
     Sort,
     Time,
+    Later,
     Last,
     Emptied,
     Phantom,
+    /// The first entry of the page is left out, and the others take its place.
+    Omitted,
+    Swapped,
+    /// The last one comes again under the next number.
+    Doubled,
 }
 use Lie::*;
-const LIES: [Lie; 15] = [
+const LIES: [Lie; 19] = [
+    Omitted,
+    Swapped,
+    Doubled,
     Phantom,
     TakenTooLarge,
     Acknowledged,
@@ -55,10 +62,11 @@ const LIES: [Lie; 15] = [
     TakenStale,
     Sort,
     Time,
+    Later,
 ];
 impl Lie {
     fn is_on_a_page(self) -> bool {
-        matches!(self, Payload | Device | Sort | Time | Last | Emptied | Phantom)
+        !matches!(self, Acknowledged | Stale | TooLarge | Closed) && !self.is_after_the_fact()
     }
     fn is_after_the_fact(self) -> bool {
         matches!(self, TakenFarAway | TakenTooLarge | TakenClosed | TakenStale)
@@ -77,7 +85,21 @@ impl Lie {
         }
     }
     fn twist(self, g: &Grown, page: &mut Page) {
-        let Some(slot) = page.entries.last_mut() else { return };
+        if matches!(self, Omitted | Swapped) {
+            let from = page.entries[0].number().get();
+            if self == Swapped {
+                page.entries.reverse();
+            } else {
+                page.entries.remove(0);
+                page.last = number(page.last.get() - 1);
+            }
+            for (slot, n) in page.entries.iter_mut().zip(from..) {
+                let Slot::Entry(entry) = slot else { unreachable!() };
+                entry.number = common::at(n);
+            }
+            return;
+        }
+        let slot = page.entries.last_mut().unwrap();
         let Slot::Entry(entry) = slot else { unreachable!() };
         match self {
             Payload => entry.payload = vec![1].try_into().unwrap(),
@@ -88,13 +110,16 @@ impl Lie {
             Sort if entry.kind == Kind::Note => entry.kind = Kind::Change,
             Sort => entry.kind = Kind::Note,
             Time => entry.time = 1u8.into(),
+            Later => entry.time = number(entry.time.get() + 90 * 24 * 3600),
             Last => page.last = number(page.last.get() + 2),
             Emptied => *slot = Slot::Emptied(entry.number),
             _ => {
                 let mut more = entry.clone();
                 more.number = common::at(entry.number.get() + 1);
-                more.request = common::request();
-                more.payload = vec![1].try_into().unwrap();
+                if self == Phantom {
+                    more.request = common::request();
+                    more.payload = vec![1].try_into().unwrap();
+                }
                 page.last = more.number.into();
                 page.entries.push(Slot::Entry(more));
             }
@@ -220,13 +245,11 @@ impl Run<'_> {
                 | Err(Error::Refused(_) | Error::Pending | Error::Transport | Error::Protocol) => {
                     return;
                 }
-                Err(other) => panic!("{other:?}\n{}", self.trace.join("\n")),
+                Err(other) => panic!("{other:?}"),
             }
         }
     }
-    /// Consume what was fetched. False when the relay shows less than that.
-    fn consume(&mut self) -> bool {
-        let mut doubts = 0;
+    fn consume(&mut self) {
         loop {
             let dies = self.dies();
             let client = self.host.client.as_mut().unwrap();
@@ -249,32 +272,23 @@ impl Run<'_> {
             });
             match step {
                 Ok(Some(())) => (),
-                Ok(None) => return true,
+                Ok(None) => return,
                 Err(Error::Transport) => self.die(),
-                Err(Error::Doubtful(why)) => {
-                    doubts += 1;
-                    assert!(doubts < 100, "doubts without end");
-                    let again = self.host.client().refetch(&self.link);
-                    self.note(format!("{why:?}, then {again:?}"));
-                    match again {
-                        Ok(Progress::Behind) => return false,
-                        Ok(_) => (),
-                        Err(other) => panic!("{other:?}"),
-                    }
-                }
                 Err(Error::Group(group::Error::Directory(Sight::Ahead))) => {
                     let before = self.host.ledger.position();
                     self.host.read_directory();
                     assert_ne!(before, self.host.ledger.position());
                 }
-                Err(other) => panic!("{other:?}\n{}", self.trace.join("\n")),
+                Err(other) => panic!("{other:?}"),
             }
         }
     }
     /// Read the log to its end. False when the relay shows less than it did.
     fn read(&mut self) -> bool {
-        loop {
-            if let Some(lie) = self.lie.filter(|lie| lie.is_on_a_page()) {
+        for _ in 0..99 {
+            // It comes with the first answer about an entry, or with a later one.
+            let now = self.dice.roll(2) == 0;
+            if let Some(lie) = self.lie.filter(|lie| now && lie.is_on_a_page()) {
                 let g = self.g;
                 let after = self.host.client().position().unwrap().number.get();
                 if !g.world.page(&g.admin.id, &self.host.log, after).unwrap().is_empty() {
@@ -285,15 +299,14 @@ impl Run<'_> {
             }
             let progress = self.host.client().pull(&self.link);
             self.note(format!("pull: {progress:?}"));
-            if !self.consume() {
-                return false;
-            }
+            self.consume();
             match progress {
                 Ok(Progress::More) | Err(Error::Emptied(_)) => (),
                 Ok(progress) => return progress == Progress::CaughtUp,
                 Err(other) => panic!("{other:?}"),
             }
         }
+        panic!("the end never comes");
     }
 }
 

@@ -34,9 +34,7 @@ pub enum Error {
     Replaced,
     Exists,
     Group(group::Error),
-    /// The oldest entry was refused, and the relay may have altered it: `refetch`.
-    Doubtful(group::Error),
-    /// The relay gave this entry twice. This device cannot go on past it.
+    /// This device cannot go on past the oldest entry.
     Stopped(group::Error),
     BadPage(BadPage),
     Emptied(EntryNumber),
@@ -48,13 +46,14 @@ pub enum Error {
     Version(Vec<String>),
     /// The last answer to this request was not a final refusal.
     NotRefused,
-    /// No such request waits, or this entry is not the oldest one fetched, or the
-    /// relay gave it once only.
+    /// No such request waits, or this entry is not the one that `consume` judges next.
     NotWaiting,
     /// A change left this note behind. It does not leave: `withdraw` it.
     Stale(RequestId),
     /// The relay will never take this request: `withdraw` it.
     Declined(RequestId, Code),
+    /// The relay gives this request a number that this device has already passed.
+    Misplaced(RequestId),
     Pending,
 }
 impl From<std::io::Error> for Error {
@@ -147,14 +146,14 @@ impl Outgoing {
 #[derive(Serialize, Deserialize)]
 struct Fetched {
     entry: Entry,
-    /// The relay gave it twice alike.
+    /// The relay gave it twice alike. Before that, nothing is taken from it: neither
+    /// its place nor its time is signed.
     twice: bool,
 }
 #[derive(Serialize, Deserialize)]
 struct State {
     group: SavedGroup,
     storage: Vec<(Vec<u8>, Vec<u8>)>,
-    read: Position,
     /// The last entry that `consume` settled.
     settled: Position,
     seen: Number,
@@ -188,6 +187,11 @@ impl State {
     }
     fn is_stale(&self, out: &Outgoing) -> bool {
         !out.is_change() && out.append.cites.number < self.changed
+    }
+    /// Nothing fetched can change the group: only notes that the relay gave once are
+    /// left. A new one may come with every page, and must not hold back what is written.
+    fn is_calm(&self) -> bool {
+        self.inbox.iter().all(|held| !held.twice && held.entry.kind == Kind::Note)
     }
     /// Let go of the request that this entry of this device carries, byte for byte.
     fn came_back(&mut self, entry: &Entry) -> bool {
@@ -234,10 +238,11 @@ pub struct Client {
     /// it counts for nobody. Not stored: after a restart, sending it again gives the
     /// same answer.
     refused: Option<RequestId>,
-    /// The log was read to its end since the store was opened, and since the relay
-    /// refused a change for good. It then shows what this device wrote after an old
-    /// copy, before that copy writes over it, and whether it has that change.
-    current: bool,
+    /// Where the log ended on the first page since the store was opened, and since the
+    /// relay refused a change for good. Settled up to there, the log has shown what this
+    /// device wrote after an old copy, before that copy writes over it, and whether it
+    /// has that change.
+    until: Option<Number>,
 }
 impl Client {
     /// Transfer an established group and its dedicated provider into the store.
@@ -252,7 +257,9 @@ impl Client {
     ) -> Result<Self, Box<NotCreated>> {
         let log = group.policy().policy.channel.clone();
         match Self::first(root, key, &device, &log, position, &provider, &group) {
-            Ok(store) => Ok(Self { store, device, log, refused: None, current: true }),
+            Ok(store) => {
+                Ok(Self { store, device, log, refused: None, until: Some(Number::default()) })
+            }
             Err(error) => Err(Box::new(NotCreated { error, provider, group })),
         }
     }
@@ -274,7 +281,6 @@ impl Client {
         let mut state = State {
             group: group.save(),
             storage: vec![],
-            read: position,
             settled: position,
             seen: position.number,
             changed: Number::default(),
@@ -288,16 +294,21 @@ impl Client {
     pub fn open(root: &Path, key: [u8; 32], device: DeviceId, log: LogId) -> Result<Self, Error> {
         let store = store::Store::lock(root, key, &device, &log)?;
         store.read()?.load(&log)?;
-        Ok(Self { store, device, log, refused: None, current: false })
+        Ok(Self { store, device, log, refused: None, until: None })
     }
+    /// The last entry that `consume` settled.
     pub fn position(&self) -> Result<Position, Error> {
-        Ok(self.store.read()?.read)
+        Ok(self.store.read()?.settled)
     }
     fn at_the_end(&self, state: &State) -> Result<(), Error> {
-        if !self.current || !state.inbox.is_empty() || state.read.number < state.seen {
-            return Err(Error::Pending);
+        let settled = state.settled.number;
+        let read = self.until.is_some_and(|until| until <= settled);
+        let fetched = settled.get() + state.inbox.len() as u64;
+        if read && state.is_calm() && state.seen.get() <= fetched {
+            Ok(())
+        } else {
+            Err(Error::Pending)
         }
-        Ok(())
     }
     /// The log must be read to its end before this device writes.
     fn ready(&self, id: &Identity<'_>) -> Result<State, Error> {
@@ -335,8 +346,12 @@ impl Client {
         }
         let (p, mut group) = state.load(&self.log)?;
         let request = ids::request(&AwsLc).map_err(|_| Error::Random)?;
-        let env =
-            Envelope { log: &self.log, device: &self.device, request: &request, cites: state.read };
+        let env = Envelope {
+            log: &self.log,
+            device: &self.device,
+            request: &request,
+            cites: state.settled,
+        };
         let append = group.write(&p, id, snapshot, env, plaintext)?;
         self.keep(state, append, &p, &group)
     }
@@ -372,8 +387,12 @@ impl Client {
         let (p, mut group) = state.load(&self.log)?;
         let content = prepare(&p, &mut group)?;
         let request = ids::request(&AwsLc).map_err(|_| Error::Random)?;
-        let env =
-            Envelope { log: &self.log, device: &self.device, request: &request, cites: state.read };
+        let env = Envelope {
+            log: &self.log,
+            device: &self.device,
+            request: &request,
+            cites: state.settled,
+        };
         let header = Header { directory: snapshot.point(), detail: Detail::Change };
         let author = Author { device: id.device, key: &id.pair.seed };
         let append = author.sign(&AwsLc, env, &header, content).map_err(group::Error::Frame)?;
@@ -413,7 +432,7 @@ impl Client {
             return Ok(None);
         }
         // An entry that is not settled may shut a device out.
-        if !state.inbox.is_empty() {
+        if !state.is_calm() {
             return Err(Error::Pending);
         }
         let members = state.load(&self.log)?.1.check_members();
@@ -456,7 +475,7 @@ impl Client {
                 // An entry that is not after what it cites counts for nobody.
                 self.let_go(&state.outbox[next]);
             }
-            return Err(Error::Protocol);
+            return Err(Error::Misplaced(request));
         }
         state.seen = state.seen.max(ack.number.into());
         state.outbox[next].fate = Fate::Taken(ack.number);
@@ -465,12 +484,14 @@ impl Client {
     }
     /// The relay leaves this request no way to count: it may be withdrawn.
     fn let_go(&mut self, out: &Outgoing) {
-        self.current &= !out.is_change();
+        if out.is_change() {
+            self.until = None;
+        }
         self.refused = Some(out.append.request.clone());
     }
     /// Let go of a note that a change left behind, or of a request that `flush_one`
-    /// saw refused for good, or answered with `Protocol` for its number. The text is
-    /// not kept: the caller queues it again if it still matters. A change is let go once the log, read to its end since the
+    /// saw refused for good, or misplaced before what it cites. The text is not kept:
+    /// the caller queues it again if it still matters. A change is let go once the log, read to its end since the
     /// refusal, does not have it: its author would be cut off if it counted.
     pub fn withdraw(&mut self, request: &RequestId) -> Result<(), Error> {
         let mut state = self.store.read()?;
@@ -504,41 +525,19 @@ impl Client {
         }
         self.store.commit(&state)
     }
-    fn page(
-        &self,
-        t: &impl Transport,
-        after: Number,
-        seen: Number,
-    ) -> Result<(Page, Progress), Error> {
-        self.connect(t)?;
-        let mut cursor = Cursor::new(after);
-        cursor.saw(seen);
-        let path = format!("/v0/logs/{}/entries?after={}", self.log, after.get());
-        let page = call(t, &path, None)?;
-        let progress = cursor.page(&page).map_err(Error::BadPage)?;
-        Ok((page, progress))
-    }
-    /// Persist the complete page and cursor together before delivering entries.
+    /// Fetch the entries after the last one settled, and keep them. The relay must give
+    /// each one twice alike: what differs takes the place of what was held. `More` asks
+    /// for another call, once `consume` has nothing left to give.
     pub fn pull(&mut self, t: &impl Transport) -> Result<Progress, Error> {
+        self.connect(t)?;
         let mut state = self.store.read()?;
-        let (page, progress) = self.page(t, state.read.number, state.seen)?;
-        for slot in page.entries {
-            match slot {
-                Slot::Emptied(n) => return Err(Error::Emptied(n)),
-                Slot::Entry(entry) => state.inbox.push_back(Fetched { entry, twice: false }),
-            }
-        }
-        state.seen = state.seen.max(page.last);
-        self.settle_position(state)?;
-        self.current |= progress != Progress::Behind;
-        Ok(progress)
-    }
-    /// Ask the relay again for the entries fetched and not settled. What it gives
-    /// alike is confirmed; what differs takes the place of what was held. Nothing
-    /// that was fetched is lost. `Behind` when it shows less than what is held.
-    pub fn refetch(&mut self, t: &impl Transport) -> Result<Progress, Error> {
-        let mut state = self.store.read()?;
-        let (page, progress) = self.page(t, state.settled.number, state.seen)?;
+        let after = state.settled.number;
+        let mut cursor = Cursor::new(after);
+        cursor.saw(state.seen);
+        let page: Page =
+            call(t, &format!("/v0/logs/{}/entries?after={}", self.log, after.get()), None)?;
+        let mut progress = cursor.page(&page).map_err(Error::BadPage)?;
+        let mut whole = true;
         for (i, slot) in page.entries.into_iter().enumerate() {
             match (slot, state.inbox.get_mut(i)) {
                 (Slot::Entry(entry), Some(held)) => {
@@ -550,29 +549,30 @@ impl Client {
                 }
                 // The relay has no other version to give.
                 (Slot::Emptied(_), Some(held)) => held.twice = true,
-                (Slot::Emptied(_), None) => break,
+                (Slot::Emptied(n), None) if i == 0 => return Err(Error::Emptied(n)),
+                (Slot::Emptied(_), None) => {
+                    whole = false;
+                    break;
+                }
             }
         }
         state.seen = state.seen.max(page.last);
-        self.settle_position(state)?;
-        Ok(progress)
-    }
-    /// The position read follows from what is held after the one settled.
-    fn settle_position(&mut self, mut state: State) -> Result<(), Error> {
-        let mut chain = Chain::resume(state.settled);
-        for held in &state.inbox {
-            chain.read(&held.entry).map_err(|_| Error::BadPage(BadPage::Hole))?;
+        whole &= state.inbox.iter().all(|held| held.twice);
+        if progress == Progress::CaughtUp && !whole {
+            progress = Progress::More;
         }
-        state.read = chain.position();
-        self.store.commit(&state)
+        self.store.commit(&state)?;
+        if progress != Progress::Behind {
+            self.until.get_or_insert(state.seen);
+        }
+        Ok(progress)
     }
     /// Forget what the relay announced or showed past the last entry settled, and
     /// believe it again. For the owner to decide, when the relay keeps showing less.
     pub fn forget(&mut self) -> Result<(), Error> {
-        self.current = false;
+        self.until = None;
         let mut state = self.store.read()?;
         state.inbox.clear();
-        state.read = state.settled;
         state.seen = state.settled.number;
         for out in &mut state.outbox {
             if matches!(out.fate, Fate::Taken(_)) {
@@ -581,16 +581,16 @@ impl Client {
         }
         self.store.commit(&state)
     }
-    /// Judge the oldest entry fetched, apply it to the group, and give it to the host.
-    /// An error of the host leaves everything as it was. Nothing is refused for good
-    /// before the relay gave it twice.
+    /// Judge the oldest entry that the relay gave twice, apply it to the group, and give
+    /// it to the host. An error of the host leaves everything as it was.
     pub fn consume<T>(
         &mut self,
         ledger: &Ledger,
         handle: impl FnOnce(&Entry, Read) -> Result<T, Error>,
     ) -> Result<Option<T>, Error> {
         let mut state = self.store.read()?;
-        let Some(Fetched { entry, twice }) = state.inbox.pop_front() else { return Ok(None) };
+        let ready = state.inbox.pop_front().filter(|held| held.twice);
+        let Some(Fetched { entry, .. }) = ready else { return Ok(None) };
         let (mut p, mut group) = state.load(&self.log)?;
         let own = entry.device == self.device;
         let known = own && state.came_back(&entry);
@@ -604,7 +604,6 @@ impl Client {
             Ok(read) => read,
             Err(why) => match why.verdict(entry.kind) {
                 Verdict::ReadDirectory => return Err(Error::Group(why)),
-                _ if !twice => return Err(Error::Doubtful(why)),
                 Verdict::Stop => return Err(Error::Stopped(why)),
                 Verdict::Worthless => {
                     // The refusal may have moved the ratchet.
@@ -626,7 +625,7 @@ impl Client {
         self.store.commit(&state)?;
         Ok(Some(value))
     }
-    /// The entry that `consume` judges next. It names the device whose entry stops
+    /// The oldest entry fetched and not settled. It names the device whose entry stops
     /// this one.
     pub fn oldest(&self) -> Result<Option<Entry>, Error> {
         Ok(self.store.read()?.inbox.pop_front().map(|held| held.entry))
@@ -641,6 +640,11 @@ impl Client {
         let entry = head.ok_or(Error::NotWaiting)?.entry;
         if entry.device == self.device {
             state.came_back(&entry);
+            let (p, mut group) = state.load(&self.log)?;
+            if group.prepared(&entry) {
+                group.drop_change(&p)?;
+                state.capture(&p, &group)?;
+            }
         }
         state.advance(&entry)?;
         self.store.commit(&state)

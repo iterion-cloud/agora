@@ -20,9 +20,9 @@ Writes use a fresh random nonce, a new owner-only file named `state.next`, file 
 
 `queue` answers `Pending`:
 
-- after `open`, `forget` or a change that the relay declined, until `pull` has answered `CaughtUp`;
-- while a fetched entry waits for `consume`;
-- until the log has been read as far as the relay announced it, so after an acknowledgement until your own note comes back;
+- after `open`, `forget` or a change that the relay declined, until you have consumed the log as far as the next page says it goes;
+- while an entry is ready for `consume`, or a signed one waits for its second answer;
+- until `pull` has gone as far as the relay announced, so after an acknowledgement until your own note shows;
 - while a note written before the last group change waits.
 
 It can also refuse the text. `Group(Revoked)`: [remove a device](#removing-a-device) first. `Group(Policy)`: this account may not write in this channel. `Group(Removed)`: this device is out of the group. `Group(Identity)`: the directory, as you have read it, does not have this device or has it as revoked. `Group(Directory(There))`: this directory was [restored](directory.md) and does not count yet, so read it to its end.
@@ -36,9 +36,9 @@ To send several notes, queue them all, then flush them all.
 | `Stale(request)` | A change left this note behind. Nothing was sent this time. `withdraw` it, and queue its text again before any newer one |
 | `Refused` with `stale_note` | Read the log: a change is there. The note then answers `Stale` |
 | `Declined(request, code)` | The log is closed, or the request is too large. Read the log to its end, since it may have the request already. If it does not, `withdraw` the request |
-| `Pending` | Consume what was fetched: it may shut a device out |
+| `Pending` | Read on: a fetched entry may shut a device out |
 | `Group(Revoked)` | [Remove the device](#removing-a-device) first |
-| `Protocol`, again and again | A server on the way answers for the relay, or the relay gives a number that this device has already passed. Tell the owner. If it comes from a change, read the log to its end, then try to `withdraw` it. If the answer is `NotRefused`, the others may count that change, and this device will never see it: come back as a new device |
+| `Misplaced(request)` | The relay gives this request a number that this device has already passed, so one of them has another log. Tell the owner. Read the log to its end, then `withdraw` the request. If the answer is `NotRefused`, the others may read it, and this device will never see it: `abandon` a note, and come back as a new device for a change |
 | Anything else | It concerns the account, the relay, the network or the moment. Keep the request and try later |
 
 `withdraw` works only in the cases above. Except for `Stale`, it follows the last answer to that request, which is not stored: after a restart, `flush_one` asks the relay again. A change is let go only once the log, read to its end since that answer, does not show it. Until then, `withdraw` answers `Pending`.
@@ -64,7 +64,9 @@ Every member may do so at once. The first change in the log counts. The client l
 
 ## Reading
 
-`pull` and `flush_one` negotiate the relay version, and `Error::Version` names the ones the relay speaks. `pull` also checks the connected device and fetches one page. A gap or emptied slot stops the page without partially advancing. The stored position means fetched, not accepted. **Consume each page before you ask for the next one**, since every operation rewrites the whole state.
+**Call `pull`, then `consume` until it answers nothing. Start again as long as `pull` answers `More`.** Both `pull` and `flush_one` check the relay version and the connected device. `Error::Version` names the versions the relay speaks.
+
+**`pull` fetches the page after the last entry settled, and `consume` takes only what the relay gave twice alike.** Neither the place of an entry nor its time is signed, and one false page would otherwise leave this device alone in its group. So each page is fetched twice, and the first `pull` that shows an entry always answers `More`. What differs from one answer to the next takes the place of what was held. Let no cache answer for the relay. Write between two calls if you need to: in a channel that never rests, there is always more.
 
 `consume` takes the directory as you have read it, judges the oldest entry, applies it to the group, and gives your callback what it found:
 
@@ -81,26 +83,23 @@ An error of `consume` changes nothing. The entry stays the oldest one, and nothi
 
 | Answer | What to do |
 |---|---|
-| `Doubtful(reason)` | Refused once. The relay may have altered it: call `refetch`, then `consume` again. Only what the relay gives twice alike is refused for good. If `refetch` keeps answering `Behind`, the log may not have this entry at all: see below |
-| `Group(Directory(Ahead))`, or `There` for a [restored](directory.md) one | Read the directory to its end, then call `consume` again. If the answer stays the same, `refetch` once. Then the entry cites a line that does not exist, or the relay hides it: tell the owner |
+| `Group(Directory(Ahead))`, or `There` for a [restored](directory.md) one | Read the directory to its end, then call `consume` again. If the answer stays the same, the entry cites a line that does not exist, or the relay hides it: tell the owner |
 | `Stopped(Directory(Another))` | Two directories exist, or the author lies. Tell the owner. Call `consume` again once yours is mended |
 | `Stopped(Rejected(_))` | A later version may count this change. Update the client, then call `consume` again |
 | `Stopped(_)` otherwise | This device was removed, cannot open a change of the group, or was restored from an old state. Tell the owner, and come back as a new device |
 
-`refetch` asks for the same entries again and loses nothing of what was fetched.
+**`Behind`, from `pull`, means that the relay showed or announced more than it now shows.** Try again, and tell the owner if it lasts. If the owner decides that the rest was false, `forget` drops the number announced and the entries not settled. Then `pull` again: what the log really has comes back.
 
-**`Behind`, from `pull` or `refetch`, means that the relay showed or announced more than it now shows.** Try again, and tell the owner if it lasts. If the owner decides that the rest was false, `forget` drops the number announced and the entries not settled. Then `pull` again: what the log really has comes back.
-
-**`skip` goes past an entry without judging it. Leave it to the owner**: it is final, and a change that the others apply cuts this device off. `oldest` gives the entry to show them, with its number, kind and author. The relay must have given it twice: `skip` answers `NotWaiting` otherwise. An entry that the log does not have is for `forget`, never for `skip`.
+**`skip` goes past an entry without judging it. Leave it to the owner**: it is final, and a change that the others apply cuts this device off. `oldest` gives the entry to show them, with its number, kind and author. The relay must have given it twice: `skip` answers `NotWaiting` otherwise. An entry that the log does not have is for `forget`, never for `skip`. A change of this very device that is skipped is let go.
 
 `pull` can also answer `Emptied`: an entry that this device needed has passed its retention. Ask once more. If the answer stays the same, come back as a new device.
 
 ## Limits
 
-- The entire snapshot is rewritten for each transaction. This prototype uses OpenMLS memory storage internally and pins its representation to the current dependency versions.
+- Each page is fetched twice, and the entire snapshot is rewritten for each transaction. This prototype uses OpenMLS memory storage internally and pins its representation to the current dependency versions.
 - **No invitation yet, no announcement of a revocation, and no new key for a device that stays.** The client judges the first two when others make them.
 - **An old backup is noticed only if the relay shows what came after it**, as `Stopped(NotRemembered)`. Do not copy a live snapshot to another device or resume a stale backup.
-- **No comparison of the digests that entries cite** with those of this device, although [frame](frame.md) asks for it. Two histories of one log are not reported. One false page is enough to make one: when it leaves an entry out, this device never reads that entry, and may end up with `Stopped(NotRemembered)` or a note sent twice.
+- **No comparison of the digests that entries cite** with those of this device, although [frame](frame.md) asks for it. Two histories of one log are not reported. A relay that lies twice alike can make one: this device may then be alone in its group, lose notes both ways and be told `Sent`, or end up with `Stopped(NotRemembered)`.
 - **1,000 missing notes per sender and epoch.** Beyond that many notes encrypted and never posted, or skipped by a reader, the next ones cannot be read until the group changes. A note that comes after 1,000 newer ones cannot be read either. Nothing tells the sender.
 - **The secrets of the channel stay in the memory of the process** after the client is dropped, since OpenMLS memory storage does not erase them. Allow neither core dumps nor unencrypted swap.
 - No vault, no durable application history, no resynchronisation after retention loss, no built-in TLS transport. The storage format is not a public interchange format.

@@ -349,16 +349,20 @@ impl Host<'_> {
             })
         })
     }
+    /// Read one page until the relay gave it twice alike.
+    pub fn fetch(&mut self, link: &Link) -> Progress {
+        let mut pages = (0..9).map(|_| self.client.as_mut().unwrap().pull(link).unwrap());
+        pages.find(|progress| *progress != Progress::More).expect("a page that settles")
+    }
     /// Read the log to its end, one page at a time.
     pub fn read(&mut self, link: &Link) -> (Progress, Vec<String>) {
         let mut all = vec![];
-        loop {
+        for _ in 0..99 {
             let progress = self.client().pull(link).unwrap();
             loop {
                 match self.consume() {
                     Ok(Some(one)) => all.push(one),
                     Ok(None) => break,
-                    Err(Error::Doubtful(_)) => _ = self.client().refetch(link).unwrap(),
                     Err(Error::Group(group::Error::Directory(Sight::Ahead))) => {
                         let before = self.ledger.position();
                         self.read_directory();
@@ -371,6 +375,7 @@ impl Host<'_> {
                 return (progress, all);
             }
         }
+        panic!("the end never comes");
     }
 }
 /// The administrator is the peer, and the other person the host.

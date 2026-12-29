@@ -60,6 +60,7 @@ fn lost_ack_and_failed_delivery_survive_restart() {
         Err(Error::BadPage(agora_contract::relay::BadPage::Hole))
     ));
     assert_eq!(receiver.position().unwrap(), at);
+    assert_eq!(receiver.pull(&downlink).unwrap(), Progress::More);
     assert_eq!(receiver.pull(&downlink).unwrap(), Progress::CaughtUp);
     let failed = receiver.consume::<()>(&g.ledger, |_, read| {
         assert_eq!(read, Read::Note(b"one".to_vec()));
@@ -81,7 +82,7 @@ fn lost_ack_and_failed_delivery_survive_restart() {
         .unwrap();
     let mut input = child.stdin.take().unwrap();
     input.write_all(&kb).unwrap();
-    serde_json::to_writer(&mut input, &(&right, bob.device, &log, at.number.get() + 2)).unwrap();
+    serde_json::to_writer(&mut input, &(&right, bob.device, &log, at.number.get() + 1)).unwrap();
     drop(input);
     assert_eq!(child.wait().unwrap().code(), Some(42));
     let mut receiver = Client::open(&right, kb, bob.device.clone(), log.clone()).unwrap();
@@ -101,7 +102,7 @@ fn resume_in_child() -> ! {
     let (dir, device, log, n): (PathBuf, DeviceId, LogId, u64) =
         serde_json::from_reader(input).unwrap();
     let client = Client::open(&dir, key, device, log).unwrap();
-    assert_eq!(client.position().unwrap().number.get(), n);
+    assert_eq!(client.oldest().unwrap().unwrap().number.get(), n);
     std::process::exit(42);
 }
 
@@ -216,9 +217,7 @@ fn an_old_copy_writes_nothing_and_is_noticed() {
     });
     assert_eq!(bob.client().pull(&link).unwrap(), Progress::Behind);
     assert!(matches!(bob.queue(b"over it"), Err(Error::Pending)));
-    assert_eq!(bob.client().pull(&link).unwrap(), Progress::CaughtUp);
-    assert!(matches!(bob.consume(), Err(Error::Doubtful(_))));
-    bob.client().refetch(&link).unwrap();
+    assert_eq!(bob.fetch(&link), Progress::CaughtUp);
     let noticed = bob.consume();
     assert!(matches!(noticed, Err(Error::Stopped(group::Error::NotRemembered))));
     assert!(matches!(bob.queue(b"over it"), Err(Error::Pending)));

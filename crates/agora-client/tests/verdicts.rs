@@ -13,7 +13,7 @@ use agora_contract::{
     frame::{Detail, Envelope, Header, Point},
     ids::{DeviceId, EntryNumber, LogId},
     policy::{Class, Writers},
-    relay::{Append, Chain, Entry, Position},
+    relay::{Append, Chain, Entry, Position, Progress, Slot},
 };
 use agora_core::{
     directory::{By, Ledger},
@@ -133,6 +133,65 @@ fn an_old_member_keeps_nobody_out() {
     let mut agent = alice.let_in(crowd.id(AGENT));
     agent.say("in");
     assert_eq!(alice.last(), Judged::Counts(Some("in".to_owned())));
+}
+
+/// Neither the time of an entry nor its place in the log is signed. One false page must
+/// not leave this device alone in its group.
+#[test]
+fn one_false_page_changes_no_verdict() {
+    let crowd = Crowd::new();
+    let (mut alice, mut bob) = start(&crowd);
+    let link = Link::new(&crowd.g, &crowd.g.member.id);
+    let mut carol = alice.let_in(crowd.id(CAROL));
+    alice.let_in(crowd.id(AGENT));
+    carol.read();
+    bob.read(&link);
+    // An invitation comes too early for its key, and one page gives it a later time.
+    let invited = alice.try_invite(crowd.id(LAPTOP)).unwrap();
+    crowd.g.world.faults().ahead.store(LATE, Relaxed);
+    alice.post(&alice.sign(Detail::Change, invited.change));
+    crowd.g.world.faults().ahead.store(0, Relaxed);
+    assert_eq!(alice.last(), worthless("Lifetime"));
+    link.twist(|page| {
+        let Slot::Entry(entry) = &mut page.entries[0] else { unreachable!() };
+        entry.time = (entry.time.get() + 7200).try_into().unwrap();
+    });
+    assert_eq!(bob.read(&link).1, ["Lifetime"]);
+
+    // Two members remove the same device. One page leaves the first removal out, or
+    // puts it after the second one.
+    let agent = &crowd.g.machine.id;
+    revoke(&crowd.g, &mut alice.ledger, agent);
+    alice.announce();
+    carol.read();
+    let changes = [&mut alice, &mut carol].map(|member| {
+        let at = now(&member.ledger);
+        let change = member.group.remove(&member.p, &member.id, at, agent).unwrap();
+        member.sign(Detail::Change, change)
+    });
+    alice.post(&changes[0]);
+    carol.post(&changes[1]);
+    for swapped in [false, true] {
+        link.twist(move |page| {
+            let from = page.entries[0].number().get();
+            // The announcement comes first.
+            page.entries[1..].reverse();
+            if !swapped {
+                page.entries.pop();
+                page.last = (page.last.get() - 1).try_into().unwrap();
+            }
+            for (slot, n) in page.entries.iter_mut().zip(from..) {
+                let Slot::Entry(entry) = slot else { unreachable!() };
+                entry.number = common::at(n);
+            }
+        });
+        assert_eq!(bob.client().pull(&link).unwrap(), Progress::More);
+    }
+    assert_eq!(bob.read(&link).1, ["revocation", "change", "PastEpoch"]);
+    alice.read();
+    alice.say("everyone goes on");
+    assert_eq!(carol.last(), Judged::Counts(Some("everyone goes on".to_owned())));
+    assert_eq!(bob.read(&link).1, ["everyone goes on"]);
 }
 
 /// Carol comes in after the laptop was shut out, and has not read that.
@@ -474,7 +533,16 @@ impl<'a> Story<'a> {
         for who in self.members.keys().copied().collect::<Vec<_>>() {
             // It may learn from the note of another one that it was removed.
             let Some(member) = self.members.get_mut(&who) else { continue };
-            let Ok(note) = member.try_say(NAMES[who]) else { continue };
+            let note = match member.try_say(NAMES[who]) {
+                Ok(note) => note,
+                // It is out, or may not write, or waits for a removal or for its change.
+                Err(why) => {
+                    use group::Error::{Identity, Pending, Policy, Removed, Revoked};
+                    let known = matches!(why, Identity | Pending | Policy | Removed | Revoked);
+                    assert!(known, "{why:?}\n{}", self.trace.join("\n"));
+                    continue;
+                }
+            };
             let n = member.post(&note).number.get();
             for reader in self.members.keys().copied().collect::<Vec<_>>() {
                 self.read(reader);
