@@ -1,18 +1,20 @@
-//! Two people in one channel. Bob has the client under test. Alice reads the real
-//! log and has no store.
+//! Two people in one channel. The host has the client under test. The peer reads the
+//! real log and has no store.
 #![allow(dead_code, reason = "each test file takes its part")]
-use crate::common::{Grown, request};
+use crate::common::{Grown, kept, request};
 use agora_awslc::AwsLc;
-use agora_client::{Client, Error, Provider, Transport};
+use agora_client::{Client, Error, Provider, Read, Transport};
 use agora_contract::{
+    directory::Target,
     frame::{Detail, Envelope, Header, Point},
     ids::{DeviceId, LogId, RequestId},
     policy::{Class, Policy, Writers},
-    relay::{Chain, Code, Entry, Kind, Page, Position, Progress},
+    relay::{Chain, Code, Entry, Page, Position, Progress},
 };
 use agora_core::{
+    directory::{By, Ledger, Sight},
     frame::{Author, open},
-    group::{Group, Identity, Snapshot},
+    group::{self, Group, Identity, Snapshot},
 };
 use openmls_traits::random::OpenMlsRand;
 use std::{
@@ -28,6 +30,8 @@ pub struct Link<'a> {
     device: &'a DeviceId,
     /// The relay takes the next POST and its answer is lost.
     pub lose: Cell<bool>,
+    /// How many requests to write reached the relay.
+    pub posts: Cell<usize>,
     /// Given in place of the next answer to a POST, which the relay never sees.
     instead: Cell<Option<(u16, String)>>,
     /// Done to the next page of the log.
@@ -35,8 +39,8 @@ pub struct Link<'a> {
 }
 impl<'a> Link<'a> {
     pub fn new(g: &'a Grown, device: &'a DeviceId) -> Self {
-        let (lose, instead, twist) = (Cell::new(false), Cell::default(), Cell::default());
-        Self { g, device, lose, instead, twist }
+        let (instead, twist) = (Cell::default(), Cell::default());
+        Self { g, device, lose: Cell::new(false), posts: Cell::new(0), instead, twist }
     }
     pub fn answer(&self, status: u16, body: &str) {
         self.instead.set(Some((status, body.to_owned())));
@@ -56,6 +60,7 @@ impl Transport for Link<'_> {
         if post && let Some((status, body)) = self.instead.take() {
             return Ok((status, body.into_bytes()));
         }
+        self.posts.set(self.posts.get() + usize::from(post));
         let answer =
             self.g.world.send(self.device, method, path, body).map_err(|_| Error::Transport)?;
         if post && self.lose.replace(false) {
@@ -76,25 +81,31 @@ pub fn people(g: &Grown) -> (Identity<'_>, Identity<'_>) {
     let alice = Identity { device: &g.admin.id, pair: &g.admin.key };
     (alice, Identity { device: &g.member.id, pair: &g.member.key })
 }
-pub fn now(g: &Grown) -> Snapshot<'_> {
-    Snapshot::new(&g.ledger, Grown::point(&g.ledger)).unwrap()
+pub fn now(ledger: &Ledger) -> Snapshot<'_> {
+    Snapshot::new(ledger, Grown::point(ledger)).unwrap()
 }
-/// Alice signs an entry and posts it.
 pub fn post(
     g: &Grown,
+    ledger: &Ledger,
+    id: &Identity<'_>,
     log: &LogId,
     chain: &mut Chain,
-    detail: Detail,
-    content: Vec<u8>,
+    (detail, content): (Detail, Vec<u8>),
 ) -> (Entry, Position) {
-    let (device, request) = (&g.admin.id, request());
+    let (device, request) = (id.device, request());
     let env = Envelope { log, device, request: &request, cites: chain.position() };
-    let header = Header { directory: Grown::point(&g.ledger), detail };
-    let author = Author { device, key: &g.admin.key.seed };
+    let header = Header { directory: Grown::point(ledger), detail };
+    let author = Author { device, key: &id.pair.seed };
     let append = author.sign(&AwsLc, env, &header, content).unwrap();
     let entry = g.world.post(device, log, &append).unwrap();
     let position = chain.read(&entry).unwrap();
     (entry, position)
+}
+/// The organisation revokes a device. Only this ledger has read it so far.
+pub fn revoke(g: &Grown, ledger: &mut Ledger, target: &DeviceId) {
+    let by = By::Organisation(&g.organisation);
+    let line = ledger.revoke(&AwsLc, &g.admin.id, by, Target::Device(target.clone()));
+    kept(line, &g.world, ledger, &g.admin.id);
 }
 
 /// A channel where Alice let Bob in, read by both up to the same entry.
@@ -123,17 +134,18 @@ pub fn pair(g: &Grown) -> Pair {
     .write()
     .unwrap();
     let policy = g.admin.authority().policy(&AwsLc, &bytes).unwrap();
-    let mut first = alice.create(&a, &log, now(g), &policy).unwrap();
+    let mut first = alice.create(&a, &log, now(&g.ledger), &policy).unwrap();
     let package = bob.package(&b).unwrap();
-    let (change, welcome) = first.invite(&a, &alice, now(g), bob.device, &package).unwrap();
-    let (change, pos) = post(g, &log, &mut chain, Detail::Change, change);
+    let (change, welcome) = first.invite(&a, &alice, now(&g.ledger), bob.device, &package).unwrap();
+    let mut post = |what| post(g, &g.ledger, &alice, &log, &mut chain, what);
+    let (change, pos) = post((Detail::Change, change));
     open(&AwsLc, &log, &change, &alice.pair.key).unwrap();
     first.apply_change(&a, &g.ledger, &change).unwrap();
     let detail = Detail::Welcome {
         to: vec![bob.device.clone()],
         change: Point { number: change.number, digest: pos.digest },
     };
-    let (welcome, _) = post(g, &log, &mut chain, detail, welcome);
+    let (welcome, _) = post((detail, welcome));
     let second = bob.join(&b, &log, &g.ledger, &change, pos, &welcome).unwrap();
     Pair { log, chain, a, first, b, second }
 }
@@ -150,38 +162,50 @@ pub fn refused(client: &mut Client, link: &Link) -> Code {
     }
 }
 
-pub struct Alice<'a> {
+pub struct Peer<'a> {
     g: &'a Grown,
+    pub id: Identity<'a>,
+    pub ledger: Ledger,
     pub log: LogId,
     chain: Chain,
-    p: Provider,
-    group: Group,
-    /// The notes of Bob as she reads them, or why she cannot.
+    pub p: Provider,
+    pub group: Group,
+    /// The notes of the host as the peer reads them, and why it refuses an entry.
     pub heard: Vec<String>,
 }
-impl Alice<'_> {
+impl Peer<'_> {
     pub fn catch_up(&mut self) {
-        let (g, after) = (self.g, self.chain.position().number.get());
-        for e in g.world.page(&g.admin.id, &self.log, after).unwrap() {
+        let after = self.chain.position().number.get();
+        for e in self.g.world.page(self.id.device, &self.log, after).unwrap() {
             self.chain.read(&e).unwrap();
-            if e.kind == Kind::Note && e.device == g.member.id {
-                let read = self.group.read(&self.p, &g.ledger, &e);
-                self.heard.push(match read {
-                    Ok(text) => String::from_utf8(text).unwrap(),
-                    Err(why) => format!("{why:?}"),
-                });
+            if e.device == *self.id.device {
+                continue;
+            }
+            match self.group.settle(&self.p, &self.ledger, &e) {
+                Ok(text) => self.heard.extend(text.map(|t| String::from_utf8(t).unwrap())),
+                Err(why) => self.heard.push(format!("{why:?}")),
             }
         }
     }
     pub fn say(&mut self, text: &[u8]) -> Entry {
         self.catch_up();
-        let (g, uid) = (self.g, request());
-        let (alice, _) = people(g);
-        let cites = self.chain.position();
-        let env = Envelope { log: &self.log, device: alice.device, request: &uid, cites };
-        let note = self.group.write(&self.p, &alice, now(g), env, text).unwrap();
-        let entry = g.world.post(alice.device, &self.log, &note).unwrap();
+        let (device, request) = (self.id.device, request());
+        let env =
+            Envelope { log: &self.log, device, request: &request, cites: self.chain.position() };
+        let note = self.group.write(&self.p, &self.id, now(&self.ledger), env, text).unwrap();
+        let entry = self.g.world.post(device, &self.log, &note).unwrap();
         self.chain.read(&entry).unwrap();
+        entry
+    }
+    /// Signs and posts anything, valid or not, and does not read it.
+    pub fn post(&mut self, detail: Detail, content: Vec<u8>) -> Entry {
+        self.catch_up();
+        let what = (detail, content);
+        post(self.g, &self.ledger, &self.id, &self.log, &mut self.chain, what).0
+    }
+    fn settle(&mut self, detail: Detail, content: Vec<u8>) -> Entry {
+        let entry = self.post(detail, content);
+        self.group.settle(&self.p, &self.ledger, &entry).unwrap();
         entry
     }
     /// A change that counts: notes encrypted before it can no longer be read.
@@ -189,53 +213,87 @@ impl Alice<'_> {
         self.change(|policy| policy.name = "renamed".to_owned().try_into().unwrap())
     }
     pub fn change(&mut self, how: impl FnOnce(&mut Policy)) -> Entry {
-        self.catch_up();
-        let g = self.g;
-        let mut policy = self.group.policy().policy.clone();
-        how(&mut policy);
-        policy.replaces = Some(self.group.policy().digest);
-        let policy = g.admin.authority().policy(&AwsLc, &policy.write().unwrap()).unwrap();
-        let change = self.group.change_policy(&self.p, &people(g).0, now(g), &policy).unwrap();
-        let (change, _) = post(g, &self.log, &mut self.chain, Detail::Change, change);
-        self.group.apply_change(&self.p, &g.ledger, &change).unwrap();
-        change
+        let content = self.prepare(how);
+        self.settle(Detail::Change, content)
     }
+    pub fn prepare(&mut self, how: impl FnOnce(&mut Policy)) -> Vec<u8> {
+        self.catch_up();
+        let policy = changed(self.g, &self.group, how);
+        self.group.change_policy(&self.p, &self.id, now(&self.ledger), &policy).unwrap()
+    }
+    /// The agent never reads the log: it only has to be let out later.
+    pub fn invite_agent(&mut self) -> Entry {
+        let (g, p) = (self.g, Provider::default());
+        let agent = Identity { device: &g.machine.id, pair: &g.machine.key };
+        let (package, at) = (agent.package(&p).unwrap(), now(&self.ledger));
+        let content = self.group.invite(&self.p, &self.id, at, agent.device, &package).unwrap().0;
+        self.settle(Detail::Change, content)
+    }
+    /// Announces the last line of the directory, which revokes.
+    pub fn announce(&mut self) -> Entry {
+        let statement = Grown::point(&self.ledger).number;
+        self.settle(Detail::Revocation { statement }, vec![])
+    }
+    pub fn remove(&mut self, target: &DeviceId) -> Entry {
+        self.catch_up();
+        let at = now(&self.ledger);
+        let content = self.group.remove(&self.p, &self.id, at, target).unwrap();
+        self.settle(Detail::Change, content)
+    }
+}
+/// The policy in force, changed and signed by its administrator.
+pub fn changed(g: &Grown, group: &Group, how: impl FnOnce(&mut Policy)) -> Vec<u8> {
+    let mut policy = group.policy().policy.clone();
+    how(&mut policy);
+    policy.replaces = Some(group.policy().digest);
+    g.admin.authority().policy(&AwsLc, &policy.write().unwrap()).unwrap()
 }
 
 /// Does what `docs/client.md` asks of a host.
-pub struct Bob<'a> {
+pub struct Host<'a> {
     g: &'a Grown,
+    pub id: Identity<'a>,
+    pub ledger: Ledger,
     pub log: LogId,
     pub dir: PathBuf,
     key: [u8; 32],
-    client: Option<Client>,
+    pub client: Option<Client>,
 }
-impl Bob<'_> {
+impl Host<'_> {
     pub fn client(&mut self) -> &mut Client {
         self.client.as_mut().unwrap()
     }
     pub fn open(&mut self) -> Result<Client, Error> {
         drop(self.client.take());
-        Client::open(&self.dir, self.key, self.g.member.id.clone(), self.log.clone())
+        Client::open(&self.dir, self.key, self.id.device.clone(), self.log.clone())
     }
     pub fn reopen(&mut self) {
         self.client = Some(self.open().unwrap());
     }
     pub fn queue(&mut self, text: &[u8]) -> Result<RequestId, Error> {
-        let g = self.g;
-        self.client().queue(&people(g).1, now(g), text)
+        self.client.as_mut().unwrap().queue(&self.id, now(&self.ledger), text)
+    }
+    pub fn remove(&mut self, target: &DeviceId) -> Result<RequestId, Error> {
+        self.client.as_mut().unwrap().remove(&self.id, now(&self.ledger), target)
+    }
+    /// Send all that waits.
+    pub fn flush(&mut self, link: &Link) {
+        while self.client().flush_one(link).unwrap().is_some() {}
+    }
+    /// Read the directory to its end.
+    pub fn read_directory(&mut self) {
+        let after = self.ledger.position().number.get();
+        for e in self.g.world.page(self.id.device, &self.g.log, after).unwrap() {
+            _ = self.ledger.read(&e, &AwsLc);
+        }
     }
     pub fn consume(&mut self) -> Result<Option<String>, Error> {
-        let g = self.g;
-        self.client().consume(|p, group, e| {
-            Ok(match e.kind {
-                _ if e.device == g.member.id => "echo".to_owned(),
-                Kind::Note => String::from_utf8(group.read(p, &g.ledger, e)?).unwrap(),
-                Kind::Change => {
-                    group.apply_change(p, &g.ledger, e)?;
-                    "change".to_owned()
-                }
-                other => other.as_str().to_owned(),
+        self.client.as_mut().unwrap().consume(&self.ledger, |entry, read| {
+            Ok(match read {
+                Read::Note(text) => String::from_utf8(text).unwrap(),
+                Read::Sent => "sent".to_owned(),
+                Read::Control => entry.kind.as_str().to_owned(),
+                Read::Worthless(why) => format!("{why:?}"),
             })
         })
     }
@@ -244,8 +302,18 @@ impl Bob<'_> {
         let mut all = vec![];
         loop {
             let progress = self.client().pull(link).unwrap();
-            while let Some(one) = self.consume().unwrap() {
-                all.push(one);
+            loop {
+                match self.consume() {
+                    Ok(Some(one)) => all.push(one),
+                    Ok(None) => break,
+                    Err(Error::Doubtful(_)) => self.client().refetch(link).unwrap(),
+                    Err(Error::Group(group::Error::Directory(Sight::Ahead))) => {
+                        let before = self.ledger.position();
+                        self.read_directory();
+                        assert_ne!(before, self.ledger.position(), "no such line");
+                    }
+                    other => panic!("{other:?}"),
+                }
             }
             if progress != Progress::More {
                 return (progress, all);
@@ -253,10 +321,38 @@ impl Bob<'_> {
         }
     }
 }
-pub fn both(g: &Grown) -> (Alice<'_>, Bob<'_>) {
+/// The administrator is the peer, and the other person the host.
+pub fn both(g: &Grown) -> (Peer<'_>, Host<'_>) {
     let Pair { log, chain, a, first, b, second } = pair(g);
+    let (alice, bob) = people(g);
+    (peer(g, alice, &log, &chain, a, first), host(g, bob, log, &chain, b, second))
+}
+/// The reverse of `both`.
+pub fn turned(g: &Grown) -> (Host<'_>, Peer<'_>) {
+    let Pair { log, chain, a, first, b, second } = pair(g);
+    let (alice, bob) = people(g);
+    (host(g, alice, log.clone(), &chain, a, first), peer(g, bob, &log, &chain, b, second))
+}
+fn peer<'a>(
+    g: &'a Grown,
+    id: Identity<'a>,
+    log: &LogId,
+    chain: &Chain,
+    p: Provider,
+    group: Group,
+) -> Peer<'a> {
+    let (log, chain) = (log.clone(), Chain::resume(chain.position()));
+    Peer { g, id, ledger: g.ledger.clone(), log, chain, p, group, heard: vec![] }
+}
+fn host<'a>(
+    g: &'a Grown,
+    id: Identity<'a>,
+    log: LogId,
+    chain: &Chain,
+    p: Provider,
+    group: Group,
+) -> Host<'a> {
     let (dir, key, at) = (root(), AwsLc.random_array().unwrap(), chain.position());
-    let client = Client::create(&dir, key, g.member.id.clone(), at, b, second).unwrap();
-    let alice = Alice { g, log: log.clone(), chain, p: a, group: first, heard: vec![] };
-    (alice, Bob { g, log, dir, key, client: Some(client) })
+    let client = Client::create(&dir, key, id.device.clone(), at, p, group).unwrap();
+    Host { g, id, ledger: g.ledger.clone(), log, dir, key, client: Some(client) }
 }

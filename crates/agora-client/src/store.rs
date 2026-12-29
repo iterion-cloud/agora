@@ -69,10 +69,10 @@ impl Store {
     /// client may hold it.
     fn check(&self) -> Result<(), Error> {
         let found = fs::metadata(&self.root)?;
-        if self.uncertain || (found.dev(), found.ino()) != self.place {
-            return Err(Error::Reopen);
+        if (found.dev(), found.ino()) != self.place {
+            return Err(Error::Replaced);
         }
-        Ok(())
+        if self.uncertain { Err(Error::Reopen) } else { Ok(()) }
     }
     fn next(&self) -> PathBuf {
         self.root.join("state.next")

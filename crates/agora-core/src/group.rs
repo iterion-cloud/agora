@@ -19,6 +19,7 @@ use openmls_traits::{
     signatures::{Signer, SignerError},
     types::{Ciphersuite, SignatureScheme},
 };
+use std::cmp::Ordering;
 
 pub const SUITE: Ciphersuite = Ciphersuite::MLS_256_MLKEM1024_AES256GCM_SHA384_MLDSA87;
 const POLICY: u16 = 0xfa60;
@@ -34,12 +35,58 @@ pub enum Error {
     Encoding,
     Mls(&'static str),
     WrongGroup,
+    /// Written before the last change that counted.
+    PastEpoch,
+    /// Written after a change that this group does not have.
+    LaterEpoch,
     NotNote,
     Revoked,
     Removed,
     Pending,
+    /// An entry of this device that it has no memory of.
+    NotRemembered,
     NotChange,
     OlderDirectory,
+}
+
+/// What a refused entry asks of its reader.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Verdict {
+    /// It counts for nothing, for every reader. The next one can be read.
+    Worthless,
+    /// Not judged yet: it cites a line of the directory that was not read.
+    ReadDirectory,
+    /// Going on without it could split the group.
+    Stop,
+}
+impl Error {
+    /// What `Group::settle` refused, for an entry of this kind.
+    pub fn verdict(&self, kind: Kind) -> Verdict {
+        match self {
+            Self::Directory(Sight::Ahead | Sight::There) => Verdict::ReadDirectory,
+            Self::Directory(Sight::Another { .. })
+            | Self::Rejected(Rejected::Format | Rejected::Unknown)
+            | Self::Removed
+            | Self::Pending
+            | Self::NotRemembered => Verdict::Stop,
+            // A member made it for this epoch, and this device cannot open it.
+            Self::Mls(_) if kind == Kind::Change => Verdict::Stop,
+            Self::Mls(_)
+            | Self::Identity
+            | Self::Policy
+            | Self::Rejected(_)
+            | Self::Invitation
+            | Self::Frame(_)
+            | Self::Encoding
+            | Self::WrongGroup
+            | Self::PastEpoch
+            | Self::LaterEpoch
+            | Self::NotNote
+            | Self::Revoked
+            | Self::NotChange
+            | Self::OlderDirectory => Verdict::Worthless,
+        }
+    }
 }
 
 pub struct Identity<'a> {
@@ -86,6 +133,9 @@ impl<'a> Snapshot<'a> {
             Sight::There if ledger.settled() => Ok(Self { ledger, point }),
             other => Err(Error::Directory(other)),
         }
+    }
+    pub fn point(&self) -> Point {
+        self.point
     }
     fn owner(self, id: &DeviceId, key: &[u8]) -> Result<&'a Owner, Error> {
         self.ledger
@@ -216,6 +266,40 @@ impl Group {
         }
         Ok(())
     }
+    fn check_epoch(&self, msg: &ProtocolMessage) -> Result<(), Error> {
+        if msg.group_id() != self.inner.group_id() {
+            return Err(Error::WrongGroup);
+        }
+        match msg.epoch().as_u64().cmp(&self.inner.epoch().as_u64()) {
+            Ordering::Less => Err(Error::PastEpoch),
+            Ordering::Equal => Ok(()),
+            Ordering::Greater => Err(Error::LaterEpoch),
+        }
+    }
+    /// Judge the next entry of the log and apply it. Answers the text of a note.
+    /// A refusal may have moved the state: the caller drops it, then follows
+    /// `Error::verdict`. MLS cannot open a note of this device: the caller compares
+    /// it with what it sent, then calls `check_author`.
+    pub fn settle(
+        &mut self,
+        p: &impl OpenMlsProvider,
+        ledger: &Ledger,
+        entry: &Entry,
+    ) -> Result<Option<Vec<u8>>, Error> {
+        match entry.kind {
+            Kind::Note => self.read(p, ledger, entry).map(Some),
+            Kind::Change => self.apply_change(p, ledger, entry).map(|()| None),
+            Kind::Revocation => self.revoke(p, ledger, entry).map(|()| None),
+            Kind::Welcome | Kind::Checkpoint | Kind::Join | Kind::Statement => {
+                self.signed(p, ledger, entry).map(|_| None)
+            }
+        }
+    }
+    /// Refuse an entry whose author the log had shut out before it.
+    pub fn check_author(&self, entry: &Entry) -> Result<(), Error> {
+        self.active()?;
+        self.allowed_at(&entry.device, entry.number)
+    }
     pub fn write(
         &mut self,
         p: &impl OpenMlsProvider,
@@ -267,9 +351,7 @@ impl Group {
             .map_err(|_| Error::Encoding)?
             .try_into_protocol_message()
             .map_err(|_| Error::NotNote)?;
-        if msg.group_id() != self.inner.group_id() || msg.epoch() != self.inner.epoch() {
-            return Err(Error::WrongGroup);
-        }
+        self.check_epoch(&msg)?;
         if msg.content_type() != ContentType::Application {
             return Err(Error::NotNote);
         }

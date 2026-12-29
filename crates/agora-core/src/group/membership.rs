@@ -58,12 +58,20 @@ impl Group {
         }
         self.check_members()
     }
+    /// The members that the log shut out. Nothing leaves until each is removed.
+    pub fn shut_out(&self) -> impl Iterator<Item = DeviceId> {
+        let ids = self.inner.members().filter_map(|m| device(&m.credential).ok());
+        ids.filter(|id| self.membership.barred.contains_key(id))
+    }
     /// Refuse to send while a device that the log shut out is still in the group.
     pub fn check_members(&self) -> Result<(), Error> {
-        let barred = |id| self.membership.barred.contains_key(&id);
-        if self.inner.members().any(|m| device(&m.credential).is_ok_and(barred)) {
-            return Err(Error::Revoked);
-        }
+        if self.shut_out().next().is_some() { Err(Error::Revoked) } else { Ok(()) }
+    }
+    /// Let go of the prepared change, once the log showed that it counts for nothing
+    /// or can no longer take it.
+    pub fn drop_change(&mut self, p: &impl OpenMlsProvider) -> Result<(), Error> {
+        self.inner.clear_pending_commit(p.storage()).map_err(|_| Error::Mls("drop change"))?;
+        self.membership.pending = None;
         Ok(())
     }
     pub(super) fn remember(
@@ -75,7 +83,7 @@ impl Group {
         self.membership.pending = Some((point, bytes.clone()));
         Ok(bytes)
     }
-    fn signed<'a>(
+    pub(super) fn signed<'a>(
         &self,
         p: &impl OpenMlsProvider,
         ledger: &Ledger,
@@ -286,9 +294,7 @@ impl Group {
             .map_err(|_| Error::Encoding)?
             .try_into_protocol_message()
             .map_err(|_| Error::NotChange)?;
-        if msg.group_id() != self.inner.group_id() || msg.epoch() != self.inner.epoch() {
-            return Err(Error::WrongGroup);
-        }
+        self.check_epoch(&msg)?;
         if msg.content_type() != ContentType::Commit {
             return Err(Error::NotChange);
         }
@@ -306,13 +312,13 @@ impl Group {
                 .as_ref()
                 .is_some_and(|(at, bytes)| *at == point && bytes == frame.content)
             {
-                return Err(Error::Pending);
+                return Err(Error::NotRemembered);
             }
             next = self.judge(
                 p,
                 snapshot,
                 &entry.device,
-                Some(self.inner.pending_commit().ok_or(Error::Pending)?),
+                Some(self.inner.pending_commit().ok_or(Error::NotRemembered)?),
                 None,
             )?;
             self.inner.merge_pending_commit(p).map_err(|_| Error::Mls("merge own change"))?;

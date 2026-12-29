@@ -3,7 +3,7 @@
 mod common;
 mod pair;
 use agora_awslc::AwsLc;
-use agora_client::{Client, Error};
+use agora_client::{Client, Error, Read};
 use agora_contract::{
     ids::{DeviceId, LogId},
     relay::Progress,
@@ -33,8 +33,8 @@ fn lost_ack_and_failed_delivery_survive_restart() {
     let (uplink, downlink) = (Link::new(&g, alice.device), Link::new(&g, bob.device));
     uplink.lose.set(true);
     downlink.twist(|page| _ = page.entries.remove(0));
-    let first = sender.queue(&alice, now(&g), b"one").unwrap();
-    let second = sender.queue(&alice, now(&g), b"two").unwrap();
+    let first = sender.queue(&alice, now(&g.ledger), b"one").unwrap();
+    let second = sender.queue(&alice, now(&g.ledger), b"two").unwrap();
     assert!(matches!(sender.flush_one(&uplink), Err(Error::Transport)));
     drop(sender);
     assert!(matches!(
@@ -61,8 +61,8 @@ fn lost_ack_and_failed_delivery_survive_restart() {
     ));
     assert_eq!(receiver.position().unwrap(), at);
     assert_eq!(receiver.pull(&downlink).unwrap(), Progress::CaughtUp);
-    let failed = receiver.consume::<()>(|p, group, e| {
-        assert_eq!(group.read(p, &g.ledger, e)?, b"one");
+    let failed = receiver.consume::<()>(&g.ledger, |_, read| {
+        assert_eq!(read, Read::Note(b"one".to_vec()));
         Err(Error::Protocol)
     });
     assert!(matches!(failed, Err(Error::Protocol)));
@@ -87,10 +87,10 @@ fn lost_ack_and_failed_delivery_survive_restart() {
     let mut receiver = Client::open(&right, kb, bob.device.clone(), log.clone()).unwrap();
     assert_eq!(receiver.pull(&downlink).unwrap(), Progress::CaughtUp);
     for expected in [b"one", b"two"] {
-        let note = receiver.consume(|p, gp, e| Ok(gp.read(p, &g.ledger, e)?)).unwrap().unwrap();
-        assert_eq!(note, expected);
+        let note = receiver.consume(&g.ledger, |_, read| Ok(read)).unwrap().unwrap();
+        assert_eq!(note, Read::Note(expected.to_vec()));
     }
-    assert_eq!(receiver.consume(|_, _, _| Ok(())).unwrap(), None);
+    assert_eq!(receiver.consume(&g.ledger, |_, _| Ok(())).unwrap(), None);
 }
 
 fn resume_in_child() -> ! {
@@ -129,7 +129,7 @@ fn a_store_takes_one_group_that_belongs_to_its_device() {
     assert!(matches!(nowhere.error, Error::Io(_)));
     let (b, second) = (nowhere.provider, nowhere.group);
     let mut client = Client::create(&dir, key, bob.device.clone(), at, b, second).unwrap();
-    client.queue(&bob, now(&g), b"whole").unwrap();
+    client.queue(&bob, now(&g.ledger), b"whole").unwrap();
     client.flush_one(&Link::new(&g, bob.device)).unwrap().unwrap();
     let entry = g.world.page(alice.device, &log, at.number.get()).unwrap().remove(0);
     let mut first = first;
@@ -190,7 +190,31 @@ fn a_directory_put_in_place_of_the_locked_one_is_noticed() {
     fs::create_dir(&bob.dir).unwrap();
     fs::copy(aside.join("state"), bob.dir.join("state")).unwrap();
     let sent = bob.client().flush_one(&Link::new(&g, &g.member.id));
-    assert!(matches!(sent, Err(Error::Reopen)));
+    assert!(matches!(sent, Err(Error::Replaced)));
+}
+
+/// Writing from an old copy would use the keys of notes that already left.
+#[test]
+fn an_old_copy_writes_nothing_and_is_noticed() {
+    let g = Grown::new();
+    let (_, mut bob) = both(&g);
+    let link = Link::new(&g, &g.member.id);
+    let (state, copy) = (bob.dir.join("state"), root().join("copy"));
+    fs::copy(&state, &copy).unwrap();
+    bob.queue(b"sent since").unwrap();
+    bob.flush(&link);
+    bob.read(&link);
+    let _closed = bob.open().map(drop);
+    fs::copy(&copy, &state).unwrap();
+    bob.reopen();
+    let written = bob.queue(b"over it");
+    assert!(matches!(written, Err(Error::Pending)));
+    assert_eq!(bob.client().pull(&link).unwrap(), Progress::CaughtUp);
+    assert!(matches!(bob.consume(), Err(Error::Doubtful(_))));
+    bob.client().refetch(&link).unwrap();
+    let noticed = bob.consume();
+    assert!(matches!(noticed, Err(Error::Stopped(group::Error::NotRemembered))));
+    assert!(matches!(bob.queue(b"over it"), Err(Error::Pending)));
 }
 
 #[test]
