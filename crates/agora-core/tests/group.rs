@@ -5,8 +5,9 @@ use agora_contract::{
     policy::{Class, Policy, Rejected, Writers},
 };
 use agora_core::{
+    directory::Sight,
     frame::{Author, open},
-    group::{Error, Identity, Snapshot},
+    group::{Error, Identity, Snapshot, Verdict},
 };
 use common::{Grown, request};
 use openmls_memory_storage::MemoryStorage;
@@ -230,12 +231,15 @@ fn two_devices_exchange_private_notes_through_the_relay() {
     chain.read(&repeat).unwrap();
     first.revoke(&a, &g.ledger, &repeat).unwrap();
     assert_eq!(first.read(&a, &g.ledger, &late), Err(Error::Revoked));
-    assert!(matches!(first.apply_change(&a, &g.ledger, &late), Err(Error::Frame(_))));
+    assert_eq!(first.apply_change(&a, &g.ledger, &late), Err(Error::Revoked));
     second.revoke(&b, &g.ledger, &announcement).unwrap();
     assert_eq!(second.write(&b, &bob, old, late_env, b"late"), Err(Error::Revoked));
     let uid = request();
     let env = Envelope { log: &log, device: alice.device, request: &uid, cites: env.cites };
     assert_eq!(first.write(&a, &alice, current, env, b"wait"), Err(Error::Revoked));
+    // A change prepared for nothing does not keep the removal out.
+    first.remove(&a, &alice, current, bob.device).unwrap();
+    first.drop_change(&a).unwrap();
     let removal = first.remove(&a, &alice, current, bob.device).unwrap();
     assert_eq!(first.remove(&a, &alice, current, bob.device), Err(Error::Pending));
     let env = Envelope { cites: chain.position(), ..env };
@@ -330,6 +334,36 @@ fn a_newcomer_accepts_a_historical_signer_without_restoring_signing_rights() {
         .join(&c, &log, &g.ledger, &change, pos, &welcome)
         .expect("historical policy and existing leaf");
     assert_eq!(third.policy(), second.policy());
+}
+
+/// `docs/frame.md`: what counts for nothing blocks nobody. These are the refusals after
+/// which a reader stops.
+#[test]
+fn a_reader_stops_only_where_going_on_would_split_the_group() {
+    use agora_contract::relay::Kind;
+    let mine = common::person(agora_contract::directory::Level::Separate).key.key.fingerprint();
+    for stop in [
+        Error::Directory(Sight::Another { mine }),
+        Error::Rejected(Rejected::Format),
+        Error::Rejected(Rejected::Unknown),
+        Error::Removed,
+        Error::NotRemembered,
+    ] {
+        assert_eq!(stop.verdict(Kind::Change), Verdict::Stop, "{stop:?}");
+    }
+    assert_eq!(Error::Mls("").verdict(Kind::Change), Verdict::Stop);
+    assert_eq!(Error::Mls("").verdict(Kind::Note), Verdict::Worthless);
+    assert_eq!(Error::Directory(Sight::Ahead).verdict(Kind::Note), Verdict::ReadDirectory);
+    for worthless in [
+        Error::PastEpoch,
+        Error::LaterEpoch,
+        Error::WrongGroup,
+        Error::Revoked,
+        Error::Rejected(Rejected::Rights),
+        Error::Frame(agora_core::frame::Error::Frame(agora_contract::frame::Rejected::Format)),
+    ] {
+        assert_eq!(worthless.verdict(Kind::Change), Verdict::Worthless, "{worthless:?}");
+    }
 }
 
 #[test]

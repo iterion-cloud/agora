@@ -19,9 +19,20 @@ use openmls_traits::{
     signatures::{Signer, SignerError},
     types::{Ciphersuite, SignatureScheme},
 };
+use std::cmp::Ordering;
 
 pub const SUITE: Ciphersuite = Ciphersuite::MLS_256_MLKEM1024_AES256GCM_SHA384_MLDSA87;
 const POLICY: u16 = 0xfa60;
+/// The fingerprint of the organisation's key that the group was made under.
+const ORGANISATION: u16 = 0xfa61;
+const EXTENSIONS: [ExtensionType; 2] =
+    [ExtensionType::Unknown(POLICY), ExtensionType::Unknown(ORGANISATION)];
+/// How many notes of one sender may be missing in an epoch, and how late one may come.
+/// A note leaves again after newer ones when the relay did not take it as it said.
+const MISSING: u32 = 1_000;
+fn ratchet() -> SenderRatchetConfiguration {
+    SenderRatchetConfiguration::new(MISSING, MISSING)
+}
 
 #[derive(Debug, PartialEq)]
 pub enum Error {
@@ -34,12 +45,61 @@ pub enum Error {
     Encoding,
     Mls(&'static str),
     WrongGroup,
+    /// Written before the last change that counted.
+    PastEpoch,
+    /// Written after a change that this group does not have.
+    LaterEpoch,
     NotNote,
     Revoked,
     Removed,
     Pending,
+    /// An entry of this device that it has no memory of.
+    NotRemembered,
     NotChange,
     OlderDirectory,
+    /// The key of a newcomer was not valid at the time of the entry.
+    Lifetime,
+}
+
+/// What a refused entry asks of its reader.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Verdict {
+    /// It counts for nothing, for every reader. The next one can be read.
+    Worthless,
+    /// Not judged yet: it cites a line of the directory that was not read.
+    ReadDirectory,
+    /// Going on without it could split the group.
+    Stop,
+}
+impl Error {
+    /// What `Group::settle` refused, for an entry of this kind.
+    pub fn verdict(&self, kind: Kind) -> Verdict {
+        match self {
+            Self::Directory(Sight::Ahead | Sight::There) => Verdict::ReadDirectory,
+            Self::Directory(Sight::Another { .. })
+            | Self::Rejected(Rejected::Format | Rejected::Unknown)
+            | Self::Removed
+            | Self::Pending
+            | Self::NotRemembered => Verdict::Stop,
+            // A member made it for this epoch, and this device cannot open it.
+            Self::Mls(_) if kind == Kind::Change => Verdict::Stop,
+            Self::Mls(_)
+            | Self::Identity
+            | Self::Policy
+            | Self::Rejected(_)
+            | Self::Invitation
+            | Self::Frame(_)
+            | Self::Encoding
+            | Self::WrongGroup
+            | Self::PastEpoch
+            | Self::LaterEpoch
+            | Self::NotNote
+            | Self::Revoked
+            | Self::NotChange
+            | Self::OlderDirectory
+            | Self::Lifetime => Verdict::Worthless,
+        }
+    }
 }
 
 pub struct Identity<'a> {
@@ -58,20 +118,32 @@ impl<C: OpenMlsCrypto> Signer for Signing<'_, C> {
 fn capabilities() -> Capabilities {
     Capabilities::builder()
         .ciphersuites(vec![SUITE])
-        .extensions(vec![ExtensionType::Unknown(POLICY)])
+        .extensions(EXTENSIONS.to_vec())
         .credentials(vec![CredentialType::Basic])
         .build()
 }
-fn extensions(policy: &[u8]) -> Result<Extensions<GroupContext>, Error> {
+fn extensions(policy: &[u8], ledger: &Ledger) -> Result<Extensions<GroupContext>, Error> {
+    let organisation = ledger.organisation().as_bytes().to_vec();
     Extensions::from_vec(vec![
         Extension::Unknown(POLICY, UnknownExtension(policy.to_vec())),
+        Extension::Unknown(ORGANISATION, UnknownExtension(organisation)),
         Extension::RequiredCapabilities(RequiredCapabilitiesExtension::new(
-            &[ExtensionType::Unknown(POLICY)],
+            &EXTENSIONS,
             &[],
             &[CredentialType::Basic],
         )),
     ])
     .map_err(|_| Error::Policy)
+}
+/// The directories of two keys can share a log, and its digests with it. Members who
+/// judge with different ones would split the group in silence.
+fn check_directory(made: &Extensions<GroupContext>, ledger: &Ledger) -> Result<(), Error> {
+    let same = |key: &UnknownExtension| key.0 == ledger.organisation().as_bytes();
+    if made.unknown(ORGANISATION).is_some_and(same) {
+        Ok(())
+    } else {
+        Err(Error::Directory(Sight::Another { mine: ledger.position().digest }))
+    }
 }
 
 /// The directory snapshot cited by the entry, not the latest known tip.
@@ -86,6 +158,12 @@ impl<'a> Snapshot<'a> {
             Sight::There if ledger.settled() => Ok(Self { ledger, point }),
             other => Err(Error::Directory(other)),
         }
+    }
+    pub fn point(&self) -> Point {
+        self.point
+    }
+    fn revoked(self, id: &DeviceId) -> bool {
+        self.ledger.revoked(id).is_some_and(|line| line <= self.point.number)
     }
     fn owner(self, id: &DeviceId, key: &[u8]) -> Result<&'a Owner, Error> {
         self.ledger
@@ -146,8 +224,9 @@ impl Identity<'_> {
             .ciphersuite(SUITE)
             .wire_format_policy(PURE_CIPHERTEXT_WIRE_FORMAT_POLICY)
             .use_ratchet_tree_extension(true)
+            .sender_ratchet_configuration(ratchet())
             .capabilities(capabilities())
-            .with_group_context_extensions(extensions(policy)?)
+            .with_group_context_extensions(extensions(policy, snapshot.ledger)?)
             .build();
         let inner = MlsGroup::new_with_group_id(
             p,
@@ -161,14 +240,53 @@ impl Identity<'_> {
     }
 }
 
+/// Local metadata only. Authenticate and persist together with the provider state.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+pub struct SavedGroup {
+    rules: InForce,
+    membership: membership::State,
+}
+
 pub struct Group {
     inner: MlsGroup,
     rules: InForce,
     membership: membership::State,
 }
 impl Group {
-    fn local(&self, id: &Identity<'_>) -> Result<(), Error> {
+    pub fn save(&self) -> SavedGroup {
+        SavedGroup { rules: self.rules.clone(), membership: self.membership.clone() }
+    }
+
+    /// Load from the same authenticated transaction as the MLS storage.
+    pub fn restore(
+        p: &impl OpenMlsProvider,
+        log: &LogId,
+        saved: SavedGroup,
+    ) -> Result<Self, Error> {
+        if saved.rules.policy.channel != *log {
+            return Err(Error::WrongGroup);
+        }
+        let inner = MlsGroup::load(p.storage(), &GroupId::from_slice(log.as_str().as_bytes()))
+            .map_err(|_| Error::Mls("load group"))?
+            .ok_or(Error::Mls("missing group"))?;
+        Ok(Self { inner, rules: saved.rules, membership: saved.membership })
+    }
+
+    /// Match an active local group to the device that owns the store.
+    pub fn check_device(&self, device: &DeviceId) -> Result<(), Error> {
+        if self.inner.is_active()
+            && !self.inner.own_leaf_node().is_some_and(|leaf| {
+                leaf.credential().serialized_content() == device.as_str().as_bytes()
+            })
+        {
+            return Err(Error::Identity);
+        }
+        Ok(())
+    }
+
+    fn local(&self, id: &Identity<'_>, ledger: &Ledger) -> Result<(), Error> {
         self.active()?;
+        check_directory(self.inner.extensions(), ledger)?;
         self.allowed(id.device)?;
         let leaf = self.inner.own_leaf_node().ok_or(Error::Identity)?;
         if leaf.credential().serialized_content() != id.device.as_str().as_bytes()
@@ -178,6 +296,63 @@ impl Group {
         }
         Ok(())
     }
+    fn check_epoch(&self, msg: &ProtocolMessage) -> Result<(), Error> {
+        if msg.group_id() != self.inner.group_id() {
+            return Err(Error::WrongGroup);
+        }
+        match msg.epoch().as_u64().cmp(&self.inner.epoch().as_u64()) {
+            Ordering::Less => Err(Error::PastEpoch),
+            Ordering::Equal => Ok(()),
+            Ordering::Greater => Err(Error::LaterEpoch),
+        }
+    }
+    /// Judge the next entry of the log and apply it. Answers the text of a note.
+    /// A refusal may have moved the state: the caller drops it, then follows
+    /// `Error::verdict`. When a worthless entry is the change that this device has
+    /// `prepared`, the caller also calls `drop_change`. MLS cannot open a note of this
+    /// device: the caller calls `check_note`, then compares it with what it sent.
+    pub fn settle(
+        &mut self,
+        p: &impl OpenMlsProvider,
+        ledger: &Ledger,
+        entry: &Entry,
+    ) -> Result<Option<Vec<u8>>, Error> {
+        match entry.kind {
+            Kind::Note => self.read(p, ledger, entry).map(Some),
+            Kind::Change => self.apply_change(p, ledger, entry).map(|()| None),
+            Kind::Revocation => self.revoke(p, ledger, entry).map(|()| None),
+            Kind::Join => {
+                self.signed(p, ledger, entry)?;
+                // It asks for what it has.
+                if self.has(&entry.device) { Err(Error::Invitation) } else { Ok(None) }
+            }
+            Kind::Welcome | Kind::Checkpoint | Kind::Statement => {
+                self.signed(p, ledger, entry).map(|_| None)
+            }
+        }
+    }
+    /// Refuse a note that nobody can open, for a reason that its envelope tells.
+    pub fn check_note(&self, entry: &Entry) -> Result<(), Error> {
+        self.note(entry).map(|_| ())
+    }
+    fn note(&self, entry: &Entry) -> Result<ProtocolMessage, Error> {
+        self.active()?;
+        if entry.kind != Kind::Note {
+            return Err(Error::NotNote);
+        }
+        agora_contract::frame::cites_the_past(entry)
+            .map_err(|reason| Error::Frame(frame::Error::Frame(reason)))?;
+        self.allowed_at(&entry.device, entry.number)?;
+        let msg = MlsMessageIn::tls_deserialize_exact_bytes(entry.payload.as_bytes())
+            .map_err(|_| Error::Encoding)?
+            .try_into_protocol_message()
+            .map_err(|_| Error::NotNote)?;
+        self.check_epoch(&msg)?;
+        if msg.content_type() != ContentType::Application {
+            return Err(Error::NotNote);
+        }
+        Ok(msg)
+    }
     pub fn write(
         &mut self,
         p: &impl OpenMlsProvider,
@@ -186,7 +361,7 @@ impl Group {
         envelope: Envelope<'_>,
         plaintext: &[u8],
     ) -> Result<Append, Error> {
-        self.local(id)?;
+        self.local(id, snapshot.ledger)?;
         self.ready_to_send()?;
         if envelope.log != &self.rules.policy.channel {
             return Err(Error::WrongGroup);
@@ -218,23 +393,8 @@ impl Group {
         ledger: &Ledger,
         entry: &Entry,
     ) -> Result<Vec<u8>, Error> {
-        self.active()?;
-        if entry.kind != Kind::Note {
-            return Err(Error::NotNote);
-        }
-        agora_contract::frame::cites_the_past(entry)
-            .map_err(|reason| Error::Frame(frame::Error::Frame(reason)))?;
-        self.allowed_at(&entry.device, entry.number)?;
-        let msg = MlsMessageIn::tls_deserialize_exact_bytes(entry.payload.as_bytes())
-            .map_err(|_| Error::Encoding)?
-            .try_into_protocol_message()
-            .map_err(|_| Error::NotNote)?;
-        if msg.group_id() != self.inner.group_id() || msg.epoch() != self.inner.epoch() {
-            return Err(Error::WrongGroup);
-        }
-        if msg.content_type() != ContentType::Application {
-            return Err(Error::NotNote);
-        }
+        check_directory(self.inner.extensions(), ledger)?;
+        let msg = self.note(entry)?;
         let done =
             self.inner.process_message(p, msg).map_err(|_| Error::Mls("authenticate note"))?;
         let header =
@@ -266,10 +426,11 @@ impl Group {
         to: &DeviceId,
         package: &[u8],
     ) -> Result<(Vec<u8>, Vec<u8>), Error> {
-        self.local(id)?;
+        self.local(id, snapshot.ledger)?;
         let author = snapshot.owner(id.device, id.pair.key.as_bytes())?;
         self.ready_to_send()?;
         self.check_position(snapshot.point)?;
+        self.check_newcomers(snapshot)?;
         self.allowed(to)?;
         let MlsMessageBodyIn::KeyPackage(input) =
             MlsMessageIn::tls_deserialize_exact_bytes(package)
@@ -329,6 +490,10 @@ impl Identity<'_> {
         }
         let snapshot = Snapshot::new(ledger, accepted.header.directory)?;
         let from = &change.device;
+        // The members may have shut it out before this change, and refused it.
+        if ledger.revoked(from).is_some() {
+            return Err(Error::Revoked);
+        }
         let bytes = frame.content;
         let MlsMessageBodyIn::Welcome(w) = MlsMessageIn::tls_deserialize_exact_bytes(bytes)
             .map_err(|_| Error::Encoding)?
@@ -339,8 +504,12 @@ impl Identity<'_> {
         let cfg = MlsGroupJoinConfig::builder()
             .wire_format_policy(PURE_CIPHERTEXT_WIRE_FORMAT_POLICY)
             .use_ratchet_tree_extension(true)
+            .sender_ratchet_configuration(ratchet())
             .build();
-        let staged = StagedWelcome::new_from_welcome(p, &cfg, w, None)
+        // The key of each member was judged when it came in. A member that changed
+        // nothing since still has that one, however old.
+        let staged = StagedWelcome::build_from_welcome(p, &cfg, w)
+            .and_then(|join| join.skip_lifetime_validation().build())
             .map_err(|_| Error::Mls("stage welcome"))?;
         let ctx = staged.group_context();
         if ctx.ciphersuite() != SUITE || ctx.group_id().as_slice() != log.as_str().as_bytes() {
@@ -370,7 +539,7 @@ impl Identity<'_> {
         }
         let inner = staged.into_group(p).map_err(|_| Error::Mls("join group"))?;
         let group = Group { inner, rules, membership: membership::State::new(snapshot.point) };
-        group.local(self)?;
+        group.local(self, ledger)?;
         Ok(group)
     }
 }

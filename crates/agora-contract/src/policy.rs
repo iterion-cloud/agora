@@ -193,7 +193,7 @@ pub struct Invited<'a> {
 }
 
 /// The policy that a group follows.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InForce {
     pub policy: Policy,
     /// The SHA-384 of what its administrator signed: how the next one names it.

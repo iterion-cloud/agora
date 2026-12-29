@@ -5,7 +5,7 @@
 
 use agora_awslc::AwsLc;
 use agora_conformance::{
-    reference::{Holder, Reference},
+    reference::{Faults, Holder, Reference},
     wire::Wire,
 };
 use agora_contract::{
@@ -96,6 +96,30 @@ impl World {
         }
     }
 
+    /// An honest relay until something is set here.
+    pub fn faults(&self) -> &Faults {
+        &self.relay.faults
+    }
+
+    /// What the relay answers, refusals included.
+    pub fn send(
+        &self,
+        of: &DeviceId,
+        method: &str,
+        path: &str,
+        body: Option<&[u8]>,
+    ) -> Result<agora_conformance::wire::Answer, String> {
+        let authorization = format!("Bearer {}", self.tokens[of].0);
+        self.relay
+            .send(&agora_conformance::wire::Request {
+                method,
+                path,
+                authorization: Some(&authorization),
+                body,
+            })
+            .map_err(|e| format!("{method} {path}: {e}"))
+    }
+
     fn call(
         &self,
         of: &DeviceId,
@@ -103,16 +127,7 @@ impl World {
         path: &str,
         body: Option<&[u8]>,
     ) -> Result<Vec<u8>, String> {
-        let authorization = format!("Bearer {}", self.tokens[of].0);
-        let answer = self
-            .relay
-            .send(&agora_conformance::wire::Request {
-                method,
-                path,
-                authorization: Some(&authorization),
-                body,
-            })
-            .map_err(|e| format!("{method} {path}: {e}"))?;
+        let answer = self.send(of, method, path, body)?;
         if answer.status != if method == "PUT" { 204 } else { 200 } {
             return Err(format!(
                 "{method} {path}: {} {}",

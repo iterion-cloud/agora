@@ -17,7 +17,10 @@ use agora_contract::{
 use serde::{Serialize, de::DeserializeOwned};
 use std::{
     collections::{BTreeMap, HashMap},
-    sync::{Condvar, Mutex, MutexGuard},
+    sync::{
+        Condvar, Mutex, MutexGuard,
+        atomic::{AtomicBool, AtomicI64, Ordering::Relaxed},
+    },
     time::{Duration, Instant, SystemTime},
 };
 
@@ -39,6 +42,7 @@ pub struct Reference {
     state: Mutex<State>,
     /// Something changed that a wait may look at.
     news: Condvar,
+    pub faults: Faults,
 }
 
 #[derive(Default)]
@@ -74,9 +78,21 @@ fn number(n: usize) -> Number {
     Number::try_from(n as u64).expect("a relay in memory holds fewer entries")
 }
 
-fn now() -> Number {
-    let since = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
-    Number::try_from(since.expect("a clock after 1970").as_secs()).expect("a clock before 2^53")
+/// What this relay does wrong, for the tests of a client.
+#[derive(Default)]
+pub struct Faults {
+    /// How far its clock is ahead, in seconds.
+    pub ahead: AtomicI64,
+    /// It appends the notes that it must refuse as stale.
+    pub takes_stale_notes: AtomicBool,
+}
+impl Faults {
+    fn now(&self) -> Number {
+        let since = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
+        let seconds = since.expect("a clock after 1970").as_secs();
+        let shown = seconds.saturating_add_signed(self.ahead.load(Relaxed));
+        Number::try_from(shown).expect("a clock before 2^53")
+    }
 }
 
 fn body<T: DeserializeOwned + Serialize>(request: &Request) -> Result<T, Refusal> {
@@ -155,7 +171,8 @@ impl Reference {
                 id
             });
         }
-        Self { holders, limits, state: Mutex::new(state), news: Condvar::new() }
+        let (state, news, faults) = (Mutex::new(state), Condvar::new(), Faults::default());
+        Self { holders, limits, state, news, faults }
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
@@ -270,7 +287,8 @@ impl Reference {
         if journal.closed {
             return Err(refuse(Code::LogClosed));
         }
-        let behind = |change: &EntryNumber| new.cites.number < Number::from(*change);
+        let kept = !self.faults.takes_stale_notes.load(Relaxed);
+        let behind = |change: &EntryNumber| kept && new.cites.number < Number::from(*change);
         if let Some(change) = journal.last_change.filter(behind).filter(|_| new.kind == Kind::Note)
         {
             return Err(Refusal { last_change: Some(change), ..refuse(Code::StaleNote) });
@@ -280,7 +298,7 @@ impl Reference {
             journal.last_change = Some(next);
         }
         journal.accepted.insert(request, journal.entries.len());
-        let time = now();
+        let time = self.faults.now();
         journal.entries.push(Entry {
             number: next,
             time,
@@ -384,7 +402,7 @@ impl Reference {
     }
 
     fn stock(&self, who: &Holder) -> Outcome {
-        let now = now();
+        let now = self.faults.now();
         let state = self.state();
         let packages = state.packages.get(&who.device).into_iter().flatten();
         let (last, others): (Vec<_>, Vec<_>) =
@@ -394,7 +412,7 @@ impl Reference {
 
     fn publish(&self, who: &Holder, new: Publish) -> Outcome {
         self.fits(new.packages.iter().map(|p| p.package.as_bytes().len()).sum())?;
-        let now = now();
+        let now = self.faults.now();
         let mut state = self.state();
         let State { packages, published, .. } = &mut *state;
         let packages = packages.entry(who.device.clone()).or_default();
@@ -415,7 +433,7 @@ impl Reference {
     }
 
     fn take(&self, who: &Holder, take: Take) -> Outcome {
-        let now = now();
+        let now = self.faults.now();
         let mut colleagues = self.holders.values();
         let owner = colleagues
             .find(|h| h.organisation == who.organisation && h.device == take.device)

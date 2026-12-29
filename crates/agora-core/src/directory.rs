@@ -173,6 +173,12 @@ impl Ledger {
         self.directory.enrolled(id, at)
     }
 
+    /// The line that revoked this device, among those read so far.
+    pub(crate) fn revoked(&self, id: &DeviceId) -> Option<EntryNumber> {
+        let last = EntryNumber::try_from(self.position().number.get()).ok()?;
+        self.directory.enrolled(id, last)?.revoked
+    }
+
     /// The key that signs the entries of this device at this number of the
     /// directory. None when the device is unknown there, or revoked.
     pub fn key(&self, id: &DeviceId, at: EntryNumber) -> Option<&[u8]> {

@@ -2,6 +2,7 @@
 resolver = "3"
 members = [
     "crates/agora-awslc",
+    "crates/agora-client",
     "crates/agora-conformance",
     "crates/agora-contract",
     "crates/agora-core",

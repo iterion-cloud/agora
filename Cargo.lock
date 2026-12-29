@@ -53,6 +53,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "agora-client"
+version = "0.0.0"
+dependencies = [
+ "agora-awslc",
+ "agora-conformance",
+ "agora-contract",
+ "agora-core",
+ "openmls",
+ "openmls_memory_storage",
+ "openmls_traits",
+ "serde",
+ "serde_json",
+ "zeroize",
+]
+
+[[package]]
 name = "agora-conformance"
 version = "0.0.0"
 dependencies = [
@@ -85,6 +101,7 @@ dependencies = [
  "openmls",
  "openmls_memory_storage",
  "openmls_traits",
+ "serde",
  "serde_json",
  "zeroize",
 ]

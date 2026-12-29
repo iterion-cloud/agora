@@ -9,6 +9,7 @@ use agora_contract::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub(super) struct State {
     floor: Point,
     barred: BTreeMap<DeviceId, EntryNumber>,
@@ -32,6 +33,10 @@ impl Group {
     pub(super) fn active(&self) -> Result<(), Error> {
         if self.inner.is_active() { Ok(()) } else { Err(Error::Removed) }
     }
+    pub(super) fn has(&self, id: &DeviceId) -> bool {
+        let id = id.as_str().as_bytes();
+        self.inner.members().any(|m| m.credential.serialized_content() == id)
+    }
     pub(super) fn allowed(&self, id: &DeviceId) -> Result<(), Error> {
         if self.membership.barred.contains_key(id) { Err(Error::Revoked) } else { Ok(()) }
     }
@@ -51,18 +56,45 @@ impl Group {
         }
         Ok(())
     }
-    fn blocked_member(&self) -> bool {
-        self.inner
-            .members()
-            .any(|m| device(&m.credential).is_ok_and(|id| self.membership.barred.contains_key(&id)))
+    /// A newcomer has not read the revocations before it. It sees in the directory,
+    /// where its change cites it, every device that they shut out.
+    pub(super) fn check_newcomers(&self, snapshot: Snapshot<'_>) -> Result<(), Error> {
+        if self.membership.barred.keys().all(|id| snapshot.revoked(id)) {
+            Ok(())
+        } else {
+            Err(Error::OlderDirectory)
+        }
     }
     pub(super) fn ready_to_send(&self) -> Result<(), Error> {
         if self.membership.pending.is_some() {
             return Err(Error::Pending);
         }
-        if self.blocked_member() {
-            return Err(Error::Revoked);
-        }
+        self.check_members()
+    }
+    /// The members that the log shut out. Nothing leaves until each is removed.
+    pub fn shut_out(&self) -> impl Iterator<Item = DeviceId> {
+        let ids = self.inner.members().filter_map(|m| device(&m.credential).ok());
+        ids.filter(|id| self.membership.barred.contains_key(id))
+    }
+    /// Refuse to send while a device that the log shut out is still in the group.
+    pub fn check_members(&self) -> Result<(), Error> {
+        if self.shut_out().next().is_some() { Err(Error::Revoked) } else { Ok(()) }
+    }
+    /// Whether this entry carries the change that this device prepared.
+    pub fn prepared(&self, entry: &Entry) -> bool {
+        let frame = Frame::read(&self.rules.policy.channel, entry);
+        let pending = self.membership.pending.as_ref();
+        frame.is_ok_and(|frame| {
+            pending.is_some_and(|(at, bytes)| {
+                *at == frame.header.directory && bytes.as_slice() == frame.content
+            })
+        })
+    }
+    /// Let go of the prepared change, once the log showed that it counts for nothing
+    /// or can no longer take it.
+    pub fn drop_change(&mut self, p: &impl OpenMlsProvider) -> Result<(), Error> {
+        self.inner.clear_pending_commit(p.storage()).map_err(|_| Error::Mls("drop change"))?;
+        self.membership.pending = None;
         Ok(())
     }
     pub(super) fn remember(
@@ -74,17 +106,21 @@ impl Group {
         self.membership.pending = Some((point, bytes.clone()));
         Ok(bytes)
     }
-    fn signed<'a>(
+    pub(super) fn signed<'a>(
         &self,
         p: &impl OpenMlsProvider,
         ledger: &Ledger,
         entry: &'a Entry,
     ) -> Result<Frame<'a>, Error> {
         self.active()?;
-        let log = &self.rules.policy.channel;
-        let frame = verified(p, log, ledger, entry)?;
+        check_directory(self.inner.extensions(), ledger)?;
+        // First, whatever the entry cites: a device shut out makes nobody wait.
         self.allowed_at(&entry.device, entry.number)?;
-        Ok(frame)
+        // A newcomer knows those shut out before it by the last change that counted.
+        if Snapshot::new(ledger, self.membership.floor)?.revoked(&entry.device) {
+            return Err(Error::Revoked);
+        }
+        verified(p, &self.rules.policy.channel, ledger, entry)
     }
     /// Keep the first announcement even if another member repeats it.
     pub fn revoke(
@@ -131,7 +167,7 @@ impl Group {
         snapshot: Snapshot<'_>,
         target: &DeviceId,
     ) -> Result<Vec<u8>, Error> {
-        self.local(id)?;
+        self.local(id, snapshot.ledger)?;
         self.check_position(snapshot.point)?;
         if self.membership.pending.is_some() {
             return Err(Error::Pending);
@@ -160,7 +196,7 @@ impl Group {
         snapshot: Snapshot<'_>,
         policy: &[u8],
     ) -> Result<Vec<u8>, Error> {
-        self.local(id)?;
+        self.local(id, snapshot.ledger)?;
         self.ready_to_send()?;
         self.check_position(snapshot.point)?;
         snapshot.owner(id.device, id.pair.key.as_bytes())?;
@@ -180,7 +216,7 @@ impl Group {
         p: &impl OpenMlsProvider,
         snapshot: Snapshot<'_>,
         author: &DeviceId,
-        commit: Option<&StagedCommit>,
+        commit: Option<(&StagedCommit, u64)>,
         policy: Option<&[u8]>,
     ) -> Result<Option<InForce>, Error> {
         let device_record =
@@ -191,7 +227,7 @@ impl Group {
         let mut staying = Vec::new();
         let mut remaining = BTreeSet::new();
         let mut proposed = None;
-        if let Some(commit) = commit {
+        if let Some((commit, _)) = commit {
             for proposal in commit.queued_proposals() {
                 if !matches!(proposal.proposal_or_ref_type(), ProposalOrRefType::Proposal) {
                     return Err(Error::Policy);
@@ -236,12 +272,18 @@ impl Group {
                 staying.push(owner);
             }
         }
-        if let Some(commit) = commit {
+        if let Some((commit, time)) = commit {
             for add in commit.add_proposals() {
                 if remaining.iter().any(|id| self.membership.barred.contains_key(id)) {
                     return Err(Error::Revoked);
                 }
-                let leaf = add.add_proposal().key_package().leaf_node();
+                self.check_newcomers(snapshot)?;
+                let package = add.add_proposal().key_package();
+                let life = package.life_time();
+                if time < life.not_before() || life.not_after() <= time {
+                    return Err(Error::Lifetime);
+                }
+                let leaf = package.leaf_node();
                 let id = device(leaf.credential())?;
                 self.allowed(&id)?;
                 let owner = snapshot.owner(&id, leaf.signature_key().as_slice())?;
@@ -285,9 +327,7 @@ impl Group {
             .map_err(|_| Error::Encoding)?
             .try_into_protocol_message()
             .map_err(|_| Error::NotChange)?;
-        if msg.group_id() != self.inner.group_id() || msg.epoch() != self.inner.epoch() {
-            return Err(Error::WrongGroup);
-        }
+        self.check_epoch(&msg)?;
         if msg.content_type() != ContentType::Commit {
             return Err(Error::NotChange);
         }
@@ -297,32 +337,20 @@ impl Group {
             .find(|m| m.credential.serialized_content() == entry.device.as_str().as_bytes())
             .ok_or(Error::Identity)?;
         snapshot.owner(&entry.device, &member.signature_key)?;
+        let time = entry.time.get();
         let next;
         if member.index == self.inner.own_leaf_index() {
-            if !self
-                .membership
-                .pending
-                .as_ref()
-                .is_some_and(|(at, bytes)| *at == point && bytes == frame.content)
-            {
-                return Err(Error::Pending);
+            if !self.prepared(entry) {
+                return Err(Error::NotRemembered);
             }
-            next = self.judge(
-                p,
-                snapshot,
-                &entry.device,
-                Some(self.inner.pending_commit().ok_or(Error::Pending)?),
-                None,
-            )?;
+            let commit = self.inner.pending_commit().ok_or(Error::NotRemembered)?;
+            next = self.judge(p, snapshot, &entry.device, Some((commit, time)), None)?;
             self.inner.merge_pending_commit(p).map_err(|_| Error::Mls("merge own change"))?;
         } else {
+            // `judge` looks at the lifetime, for the author of the change too.
             let done = self
                 .inner
-                .process_message_with_lifetime_policy(
-                    p,
-                    msg,
-                    LeafNodeLifetimePolicy::VerifyAt(entry.time.get()),
-                )
+                .process_message_with_lifetime_policy(p, msg, LeafNodeLifetimePolicy::Skip)
                 .map_err(|_| Error::Mls("authenticate change"))?;
             if done.sender() != &Sender::Member(member.index) {
                 return Err(Error::Identity);
@@ -336,7 +364,7 @@ impl Group {
             {
                 return Err(Error::Identity);
             }
-            next = self.judge(p, snapshot, &entry.device, Some(&commit), None)?;
+            next = self.judge(p, snapshot, &entry.device, Some((&commit, time)), None)?;
             self.inner.merge_staged_commit(p, *commit).map_err(|_| Error::Mls("merge change"))?;
         }
         if let Some(rules) = next {
