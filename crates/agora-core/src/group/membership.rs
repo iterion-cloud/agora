@@ -52,16 +52,16 @@ impl Group {
         }
         Ok(())
     }
-    fn blocked_member(&self) -> bool {
-        self.inner
-            .members()
-            .any(|m| device(&m.credential).is_ok_and(|id| self.membership.barred.contains_key(&id)))
-    }
     pub(super) fn ready_to_send(&self) -> Result<(), Error> {
         if self.membership.pending.is_some() {
             return Err(Error::Pending);
         }
-        if self.blocked_member() {
+        self.check_members()
+    }
+    /// Refuse to send while a device that the log shut out is still in the group.
+    pub fn check_members(&self) -> Result<(), Error> {
+        let barred = |id| self.membership.barred.contains_key(&id);
+        if self.inner.members().any(|m| device(&m.credential).is_ok_and(barred)) {
             return Err(Error::Revoked);
         }
         Ok(())

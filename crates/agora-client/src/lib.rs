@@ -37,8 +37,10 @@ pub enum Error {
     WrongDevice,
     /// No version in common. These are the ones the relay speaks.
     Version(Vec<String>),
-    /// The relay has not refused this request for good since the store was opened.
+    /// The last answer to this request was not a final refusal.
     NotRefused,
+    /// Another request is ahead of this one, or it no longer waits.
+    NotOldest,
     Pending,
 }
 impl From<std::io::Error> for Error {
@@ -99,8 +101,10 @@ struct State {
     group: SavedGroup,
     storage: Vec<(Vec<u8>, Vec<u8>)>,
     read: Position,
+    /// The last entry that `consume` settled.
+    settled: Position,
     seen: Number,
-    /// The last group change read. The relay refuses a note that cites less.
+    /// The last change settled. The relay refuses a note that cites less.
     changed: Number,
     outbox: VecDeque<Append>,
     inbox: VecDeque<Entry>,
@@ -117,11 +121,23 @@ impl State {
         self.group = g.save();
         Ok(())
     }
-    fn load(&mut self, log: &LogId) -> Result<(Provider, Group), Error> {
+    fn load(&self, log: &LogId) -> Result<(Provider, Group), Error> {
         let mut p = Provider::default();
-        p.0.values.get_mut().map_err(|_| Error::StorageFormat)?.extend(self.storage.drain(..));
+        p.0.values.get_mut().map_err(|_| Error::StorageFormat)?.extend(self.storage.clone());
         let group = Group::restore(&p, log, self.group.clone())?;
         Ok((p, group))
+    }
+}
+
+/// What `create` could not store. The group is whole: mend the cause and try again.
+pub struct NotCreated {
+    pub error: Error,
+    pub provider: Provider,
+    pub group: Group,
+}
+impl std::fmt::Debug for NotCreated {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.error.fmt(f)
     }
 }
 
@@ -135,38 +151,53 @@ pub struct Client {
 }
 impl Client {
     /// Transfer an established group and its dedicated provider into the store.
+    /// They come back when nothing was stored.
     pub fn create(
         root: &Path,
         key: [u8; 32],
         device: DeviceId,
         position: Position,
-        p: Provider,
+        provider: Provider,
         group: Group,
-    ) -> Result<Self, Error> {
+    ) -> Result<Self, Box<NotCreated>> {
         let log = group.policy().policy.channel.clone();
-        let mut store = store::Store::lock(root, key, &device, &log)?;
+        match Self::first(root, key, &device, &log, position, &provider, &group) {
+            Ok(store) => Ok(Self { store, device, log, refused: None }),
+            Err(error) => Err(Box::new(NotCreated { error, provider, group })),
+        }
+    }
+    fn first(
+        root: &Path,
+        key: [u8; 32],
+        device: &DeviceId,
+        log: &LogId,
+        position: Position,
+        p: &Provider,
+        group: &Group,
+    ) -> Result<store::Store, Error> {
+        let mut store = store::Store::lock(root, key, device, log)?;
         if store.exists()? {
             return Err(Error::Exists);
         }
+        group.check_device(device)?;
+        Group::restore(p, log, group.save())?.check_device(device)?;
         let mut state = State {
             group: group.save(),
             storage: vec![],
             read: position,
+            settled: position,
             seen: position.number,
             changed: Number::default(),
             outbox: VecDeque::new(),
             inbox: VecDeque::new(),
         };
-        group.check_device(&device)?;
-        let restored = Group::restore(&p, &log, group.save())?;
-        restored.check_device(&device)?;
-        state.capture(&p, &group)?;
+        state.capture(p, group)?;
         store.commit(&state)?;
-        Ok(Self { store, device, log, refused: None })
+        Ok(store)
     }
     pub fn open(root: &Path, key: [u8; 32], device: DeviceId, log: LogId) -> Result<Self, Error> {
         let store = store::Store::lock(root, key, &device, &log)?;
-        store.read()?.load(&log)?.1.check_device(&device)?;
+        store.read()?.load(&log)?;
         Ok(Self { store, device, log, refused: None })
     }
     pub fn position(&self) -> Result<Position, Error> {
@@ -198,6 +229,11 @@ impl Client {
         self.store.commit(&state)?;
         Ok(request)
     }
+    /// The requests still in the outbox, the oldest first. A host that lost the
+    /// answer of `queue` or of `withdraw` finds here what the store kept.
+    pub fn waiting(&self) -> Result<Vec<RequestId>, Error> {
+        Ok(self.store.read()?.outbox.into_iter().map(|note| note.request).collect())
+    }
     fn connect(&self, t: &impl Transport) -> Result<(), Error> {
         let versions: Versions = call(t, "/versions", None)?;
         if !versions.relay.iter().any(|v| v == FORMAT) {
@@ -210,11 +246,13 @@ impl Client {
         Ok(())
     }
     /// Send only the oldest request. A missing reply or a refusal leaves it queued.
+    /// Nothing leaves while the group holds a revoked device, which could open it.
     pub fn flush_one(&mut self, t: &impl Transport) -> Result<Option<Appended>, Error> {
         // A refusal speaks for the last attempt only.
         self.refused = None;
         let mut state = self.store.read()?;
         let Some(next) = state.outbox.front() else { return Ok(None) };
+        state.load(&self.log)?.1.check_members()?;
         self.connect(t)?;
         let body = serde_json::to_vec(next).map_err(|_| Error::StorageFormat)?;
         let path = format!("/v0/logs/{}/entries", self.log);
@@ -238,6 +276,9 @@ impl Client {
             }
             answer => answer?,
         };
+        if Number::from(ack.number) <= next.cites.number {
+            return Err(Error::Protocol);
+        }
         state.seen = state.seen.max(ack.number.into());
         state.outbox.pop_front();
         self.store.commit(&state)?;
@@ -249,11 +290,28 @@ impl Client {
         if self.refused.as_ref() != Some(request) {
             return Err(Error::NotRefused);
         }
+        self.abandon(request)
+    }
+    /// Give up the oldest request whatever the relay said of it. It may be in the
+    /// log already, so the host reads the log to its end first.
+    pub fn abandon(&mut self, request: &RequestId) -> Result<(), Error> {
         let mut state = self.store.read()?;
+        if state.outbox.front().map(|note| &note.request) != Some(request) {
+            return Err(Error::NotOldest);
+        }
         state.outbox.pop_front();
         self.store.commit(&state)?;
         self.refused = None;
         Ok(())
+    }
+    /// Forget what the relay said after the last entry that `consume` settled, and
+    /// read it again. The outbox stays.
+    pub fn refetch(&mut self) -> Result<(), Error> {
+        let mut state = self.store.read()?;
+        state.inbox.clear();
+        state.read = state.settled;
+        state.seen = state.settled.number;
+        self.store.commit(&state)
     }
     /// Persist the complete page and cursor together before delivering entries.
     pub fn pull(&mut self, t: &impl Transport) -> Result<Progress, Error> {
@@ -273,9 +331,6 @@ impl Client {
                 Slot::Emptied(n) => return Err(Error::Emptied(n)),
                 Slot::Entry(entry) => {
                     chain.read(&entry).map_err(|_| Error::BadPage(BadPage::Hole))?;
-                    if entry.kind == Kind::Change {
-                        state.changed = entry.number.into();
-                    }
                     state.inbox.push_back(entry);
                 }
             }
@@ -294,6 +349,11 @@ impl Client {
         let (p, mut group) = state.load(&self.log)?;
         let Some(entry) = state.inbox.pop_front() else { return Ok(None) };
         let value = handle(&p, &mut group, &entry)?;
+        let mut chain = Chain::resume(state.settled);
+        state.settled = chain.read(&entry).map_err(|_| Error::StorageFormat)?;
+        if entry.kind == Kind::Change {
+            state.changed = state.settled.number;
+        }
         state.capture(&p, &group)?;
         self.store.commit(&state)?;
         Ok(Some(value))
