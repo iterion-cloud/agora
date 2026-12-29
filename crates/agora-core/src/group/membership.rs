@@ -113,6 +113,7 @@ impl Group {
         entry: &'a Entry,
     ) -> Result<Frame<'a>, Error> {
         self.active()?;
+        check_directory(self.inner.extensions(), ledger)?;
         // First, whatever the entry cites: a device shut out makes nobody wait.
         self.allowed_at(&entry.device, entry.number)?;
         // A newcomer knows those shut out before it by the last change that counted.
@@ -166,7 +167,7 @@ impl Group {
         snapshot: Snapshot<'_>,
         target: &DeviceId,
     ) -> Result<Vec<u8>, Error> {
-        self.local(id)?;
+        self.local(id, snapshot.ledger)?;
         self.check_position(snapshot.point)?;
         if self.membership.pending.is_some() {
             return Err(Error::Pending);
@@ -195,7 +196,7 @@ impl Group {
         snapshot: Snapshot<'_>,
         policy: &[u8],
     ) -> Result<Vec<u8>, Error> {
-        self.local(id)?;
+        self.local(id, snapshot.ledger)?;
         self.ready_to_send()?;
         self.check_position(snapshot.point)?;
         snapshot.owner(id.device, id.pair.key.as_bytes())?;

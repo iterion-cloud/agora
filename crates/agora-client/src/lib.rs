@@ -50,9 +50,10 @@ pub enum Error {
     NotWaiting,
     /// A change left this note behind. It does not leave: `withdraw` it.
     Stale(RequestId),
-    /// The relay will never take this request: `withdraw` it.
+    /// The relay said twice that it will never take this request: `withdraw` it.
     Declined(RequestId, Code),
-    /// The relay gives this request a number that this device has already passed.
+    /// The relay gave this request twice the same number, which this device has already
+    /// passed.
     Misplaced(RequestId),
     Pending,
 }
@@ -188,10 +189,11 @@ impl State {
     fn is_stale(&self, out: &Outgoing) -> bool {
         !out.is_change() && out.append.cites.number < self.changed
     }
-    /// Nothing fetched can change the group: only notes that the relay gave once are
-    /// left. A new one may come with every page, and must not hold back what is written.
+    /// Nothing fetched can change the group, and nothing is ready to read. An entry of
+    /// another kind may come with every page, and must not hold back what is written.
     fn is_calm(&self) -> bool {
-        self.inbox.iter().all(|held| !held.twice && held.entry.kind == Kind::Note)
+        let moves = |kind| matches!(kind, Kind::Change | Kind::Revocation);
+        self.inbox.iter().all(|held| !held.twice && !moves(held.entry.kind))
     }
     /// Let go of the request that this entry of this device carries, byte for byte.
     fn came_back(&mut self, entry: &Entry) -> bool {
@@ -230,18 +232,27 @@ impl std::fmt::Debug for NotCreated {
     }
 }
 
+/// An answer to a request after which it may never count.
+#[derive(PartialEq)]
+enum Last {
+    Declined(Code),
+    /// Under a number that this device has already passed.
+    Misplaced(EntryNumber),
+}
+
 pub struct Client {
     store: store::Store,
     device: DeviceId,
     log: LogId,
-    /// The last request sent, once the relay has refused it for good or put it where
-    /// it counts for nobody. Not stored: after a restart, sending it again gives the
-    /// same answer.
+    /// The last request sent, with such an answer. The relay must give it twice in a
+    /// row. Not stored: after a restart, sending the request again gives it again.
+    answer: Option<(RequestId, Last)>,
+    /// That request, once the answer is sure and leaves it no way to count.
     refused: Option<RequestId>,
     /// Where the log ended on the first page since the store was opened, and since the
-    /// relay refused a change for good. Settled up to there, the log has shown what this
-    /// device wrote after an old copy, before that copy writes over it, and whether it
-    /// has that change.
+    /// relay refused a request for good. Settled up to there, the log has shown what
+    /// this device wrote after an old copy, before that copy writes over it, and whether
+    /// it has that request.
     until: Option<Number>,
 }
 impl Client {
@@ -258,7 +269,8 @@ impl Client {
         let log = group.policy().policy.channel.clone();
         match Self::first(root, key, &device, &log, position, &provider, &group) {
             Ok(store) => {
-                Ok(Self { store, device, log, refused: None, until: Some(Number::default()) })
+                let until = Some(Number::default());
+                Ok(Self { store, device, log, answer: None, refused: None, until })
             }
             Err(error) => Err(Box::new(NotCreated { error, provider, group })),
         }
@@ -294,7 +306,7 @@ impl Client {
     pub fn open(root: &Path, key: [u8; 32], device: DeviceId, log: LogId) -> Result<Self, Error> {
         let store = store::Store::lock(root, key, &device, &log)?;
         store.read()?.load(&log)?;
-        Ok(Self { store, device, log, refused: None, until: None })
+        Ok(Self { store, device, log, answer: None, refused: None, until: None })
     }
     /// The last entry that `consume` settled.
     pub fn position(&self) -> Result<Position, Error> {
@@ -427,6 +439,7 @@ impl Client {
     pub fn flush_one(&mut self, t: &impl Transport) -> Result<Option<Appended>, Error> {
         // A refusal speaks for the last attempt only.
         self.refused = None;
+        let before = self.answer.take();
         let mut state = self.store.read()?;
         if state.outbox.iter().all(|out| out.fate != Fate::Waiting) {
             return Ok(None);
@@ -459,8 +472,10 @@ impl Client {
                         state.seen = state.seen.max(change.ok_or(Error::Protocol)?);
                         self.store.commit(&state)?;
                     }
-                    code @ (Code::LogClosed | Code::EntryTooLarge) => {
-                        self.let_go(&state.outbox[next]);
+                    code @ (Code::LogClosed | Code::EntryTooLarge)
+                        if self.is_sure(&request, Last::Declined(code), before.as_ref()) =>
+                    {
+                        self.let_go(&request);
                         return Err(Error::Declined(request, code));
                     }
                     _ => (),
@@ -471,9 +486,12 @@ impl Client {
         };
         let here = Number::from(ack.number);
         if here <= state.settled.number {
+            if !self.is_sure(&request, Last::Misplaced(ack.number), before.as_ref()) {
+                return Err(Error::Protocol);
+            }
             if here <= state.outbox[next].append.cites.number {
                 // An entry that is not after what it cites counts for nobody.
-                self.let_go(&state.outbox[next]);
+                self.let_go(&request);
             }
             return Err(Error::Misplaced(request));
         }
@@ -482,25 +500,37 @@ impl Client {
         self.store.commit(&state)?;
         Ok(Some(ack))
     }
-    /// The relay leaves this request no way to count: it may be withdrawn.
-    fn let_go(&mut self, out: &Outgoing) {
-        if out.is_change() {
-            self.until = None;
-        }
-        self.refused = Some(out.append.request.clone());
+    fn is_sure(
+        &mut self,
+        request: &RequestId,
+        last: Last,
+        before: Option<&(RequestId, Last)>,
+    ) -> bool {
+        let answer = (request.clone(), last);
+        let twice = before == Some(&answer);
+        self.answer = Some(answer);
+        twice
     }
-    /// Let go of a note that a change left behind, or of a request that `flush_one`
-    /// saw refused for good, or misplaced before what it cites. The text is not kept:
-    /// the caller queues it again if it still matters. A change is let go once the log, read to its end since the
-    /// refusal, does not have it: its author would be cut off if it counted.
+    /// This request may be withdrawn, once the log has shown that it does not have it.
+    fn let_go(&mut self, request: &RequestId) {
+        self.until = None;
+        self.refused = Some(request.clone());
+    }
+    /// Let go of a note that a change left behind, or of a request that `flush_one` saw
+    /// refused for good, or misplaced before what it cites. Such a request is let go once
+    /// the log, read since the refusal, does not have it: a note would leave twice, and
+    /// the author of a change that counts would be cut off. The text is not kept: the
+    /// caller queues it again if it still matters.
     pub fn withdraw(&mut self, request: &RequestId) -> Result<(), Error> {
         let mut state = self.store.read()?;
         let at = state.find(request)?;
-        if !state.is_stale(&state.outbox[at]) && self.refused.as_ref() != Some(request) {
-            return Err(Error::NotRefused);
+        if !state.is_stale(&state.outbox[at]) {
+            if self.refused.as_ref() != Some(request) {
+                return Err(Error::NotRefused);
+            }
+            self.at_the_end(&state)?;
         }
         if state.outbox[at].is_change() {
-            self.at_the_end(&state)?;
             let (p, mut group) = state.load(&self.log)?;
             group.drop_change(&p)?;
             state.outbox.remove(at);
@@ -547,10 +577,9 @@ impl Client {
                 (Slot::Entry(entry), None) => {
                     state.inbox.push_back(Fetched { entry, twice: false });
                 }
-                // The relay has no other version to give.
-                (Slot::Emptied(_), Some(held)) => held.twice = true,
-                (Slot::Emptied(n), None) if i == 0 => return Err(Error::Emptied(n)),
-                (Slot::Emptied(_), None) => {
+                (Slot::Emptied(_), Some(held)) if held.twice => (),
+                (Slot::Emptied(n), _) if i == 0 => return Err(Error::Emptied(n)),
+                (Slot::Emptied(_), _) => {
                     whole = false;
                     break;
                 }

@@ -178,8 +178,18 @@ pub fn root() -> PathBuf {
 pub fn refused(client: &mut Client, link: &Link) -> Code {
     match client.flush_one(link) {
         Err(Error::Refused(refusal)) => refusal.error_code,
-        Err(Error::Declined(_, code)) => code,
         other => panic!("expected a refusal, got {other:?}"),
+    }
+}
+/// The relay gives this answer twice, or its own when there is none.
+pub fn declined(client: &mut Client, link: &Link, answer: Option<(u16, &str)>) -> RequestId {
+    let tell = || answer.into_iter().for_each(|(status, body)| link.answer(status, body));
+    tell();
+    let once = refused(client, link);
+    tell();
+    match client.flush_one(link) {
+        Err(Error::Declined(request, code)) if code == once => request,
+        other => panic!("expected the same refusal, got {other:?}"),
     }
 }
 

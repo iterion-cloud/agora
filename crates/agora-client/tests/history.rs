@@ -19,6 +19,8 @@ use pair::{Dice, Host, Link, Peer, both, changed, revoke, turned};
 enum Lie {
     /// The request never reached the relay, which answers this.
     Acknowledged,
+    /// Under a number that the host has already passed.
+    Misplaced,
     Stale,
     TooLarge,
     Closed,
@@ -43,7 +45,8 @@ enum Lie {
     Doubled,
 }
 use Lie::*;
-const LIES: [Lie; 19] = [
+const LIES: [Lie; 20] = [
+    Misplaced,
     Omitted,
     Swapped,
     Doubled,
@@ -66,7 +69,8 @@ const LIES: [Lie; 19] = [
 ];
 impl Lie {
     fn is_on_a_page(self) -> bool {
-        !matches!(self, Acknowledged | Stale | TooLarge | Closed) && !self.is_after_the_fact()
+        !matches!(self, Acknowledged | Misplaced | Stale | TooLarge | Closed)
+            && !self.is_after_the_fact()
     }
     fn is_after_the_fact(self) -> bool {
         matches!(self, TakenFarAway | TakenTooLarge | TakenClosed | TakenStale)
@@ -75,6 +79,7 @@ impl Lie {
     fn answer(self, last: u64) -> (u16, String) {
         let refusal = |code, more: &str| format!(r#"{{"error_code":"{code}","error":""{more}}}"#);
         match self {
+            Misplaced => (200, r#"{"number":1,"time":1}"#.to_owned()),
             Acknowledged => (200, format!(r#"{{"number":{},"time":1}}"#, last + 1)),
             TakenFarAway => (200, format!(r#"{{"number":{},"time":1}}"#, last + 3)),
             TooLarge | TakenTooLarge => {
@@ -150,6 +155,8 @@ struct Run<'a> {
     link: Link<'a>,
     dice: Dice,
     lie: Option<Lie>,
+    /// The relay refuses twice for good, as when its ceiling is lower for a while.
+    again: bool,
     administers: bool,
     mine: Vec<Text>,
     /// The notes of the peer, with their number.
@@ -225,7 +232,7 @@ impl Run<'_> {
             let sent = self.host.client().flush_one(&self.link);
             if armed.is_some() && self.link.told() {
                 self.note(format!("a lie: {armed:?}"));
-                self.lie = None;
+                self.lie = self.lie.filter(|_| std::mem::take(&mut self.again));
             }
             self.note(format!("flush: {sent:?}"));
             match sent {
@@ -378,12 +385,15 @@ fn history(seed: u64) {
         both(&g)
     };
     // Every fourth history has an honest relay. A late lie has nobody to write after it.
-    let (told, honest) = (LIES[seed as usize % LIES.len()], seed.is_multiple_of(4));
+    let (told, honest) = (LIES[seed as usize % LIES.len()], dice.roll(4) == 0);
     let when = if dice.roll(2) == 0 { STEPS - 1 } else { dice.roll(STEPS) };
     let link = Link::new(&g, host.id.device);
     let (mine, heard, trace) = (vec![], vec![], vec![]);
     let (lie, dies) = (None, true);
-    let mut run = Run { g: &g, host, link, dice, lie, administers, mine, heard, dies, trace };
+    let again = matches!(told, TooLarge | Closed | TakenTooLarge | TakenClosed);
+    let again = again && dice.roll(2) == 0;
+    let mut run =
+        Run { g: &g, host, link, dice, lie, again, administers, mine, heard, dies, trace };
     run.note(format!("seed {seed}, {told:?}, administers {administers}"));
     let (mut said, mut agent) = (vec![], 0);
     let all = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {

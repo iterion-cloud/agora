@@ -23,6 +23,10 @@ use std::cmp::Ordering;
 
 pub const SUITE: Ciphersuite = Ciphersuite::MLS_256_MLKEM1024_AES256GCM_SHA384_MLDSA87;
 const POLICY: u16 = 0xfa60;
+/// The fingerprint of the organisation's key that the group was made under.
+const ORGANISATION: u16 = 0xfa61;
+const EXTENSIONS: [ExtensionType; 2] =
+    [ExtensionType::Unknown(POLICY), ExtensionType::Unknown(ORGANISATION)];
 /// How many notes of one sender may be missing in an epoch, and how late one may come.
 /// A note leaves again after newer ones when the relay did not take it as it said.
 const MISSING: u32 = 1_000;
@@ -114,20 +118,32 @@ impl<C: OpenMlsCrypto> Signer for Signing<'_, C> {
 fn capabilities() -> Capabilities {
     Capabilities::builder()
         .ciphersuites(vec![SUITE])
-        .extensions(vec![ExtensionType::Unknown(POLICY)])
+        .extensions(EXTENSIONS.to_vec())
         .credentials(vec![CredentialType::Basic])
         .build()
 }
-fn extensions(policy: &[u8]) -> Result<Extensions<GroupContext>, Error> {
+fn extensions(policy: &[u8], ledger: &Ledger) -> Result<Extensions<GroupContext>, Error> {
+    let organisation = ledger.organisation().as_bytes().to_vec();
     Extensions::from_vec(vec![
         Extension::Unknown(POLICY, UnknownExtension(policy.to_vec())),
+        Extension::Unknown(ORGANISATION, UnknownExtension(organisation)),
         Extension::RequiredCapabilities(RequiredCapabilitiesExtension::new(
-            &[ExtensionType::Unknown(POLICY)],
+            &EXTENSIONS,
             &[],
             &[CredentialType::Basic],
         )),
     ])
     .map_err(|_| Error::Policy)
+}
+/// The directories of two keys can share a log, and its digests with it. Members who
+/// judge with different ones would split the group in silence.
+fn check_directory(made: &Extensions<GroupContext>, ledger: &Ledger) -> Result<(), Error> {
+    let same = |key: &UnknownExtension| key.0 == ledger.organisation().as_bytes();
+    if made.unknown(ORGANISATION).is_some_and(same) {
+        Ok(())
+    } else {
+        Err(Error::Directory(Sight::Another { mine: ledger.position().digest }))
+    }
 }
 
 /// The directory snapshot cited by the entry, not the latest known tip.
@@ -210,7 +226,7 @@ impl Identity<'_> {
             .use_ratchet_tree_extension(true)
             .sender_ratchet_configuration(ratchet())
             .capabilities(capabilities())
-            .with_group_context_extensions(extensions(policy)?)
+            .with_group_context_extensions(extensions(policy, snapshot.ledger)?)
             .build();
         let inner = MlsGroup::new_with_group_id(
             p,
@@ -268,8 +284,9 @@ impl Group {
         Ok(())
     }
 
-    fn local(&self, id: &Identity<'_>) -> Result<(), Error> {
+    fn local(&self, id: &Identity<'_>, ledger: &Ledger) -> Result<(), Error> {
         self.active()?;
+        check_directory(self.inner.extensions(), ledger)?;
         self.allowed(id.device)?;
         let leaf = self.inner.own_leaf_node().ok_or(Error::Identity)?;
         if leaf.credential().serialized_content() != id.device.as_str().as_bytes()
@@ -344,7 +361,7 @@ impl Group {
         envelope: Envelope<'_>,
         plaintext: &[u8],
     ) -> Result<Append, Error> {
-        self.local(id)?;
+        self.local(id, snapshot.ledger)?;
         self.ready_to_send()?;
         if envelope.log != &self.rules.policy.channel {
             return Err(Error::WrongGroup);
@@ -376,6 +393,7 @@ impl Group {
         ledger: &Ledger,
         entry: &Entry,
     ) -> Result<Vec<u8>, Error> {
+        check_directory(self.inner.extensions(), ledger)?;
         let msg = self.note(entry)?;
         let done =
             self.inner.process_message(p, msg).map_err(|_| Error::Mls("authenticate note"))?;
@@ -408,7 +426,7 @@ impl Group {
         to: &DeviceId,
         package: &[u8],
     ) -> Result<(Vec<u8>, Vec<u8>), Error> {
-        self.local(id)?;
+        self.local(id, snapshot.ledger)?;
         let author = snapshot.owner(id.device, id.pair.key.as_bytes())?;
         self.ready_to_send()?;
         self.check_position(snapshot.point)?;
@@ -521,7 +539,7 @@ impl Identity<'_> {
         }
         let inner = staged.into_group(p).map_err(|_| Error::Mls("join group"))?;
         let group = Group { inner, rules, membership: membership::State::new(snapshot.point) };
-        group.local(self)?;
+        group.local(self, ledger)?;
         Ok(group)
     }
 }

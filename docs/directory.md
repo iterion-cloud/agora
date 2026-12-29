@@ -84,9 +84,11 @@ the first one.
 Until then the old one goes on without new people. But after a restore of the relay, nobody
 can open it again. So the holder keeps a copy of the key away from any network.
 
-**A channel that shut a device out lets nobody in under the new directory** until that one has
-the same device, enrolled then revoked. The members remember the device, and a newcomer could
-not tell. When its owner cannot sign for it any more, the group moves to a new channel.
+**A channel keeps the directory that it was made under**, whatever its owners follow
+elsewhere: its members would not agree if they judged with two. They go on with the old one,
+and [their clients refuse the new one there](frame.md#the-group). So a channel lives on after a
+lost key, and people open new ones under the new key. After a theft, they leave the old channels:
+the thief can still revoke devices there.
 
 ## What a line that counts for nothing costs
 

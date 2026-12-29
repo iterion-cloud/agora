@@ -103,7 +103,9 @@ It is written here because a client that does otherwise ends up alone.
 directory **at the position the entry cites**. A client that has not read that far reads on
 before it judges. One whose digest differs at that number was shown another directory: it
 says so, keeps both digests, and stops there. What the directory gained since does not
-count: another client may not have read it.
+count: another client may not have read it. The directories of two keys can share a log, and
+its digests: the group [names the key](#the-group) it was made under, and a client judges it
+with no other.
 
 **The signature.** The key is the one [the directory](directory.md) gives to the device, at
 that position. An unknown or revoked device signs nothing.
@@ -204,6 +206,10 @@ is in that group. It learns of it at the first change of someone else that it ca
   signature key is the one the directory gives to that device. The same key signs the
   frames: the first bytes of a frame's list and those of what MLS signs never match, so
   neither signature passes for the other.
+- The context of the group holds the [policy](policy.md) and, in an extension of type `0xfa61`,
+  the fingerprint of the organisation's key that the group was made under: its 48 bytes. No
+  change replaces that one. A newcomer compares it with the directory it follows before it
+  comes in, and every key package declares both types.
 - A key package, on the relay, is an `MLSMessage` that holds a `KeyPackage`.
 - One welcome lets in all the devices of one change, and carries the tree.
 - Proposals travel inside a commit, never alone and never by reference. **A commit holds only

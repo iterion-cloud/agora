@@ -17,10 +17,11 @@ use agora_core::{
     group::{self, Snapshot},
 };
 use common::Grown;
-use pair::{Link, both, changed, now, people, post, refused, revoke, turned};
+use pair::{Host, Link, Peer, both, changed, declined, now, people, post, refused, revoke, turned};
 use std::sync::atomic::Ordering::Relaxed;
 
 const FAR: u64 = (1 << 53) - 1;
+const TOO_LARGE: &str = r#"{"error_code":"entry_too_large","error":"","setting":"entry"}"#;
 fn number(n: u64) -> Number {
     n.try_into().unwrap()
 }
@@ -71,13 +72,19 @@ fn only_a_final_refusal_lets_go_of_a_note() {
     let link = Link::new(&g, &g.member.id);
     let cited = bob.client().position().unwrap().number.get();
     let note = bob.queue(b"kept").unwrap();
-    let too_large = r#"{"error_code":"entry_too_large","error":"","setting":"entry"}"#;
 
-    link.answer(429, r#"{"error_code":"rate_exceeded","error":"","setting":"rate"}"#);
-    assert_eq!(refused(bob.client(), &link), Code::RateExceeded);
+    // Two refusals that differ do not confirm each other.
+    link.answer(409, r#"{"error_code":"log_closed","error":""}"#);
+    assert_eq!(refused(bob.client(), &link), Code::LogClosed);
+    link.answer(413, TOO_LARGE);
+    assert_eq!(refused(bob.client(), &link), Code::EntryTooLarge);
+    for _ in 0..2 {
+        link.answer(429, r#"{"error_code":"rate_exceeded","error":"","setting":"rate"}"#);
+        assert_eq!(refused(bob.client(), &link), Code::RateExceeded);
+    }
     assert!(matches!(bob.client().withdraw(&note), Err(Error::NotRefused)));
     // A code comes with its own status.
-    link.answer(502, too_large);
+    link.answer(502, TOO_LARGE);
     assert!(matches!(bob.client().flush_one(&link), Err(Error::Protocol)));
     link.answer(502, "<html>down for a moment</html>");
     assert!(matches!(bob.client().flush_one(&link), Err(Error::Transport)));
@@ -87,8 +94,7 @@ fn only_a_final_refusal_lets_go_of_a_note() {
     assert!(matches!(same, Err(Error::Protocol)));
     assert!(matches!(bob.client().withdraw(&note), Err(Error::NotRefused)));
     // A ceiling was raised since the refusal: the note leaves, the next one stays.
-    link.answer(413, too_large);
-    assert_eq!(refused(bob.client(), &link), Code::EntryTooLarge);
+    assert_eq!(declined(bob.client(), &link, Some((413, TOO_LARGE))), note);
     assert_eq!(bob.client().flush_one(&link).unwrap().unwrap().number.get(), cited + 1);
     let sent = bob.client().withdraw(&note);
     assert!(matches!(sent, Err(Error::NotRefused)));
@@ -99,17 +105,42 @@ fn only_a_final_refusal_lets_go_of_a_note() {
     assert!(matches!(bob.client().withdraw(&large), Err(Error::NotRefused)));
 
     assert_eq!(refused(bob.client(), &link), Code::EntryTooLarge);
+    assert!(matches!(bob.client().withdraw(&large), Err(Error::NotRefused)));
+    let sure = bob.client().flush_one(&link);
+    assert!(matches!(sure, Err(Error::Declined(r, Code::EntryTooLarge)) if r == large));
     assert!(matches!(bob.client().withdraw(&small), Err(Error::NotRefused)));
+    // The log may have it.
+    assert!(matches!(bob.client().withdraw(&large), Err(Error::Pending)));
+    bob.read(&link);
     bob.client().withdraw(&large).unwrap();
     let path = format!("/v0/logs/{}", alice.log);
     assert_eq!(g.world.send(&g.admin.id, "DELETE", &path, None).unwrap().status, 204);
-    assert_eq!(refused(bob.client(), &link), Code::LogClosed);
+    assert_eq!(declined(bob.client(), &link, None), small);
     // The verdict does not outlive the store: the relay is asked again.
     bob.reopen();
+    bob.read(&link);
     assert!(matches!(bob.client().withdraw(&small), Err(Error::NotRefused)));
-    assert_eq!(refused(bob.client(), &link), Code::LogClosed);
+    assert_eq!(declined(bob.client(), &link, None), small);
+    bob.read(&link);
     bob.client().withdraw(&small).unwrap();
     assert!(bob.client().flush_one(&link).unwrap().is_none());
+}
+
+/// The relay took it, the answer was lost, and the ceiling went down.
+#[test]
+fn a_note_that_the_log_has_is_not_withdrawn() {
+    let g = Grown::new();
+    let (mut alice, mut bob) = both(&g);
+    let link = Link::new(&g, &g.member.id);
+    let note = bob.queue(b"pay the invoice").unwrap();
+    link.lose.set(true);
+    assert!(matches!(bob.client().flush_one(&link), Err(Error::Transport)));
+    assert_eq!(declined(bob.client(), &link, Some((413, TOO_LARGE))), note);
+    assert!(matches!(bob.client().withdraw(&note), Err(Error::Pending)));
+    assert_eq!(bob.read(&link).1, ["sent"]);
+    assert!(matches!(bob.client().withdraw(&note), Err(Error::NotWaiting)));
+    alice.catch_up();
+    assert_eq!(alice.heard, ["pay the invoice"]);
 }
 
 /// A note that was given up may be in the log all the same.
@@ -260,7 +291,7 @@ fn an_acknowledgement_is_only_the_word_of_the_relay() {
     bob.queue(b"one").unwrap();
     link.answer(200, &format!(r#"{{"number":{settled},"time":1}}"#));
     let impossible = bob.client().flush_one(&link);
-    assert!(matches!(impossible, Err(Error::Misplaced(_))));
+    assert!(matches!(impossible, Err(Error::Protocol)));
     // A number that something else has.
     link.answer(200, &format!(r#"{{"number":{},"time":1}}"#, settled + 1));
     bob.client().flush_one(&link).unwrap().unwrap();
@@ -344,6 +375,13 @@ fn a_false_page_heals_before_it_is_settled() {
             assert_eq!(bob.read(&link), (Progress::CaughtUp, vec!["note".to_owned()]), "{i}");
         }
     }
+    // Nor does a lie stay behind a truth that came twice.
+    alice.say(b"note");
+    assert_eq!(bob.fetch(&link), Progress::CaughtUp);
+    link.twist(|page| lies[0](entry_of(page)));
+    assert_eq!(bob.client().pull(&link).unwrap(), Progress::More);
+    assert_eq!(bob.consume().unwrap(), None);
+    assert_eq!(bob.read(&link).1, ["note"]);
     // Another lie does not confirm the first one.
     alice.rename();
     for lie in &lies[..2] {
@@ -409,7 +447,8 @@ fn a_note_that_the_log_does_not_have_holds_nobody_back() {
     assert_eq!(alice.heard, ["answer"]);
 }
 
-/// Someone writes before every page, so there is always a note that the relay gave once.
+/// Someone writes before every page, so there is always an entry that the relay gave
+/// once.
 #[test]
 fn a_channel_that_never_rests_can_be_written_to() {
     let g = Grown::new();
@@ -423,8 +462,26 @@ fn a_channel_that_never_rests_can_be_written_to() {
     }
     bob.queue(b"in between").unwrap();
     bob.client().flush_one(&link).unwrap().unwrap();
+    // A note that the relay declines is let go all the same, and so it is when the
+    // entries are signed ones that do not change the group.
+    let note = bob.queue(b"too large");
+    assert!(matches!(note, Err(Error::Pending)));
+    let next = |bob: &mut Host, alice: &mut Peer| {
+        alice.post(Detail::Checkpoint, vec![]);
+        assert_eq!(bob.client().pull(&link).unwrap(), Progress::More);
+        while bob.consume().unwrap().is_some() {}
+    };
+    next(&mut bob, &mut alice);
+    let note = bob.queue(b"too large").unwrap();
+    assert_eq!(declined(bob.client(), &link, Some((413, TOO_LARGE))), note);
+    next(&mut bob, &mut alice);
+    assert!(matches!(bob.client().withdraw(&note), Err(Error::Pending)));
+    next(&mut bob, &mut alice);
+    bob.client().withdraw(&note).unwrap();
+    bob.queue(b"again").unwrap();
+    bob.client().flush_one(&link).unwrap().unwrap();
     alice.catch_up();
-    assert_eq!(alice.heard, ["in between"]);
+    assert_eq!(alice.heard, ["in between", "again"]);
 }
 
 /// The relay shows the last signed entry a second time, twice alike, and it counts twice.
@@ -450,6 +507,8 @@ fn a_change_put_before_what_it_cites_is_let_go() {
     assert_eq!(alice.client().pull(&link).unwrap(), Progress::Behind);
     let policy = changed(&g.admin, &bob.group, |policy| policy.writers = Writers::Admins);
     let request = alice.change_policy(&policy).unwrap();
+    assert!(matches!(alice.client().flush_one(&link), Err(Error::Protocol)));
+    assert!(matches!(alice.client().withdraw(&request), Err(Error::NotRefused)));
     let misplaced = alice.client().flush_one(&link);
     assert!(matches!(misplaced, Err(Error::Misplaced(r)) if r == request));
     assert!(matches!(alice.client().withdraw(&request), Err(Error::Pending)));
@@ -511,15 +570,14 @@ fn what_was_fetched_waits_for_a_second_answer() {
     assert_eq!(bob.consume().unwrap(), None);
     assert_eq!(bob.client().position().unwrap(), at);
     assert!(matches!(bob.queue(b"early"), Err(Error::Pending)));
-    // The first entry passed its retention: there is no other version to ask for.
-    link.twist(move |page| {
-        page.entries.truncate(1);
-        page.entries[0] = Slot::Emptied(first);
-    });
-    assert_eq!(bob.client().pull(&link).unwrap(), Progress::More);
-    assert_eq!(bob.consume().unwrap().unwrap(), "Encoding");
-    assert_eq!(bob.consume().unwrap(), None);
-    assert_eq!(bob.read(&link), (Progress::CaughtUp, vec!["kept".to_owned()]));
+    // The first entry passes its retention. Given once, it may be false.
+    let emptied = move |page: &mut Page| page.entries[0] = Slot::Emptied(first);
+    link.twist(emptied);
+    assert!(matches!(bob.client().pull(&link), Err(Error::Emptied(n)) if n == first));
+    assert_eq!(bob.client().pull(&link).unwrap(), Progress::CaughtUp);
+    link.twist(emptied);
+    assert_eq!(bob.client().pull(&link).unwrap(), Progress::CaughtUp);
+    assert_eq!(bob.read(&link), (Progress::CaughtUp, vec!["Encoding".into(), "kept".into()]));
 }
 
 /// An entry may cite a line of the directory that does not exist.
@@ -741,11 +799,8 @@ fn a_new_policy_holds_after_a_restart() {
     // A change that the relay refuses for good leaves room for another one.
     let refused_one = alice.change_policy(&policy).unwrap();
     assert!(matches!(alice.client().withdraw(&refused_one), Err(Error::NotRefused)));
-    let too_large = r#"{"error_code":"entry_too_large","error":"","setting":"entry"}"#;
-    link.answer(413, too_large);
-    let declined = alice.client().flush_one(&link);
-    let Err(Error::Declined(named, Code::EntryTooLarge)) = declined else { panic!("taken") };
-    assert_eq!(named, refused_one);
+    let too_large = Some((413, TOO_LARGE));
+    assert_eq!(declined(alice.client(), &link, too_large), refused_one);
     // The log may have it: the relay checks what it likes first.
     assert!(matches!(alice.client().withdraw(&refused_one), Err(Error::Pending)));
     alice.read(&link);
@@ -753,8 +808,7 @@ fn a_new_policy_holds_after_a_restart() {
     let taken = alice.change_policy(&policy).unwrap();
     link.lose.set(true);
     assert!(matches!(alice.client().flush_one(&link), Err(Error::Transport)));
-    link.answer(413, too_large);
-    assert_eq!(refused(alice.client(), &link), Code::EntryTooLarge);
+    assert_eq!(declined(alice.client(), &link, too_large), taken);
     assert!(matches!(alice.client().withdraw(&taken), Err(Error::Pending)));
     alice.fetch(&link);
     assert!(matches!(alice.client().withdraw(&taken), Err(Error::Pending)));
@@ -780,6 +834,9 @@ fn nothing_is_written_over_a_fetched_entry() {
     let (mut alice, mut bob) = both(&g);
     let link = Link::new(&g, &g.member.id);
     alice.rename();
+    // One answer is enough to hold this back, and two are needed to read.
+    bob.client().pull(&link).unwrap();
+    assert!(matches!(bob.queue(b"unreadable"), Err(Error::Pending)));
     bob.fetch(&link);
     assert!(matches!(bob.queue(b"unreadable"), Err(Error::Pending)));
     assert_eq!(bob.consume().unwrap().unwrap(), "change");

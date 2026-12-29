@@ -16,9 +16,10 @@ use agora_contract::{
     relay::{Append, Chain, Entry, Position, Progress, Slot},
 };
 use agora_core::{
-    directory::{By, Ledger},
+    directory::{By, Ledger, Sight},
     frame::Author,
     group,
+    keys::{Organisation, Pair as Keys},
 };
 use common::{Grown, kept, request};
 use crowd::{AGENT, CAROL, Crowd, Invitation, Judged, LAPTOP, Member, NAMES};
@@ -112,7 +113,7 @@ fn an_old_member_keeps_nobody_out() {
     };
     let capabilities = Capabilities::builder()
         .ciphersuites(vec![group::SUITE])
-        .extensions(vec![ExtensionType::Unknown(0xfa60)])
+        .extensions([0xfa60, 0xfa61].map(ExtensionType::Unknown).to_vec())
         .credentials(vec![CredentialType::Basic])
         .build();
     let package = KeyPackage::builder()
@@ -192,6 +193,64 @@ fn one_false_page_changes_no_verdict() {
     alice.say("everyone goes on");
     assert_eq!(carol.last(), Judged::Counts(Some("everyone goes on".to_owned())));
     assert_eq!(bob.read(&link).1, ["everyone goes on"]);
+}
+
+/// The key of the organisation was replaced. Its new directory is in the same log, with
+/// the same people, and the owners do not compare the new fingerprint on the same day.
+#[test]
+fn a_channel_keeps_the_directory_that_it_was_made_under() {
+    let crowd = Crowd::new();
+    let (mut alice, mut bob) = start(&crowd);
+    let g = &crowd.g;
+    let link = Link::new(g, &g.member.id);
+    let new = Organisation(Keys::generate(&AwsLc).unwrap());
+    let mut other = Ledger::new(new.0.key.fingerprint(), g.log.clone());
+    for line in g.world.page(&g.admin.id, &g.log, 0).unwrap() {
+        assert!(other.read(&line, &AwsLc).is_err());
+    }
+    let of = &g.admin.id;
+    kept(other.start(&AwsLc, of, &new, vec![]), &g.world, &mut other, of);
+    for (who, own, code) in [
+        (&g.admin_person, &g.admin, &g.admin_code),
+        (&g.member_person, &g.member, &g.member_code),
+        (&crowd.carol_person, &crowd.carol, &common::code()),
+    ] {
+        kept(other.enrol(&AwsLc, of, &new, who, own, code), &g.world, &mut other, of);
+    }
+    let stops = Judged::Stops(format!("{:?}", another(&other)));
+
+    // Whoever follows the new one neither writes nor judges with it.
+    let old = std::mem::replace(&mut bob.ledger, other.clone());
+    let written = bob.queue(b"no");
+    assert!(matches!(written, Err(Error::Group(why)) if why == another(&other)));
+    alice.directory();
+    alice.say("under the old one");
+    alice.post(&alice.sign(Detail::Checkpoint, vec![]));
+    bob.fetch(&link);
+    let read = bob.consume();
+    assert!(matches!(read, Err(Error::Stopped(why)) if why == another(&other)));
+    let before = std::mem::replace(&mut alice.ledger, other.clone());
+    let refused = alice.try_invite(crowd.id(CAROL)).map(|_| ());
+    assert_eq!(refused, Err(another(&other)));
+    alice.ledger = before;
+    alice.read();
+    bob.ledger = old;
+    bob.read_directory();
+    assert_eq!(bob.read(&link).1, ["under the old one", "checkpoint"]);
+
+    // Nor does a newcomer come in with it.
+    let invited = alice.try_invite(crowd.id(CAROL)).unwrap();
+    let change = alice.post(&alice.sign(Detail::Change, invited.change.clone()));
+    alice.read();
+    let joined = alice.welcome(invited, &change, &other).map(|_| ());
+    assert_eq!(joined, Err(another(&other)));
+    alice.read();
+    alice.post(&alice.sign(Detail::Checkpoint, vec![]));
+    alice.ledger = other;
+    assert_eq!(alice.last(), stops);
+}
+fn another(ledger: &Ledger) -> group::Error {
+    group::Error::Directory(Sight::Another { mine: ledger.position().digest })
 }
 
 /// Carol comes in after the laptop was shut out, and has not read that.
