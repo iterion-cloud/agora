@@ -5,7 +5,7 @@
 
 use agora_awslc::AwsLc;
 use agora_conformance::{
-    reference::{Holder, Reference},
+    reference::{Faults, Holder, Reference},
     wire::Wire,
 };
 use agora_contract::{
@@ -94,6 +94,11 @@ impl World {
             ),
             tokens: tokens.collect(),
         }
+    }
+
+    /// An honest relay until something is set here.
+    pub fn faults(&self) -> &Faults {
+        &self.relay.faults
     }
 
     /// What the relay answers, refusals included.

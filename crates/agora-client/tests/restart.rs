@@ -209,6 +209,13 @@ fn an_old_copy_writes_nothing_and_is_noticed() {
     bob.reopen();
     let written = bob.queue(b"over it");
     assert!(matches!(written, Err(Error::Pending)));
+    // A server that lags does not show what came after the copy.
+    link.twist(|page| {
+        page.entries.clear();
+        page.last = Default::default();
+    });
+    assert_eq!(bob.client().pull(&link).unwrap(), Progress::Behind);
+    assert!(matches!(bob.queue(b"over it"), Err(Error::Pending)));
     assert_eq!(bob.client().pull(&link).unwrap(), Progress::CaughtUp);
     assert!(matches!(bob.consume(), Err(Error::Doubtful(_))));
     bob.client().refetch(&link).unwrap();

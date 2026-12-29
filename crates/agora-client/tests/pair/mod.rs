@@ -15,15 +15,17 @@ use agora_core::{
     directory::{By, Ledger, Sight},
     frame::{Author, open},
     group::{self, Group, Identity, Snapshot},
+    keys::PersonDevice,
 };
 use openmls_traits::random::OpenMlsRand;
 use std::{
     cell::Cell,
     fs,
     path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering::Relaxed},
 };
 
-type Twist = Box<dyn FnOnce(&mut Page)>;
+type Twist<'a> = Box<dyn FnOnce(&mut Page) + 'a>;
 /// The real relay, which can fail once in each of these ways.
 pub struct Link<'a> {
     g: &'a Grown,
@@ -32,20 +34,35 @@ pub struct Link<'a> {
     pub lose: Cell<bool>,
     /// How many requests to write reached the relay.
     pub posts: Cell<usize>,
-    /// Given in place of the next answer to a POST, which the relay never sees.
+    /// Given in place of the next answer to a POST.
     instead: Cell<Option<(u16, String)>>,
+    /// The relay had that POST first.
+    pub taken: Cell<bool>,
     /// Done to the next page of the log.
-    twist: Cell<Option<Twist>>,
+    twist: Cell<Option<Twist<'a>>>,
 }
 impl<'a> Link<'a> {
     pub fn new(g: &'a Grown, device: &'a DeviceId) -> Self {
-        let (instead, twist) = (Cell::default(), Cell::default());
-        Self { g, device, lose: Cell::new(false), posts: Cell::new(0), instead, twist }
+        let (lose, posts, instead) = (Cell::default(), Cell::default(), Cell::default());
+        Self { g, device, lose, posts, instead, taken: Cell::default(), twist: Cell::default() }
+    }
+    /// Nothing false is said any more.
+    pub fn heal(&self) {
+        self.lose.set(false);
+        self.instead.set(None);
+        self.twist.set(None);
     }
     pub fn answer(&self, status: u16, body: &str) {
         self.instead.set(Some((status, body.to_owned())));
     }
-    pub fn twist(&self, how: impl FnOnce(&mut Page) + 'static) {
+    /// Whether the false answer was given.
+    pub fn told(&self) -> bool {
+        let left = self.instead.take();
+        let told = left.is_none();
+        self.instead.set(left);
+        told
+    }
+    pub fn twist(&self, how: impl FnOnce(&mut Page) + 'a) {
         self.twist.set(Some(Box::new(how)));
     }
 }
@@ -57,8 +74,11 @@ impl Transport for Link<'_> {
         body: Option<&[u8]>,
     ) -> Result<(u16, Vec<u8>), Error> {
         let post = method == "POST";
-        if post && let Some((status, body)) = self.instead.take() {
-            return Ok((status, body.into_bytes()));
+        if post && let Some((status, false_one)) = self.instead.take() {
+            if self.taken.replace(false) {
+                self.g.world.send(self.device, method, path, body).unwrap();
+            }
+            return Ok((status, false_one.into_bytes()));
         }
         self.posts.set(self.posts.get() + usize::from(post));
         let answer =
@@ -158,6 +178,7 @@ pub fn root() -> PathBuf {
 pub fn refused(client: &mut Client, link: &Link) -> Code {
     match client.flush_one(link) {
         Err(Error::Refused(refusal)) => refusal.error_code,
+        Err(Error::Declined(_, code)) => code,
         other => panic!("expected a refusal, got {other:?}"),
     }
 }
@@ -218,7 +239,7 @@ impl Peer<'_> {
     }
     pub fn prepare(&mut self, how: impl FnOnce(&mut Policy)) -> Vec<u8> {
         self.catch_up();
-        let policy = changed(self.g, &self.group, how);
+        let policy = changed(&self.g.admin, &self.group, how);
         self.group.change_policy(&self.p, &self.id, now(&self.ledger), &policy).unwrap()
     }
     /// The agent never reads the log: it only has to be let out later.
@@ -241,12 +262,40 @@ impl Peer<'_> {
         self.settle(Detail::Change, content)
     }
 }
-/// The policy in force, changed and signed by its administrator.
-pub fn changed(g: &Grown, group: &Group, how: impl FnOnce(&mut Policy)) -> Vec<u8> {
+/// The policy in force, changed and signed by a device of its administrator.
+pub fn changed(by: &PersonDevice, group: &Group, how: impl FnOnce(&mut Policy)) -> Vec<u8> {
     let mut policy = group.policy().policy.clone();
     how(&mut policy);
+    policy.by = by.id.clone();
     policy.replaces = Some(group.policy().digest);
-    g.admin.authority().policy(&AwsLc, &policy.write().unwrap()).unwrap()
+    by.authority().policy(&AwsLc, &policy.write().unwrap()).unwrap()
+}
+
+pub struct Dice(u64);
+impl Dice {
+    pub fn new(seed: u64) -> Self {
+        Self(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1)
+    }
+    pub fn roll(&mut self, sides: u64) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0 % sides
+    }
+}
+/// As many histories as asked, eight at a time.
+pub fn histories(or: u64, tell: impl Fn(u64) + Sync) {
+    let given = |name, or| std::env::var(name).map_or(or, |n| n.parse().unwrap());
+    let from = given("AGORA_SEED", 1);
+    let (next, end) = (AtomicU64::new(from), from + given("AGORA_HISTORIES", or));
+    std::thread::scope(|scope| {
+        for _ in 0..8 {
+            scope.spawn(|| {
+                let draw = || Some(next.fetch_add(1, Relaxed)).filter(|seed| *seed < end);
+                std::iter::from_fn(draw).for_each(&tell);
+            });
+        }
+    });
 }
 
 /// Does what `docs/client.md` asks of a host.
@@ -275,6 +324,9 @@ impl Host<'_> {
     }
     pub fn remove(&mut self, target: &DeviceId) -> Result<RequestId, Error> {
         self.client.as_mut().unwrap().remove(&self.id, now(&self.ledger), target)
+    }
+    pub fn change_policy(&mut self, policy: &[u8]) -> Result<RequestId, Error> {
+        self.client.as_mut().unwrap().change_policy(&self.id, now(&self.ledger), policy)
     }
     /// Send all that waits.
     pub fn flush(&mut self, link: &Link) {
@@ -306,7 +358,7 @@ impl Host<'_> {
                 match self.consume() {
                     Ok(Some(one)) => all.push(one),
                     Ok(None) => break,
-                    Err(Error::Doubtful(_)) => self.client().refetch(link).unwrap(),
+                    Err(Error::Doubtful(_)) => _ = self.client().refetch(link).unwrap(),
                     Err(Error::Group(group::Error::Directory(Sight::Ahead))) => {
                         let before = self.ledger.position();
                         self.read_directory();
@@ -344,7 +396,7 @@ fn peer<'a>(
     let (log, chain) = (log.clone(), Chain::resume(chain.position()));
     Peer { g, id, ledger: g.ledger.clone(), log, chain, p, group, heard: vec![] }
 }
-fn host<'a>(
+pub fn host<'a>(
     g: &'a Grown,
     id: Identity<'a>,
     log: LogId,

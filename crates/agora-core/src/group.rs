@@ -23,6 +23,12 @@ use std::cmp::Ordering;
 
 pub const SUITE: Ciphersuite = Ciphersuite::MLS_256_MLKEM1024_AES256GCM_SHA384_MLDSA87;
 const POLICY: u16 = 0xfa60;
+/// How many notes of one sender may be missing in an epoch, and how late one may come.
+/// A note leaves again after newer ones when the relay did not take it as it said.
+const MISSING: u32 = 1_000;
+fn ratchet() -> SenderRatchetConfiguration {
+    SenderRatchetConfiguration::new(MISSING, MISSING)
+}
 
 #[derive(Debug, PartialEq)]
 pub enum Error {
@@ -47,6 +53,8 @@ pub enum Error {
     NotRemembered,
     NotChange,
     OlderDirectory,
+    /// The key of a newcomer was not valid at the time of the entry.
+    Lifetime,
 }
 
 /// What a refused entry asks of its reader.
@@ -84,7 +92,8 @@ impl Error {
             | Self::NotNote
             | Self::Revoked
             | Self::NotChange
-            | Self::OlderDirectory => Verdict::Worthless,
+            | Self::OlderDirectory
+            | Self::Lifetime => Verdict::Worthless,
         }
     }
 }
@@ -136,6 +145,9 @@ impl<'a> Snapshot<'a> {
     }
     pub fn point(&self) -> Point {
         self.point
+    }
+    fn revoked(self, id: &DeviceId) -> bool {
+        self.ledger.revoked(id).is_some_and(|line| line <= self.point.number)
     }
     fn owner(self, id: &DeviceId, key: &[u8]) -> Result<&'a Owner, Error> {
         self.ledger
@@ -196,6 +208,7 @@ impl Identity<'_> {
             .ciphersuite(SUITE)
             .wire_format_policy(PURE_CIPHERTEXT_WIRE_FORMAT_POLICY)
             .use_ratchet_tree_extension(true)
+            .sender_ratchet_configuration(ratchet())
             .capabilities(capabilities())
             .with_group_context_extensions(extensions(policy)?)
             .build();
@@ -278,8 +291,9 @@ impl Group {
     }
     /// Judge the next entry of the log and apply it. Answers the text of a note.
     /// A refusal may have moved the state: the caller drops it, then follows
-    /// `Error::verdict`. MLS cannot open a note of this device: the caller compares
-    /// it with what it sent, then calls `check_author`.
+    /// `Error::verdict`. When a worthless entry is the change that this device has
+    /// `prepared`, the caller also calls `drop_change`. MLS cannot open a note of this
+    /// device: the caller calls `check_note`, then compares it with what it sent.
     pub fn settle(
         &mut self,
         p: &impl OpenMlsProvider,
@@ -290,15 +304,37 @@ impl Group {
             Kind::Note => self.read(p, ledger, entry).map(Some),
             Kind::Change => self.apply_change(p, ledger, entry).map(|()| None),
             Kind::Revocation => self.revoke(p, ledger, entry).map(|()| None),
-            Kind::Welcome | Kind::Checkpoint | Kind::Join | Kind::Statement => {
+            Kind::Join => {
+                self.signed(p, ledger, entry)?;
+                // It asks for what it has.
+                if self.has(&entry.device) { Err(Error::Invitation) } else { Ok(None) }
+            }
+            Kind::Welcome | Kind::Checkpoint | Kind::Statement => {
                 self.signed(p, ledger, entry).map(|_| None)
             }
         }
     }
-    /// Refuse an entry whose author the log had shut out before it.
-    pub fn check_author(&self, entry: &Entry) -> Result<(), Error> {
+    /// Refuse a note that nobody can open, for a reason that its envelope tells.
+    pub fn check_note(&self, entry: &Entry) -> Result<(), Error> {
+        self.note(entry).map(|_| ())
+    }
+    fn note(&self, entry: &Entry) -> Result<ProtocolMessage, Error> {
         self.active()?;
-        self.allowed_at(&entry.device, entry.number)
+        if entry.kind != Kind::Note {
+            return Err(Error::NotNote);
+        }
+        agora_contract::frame::cites_the_past(entry)
+            .map_err(|reason| Error::Frame(frame::Error::Frame(reason)))?;
+        self.allowed_at(&entry.device, entry.number)?;
+        let msg = MlsMessageIn::tls_deserialize_exact_bytes(entry.payload.as_bytes())
+            .map_err(|_| Error::Encoding)?
+            .try_into_protocol_message()
+            .map_err(|_| Error::NotNote)?;
+        self.check_epoch(&msg)?;
+        if msg.content_type() != ContentType::Application {
+            return Err(Error::NotNote);
+        }
+        Ok(msg)
     }
     pub fn write(
         &mut self,
@@ -340,21 +376,7 @@ impl Group {
         ledger: &Ledger,
         entry: &Entry,
     ) -> Result<Vec<u8>, Error> {
-        self.active()?;
-        if entry.kind != Kind::Note {
-            return Err(Error::NotNote);
-        }
-        agora_contract::frame::cites_the_past(entry)
-            .map_err(|reason| Error::Frame(frame::Error::Frame(reason)))?;
-        self.allowed_at(&entry.device, entry.number)?;
-        let msg = MlsMessageIn::tls_deserialize_exact_bytes(entry.payload.as_bytes())
-            .map_err(|_| Error::Encoding)?
-            .try_into_protocol_message()
-            .map_err(|_| Error::NotNote)?;
-        self.check_epoch(&msg)?;
-        if msg.content_type() != ContentType::Application {
-            return Err(Error::NotNote);
-        }
+        let msg = self.note(entry)?;
         let done =
             self.inner.process_message(p, msg).map_err(|_| Error::Mls("authenticate note"))?;
         let header =
@@ -390,6 +412,7 @@ impl Group {
         let author = snapshot.owner(id.device, id.pair.key.as_bytes())?;
         self.ready_to_send()?;
         self.check_position(snapshot.point)?;
+        self.check_newcomers(snapshot)?;
         self.allowed(to)?;
         let MlsMessageBodyIn::KeyPackage(input) =
             MlsMessageIn::tls_deserialize_exact_bytes(package)
@@ -449,6 +472,10 @@ impl Identity<'_> {
         }
         let snapshot = Snapshot::new(ledger, accepted.header.directory)?;
         let from = &change.device;
+        // The members may have shut it out before this change, and refused it.
+        if ledger.revoked(from).is_some() {
+            return Err(Error::Revoked);
+        }
         let bytes = frame.content;
         let MlsMessageBodyIn::Welcome(w) = MlsMessageIn::tls_deserialize_exact_bytes(bytes)
             .map_err(|_| Error::Encoding)?
@@ -459,8 +486,12 @@ impl Identity<'_> {
         let cfg = MlsGroupJoinConfig::builder()
             .wire_format_policy(PURE_CIPHERTEXT_WIRE_FORMAT_POLICY)
             .use_ratchet_tree_extension(true)
+            .sender_ratchet_configuration(ratchet())
             .build();
-        let staged = StagedWelcome::new_from_welcome(p, &cfg, w, None)
+        // The key of each member was judged when it came in. A member that changed
+        // nothing since still has that one, however old.
+        let staged = StagedWelcome::build_from_welcome(p, &cfg, w)
+            .and_then(|join| join.skip_lifetime_validation().build())
             .map_err(|_| Error::Mls("stage welcome"))?;
         let ctx = staged.group_context();
         if ctx.ciphersuite() != SUITE || ctx.group_id().as_slice() != log.as_str().as_bytes() {

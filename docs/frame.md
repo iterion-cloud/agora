@@ -118,6 +118,10 @@ that device counts in this log, a note included. The numbers of the log decide, 
 position that the entry cites. A revocation that is only in the directory does not count here
 yet: whoever learns of it posts it. What the device wrote before stays.
 
+A newcomer has not read the revocations that came before it. So a signed entry does not count
+either when the directory had revoked its author at the position of the last change that
+counted: rule 5 makes this cover every device shut out before.
+
 **A change** counts when all of this holds, and the first that counts for an epoch wins:
 
 1. Its author is a member of the group, and [the policy](policy.md) **in force before the
@@ -128,17 +132,21 @@ yet: whoever learns of it posts it. What the device wrote before stays.
    author could cite the directory from before its own revocation.
 4. Each device it adds is in the directory at that position, not revoked, with the same key.
 5. When it adds a device, it also removes every member that a `revocation` with a lower number
-   shut out. A newcomer has not read that revocation, and would judge without it.
-6. MLS accepts it for the current epoch. The lifetime of a key is judged **at the time of the
-   entry**, never at the clock of the reader.
+   shut out, and its `directory` shows as revoked every device shut out so far, member or not.
+   A newcomer has not read those revocations, and would judge without them.
+6. MLS accepts it for the current epoch. The lifetime of the key of a device it adds is judged
+   **at the time of the entry**, never at the clock of the reader, and its author judges it
+   too. A member keeps its key past that lifetime.
 
 **A change that counts and that this device cannot open** has cut it off: its author made it
 so, or the device lost its state. The device stops sending, says so with the author's name,
 and comes back as a new device. Ignoring the change would split the group in silence.
 
 **Its own change.** A device neither replaces nor withdraws a change it has prepared, until
-the log has settled the epoch. One that finds in the log an entry of its own that it does not
-remember was restored from an old state: it stops sending, and comes back as a new device.
+the log has settled the epoch, or shows that this change counts for nothing. It also lets go
+of one that the relay refused for good, once the log, read to its end since then, does not
+show it. One that finds in the log an entry of its own that it does not remember was
+restored from an old state: it stops sending, and comes back as a new device.
 
 **A revocation** counts when the line it names revokes, by the directory's own rules. Anyone
 can post it. From then on, any member can remove the devices that this line shut out, whatever
@@ -171,12 +179,18 @@ the fingerprint that a person gave it, and takes the rest from the member who in
 - the number of that change and the digest of the log there, in the header of the `welcome`.
   It computes the digest from that point on.
 
-It checks that this change is in the log at that number, comes from the author of the welcome,
-and follows rule 4 for itself and for that author. It checks
-[the policy](policy.md#changing-the-policy) too, and the right of that author. The header of the change gives the position
-of the directory that the next changes cannot go below. No revocation waits from before: rule
-5 saw to it. From there it judges like everyone else, and the first entry of someone else that
-cites the log tells it whether both read the same one.
+It checks that this change is in the log at that number, comes from the author of the
+welcome, and follows rule 4 for itself and for that author. It checks [the
+policy](policy.md#changing-the-policy) too, and the right of that author. The header of the
+change gives the position of the directory that the next changes cannot go below. No
+revocation waits from before: rule 5 saw to it. From there it judges like everyone else, and
+the first entry of someone else that cites the log tells it whether both read the same one.
+
+**It reads the directory to its end before it comes in.** When that directory revokes the
+author of the welcome, at any position, it stays out: the members may have shut that author
+out before the change, and refused it. The newcomer would then write to a group where only
+that author reads. If the members counted the change instead, they have the device in their
+group, and its next request counts for nothing until one of them removes it.
 
 It cannot judge the rest of that change, which only the members of before can open. **One who lies
 can thus let it into a group that the others do not have.** The client shows who invited it and who

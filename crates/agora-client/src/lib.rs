@@ -48,10 +48,13 @@ pub enum Error {
     Version(Vec<String>),
     /// The last answer to this request was not a final refusal.
     NotRefused,
-    /// No such request waits, or this entry is not the oldest one fetched.
+    /// No such request waits, or this entry is not the oldest one fetched, or the
+    /// relay gave it once only.
     NotWaiting,
     /// A change left this note behind. It does not leave: `withdraw` it.
     Stale(RequestId),
+    /// The relay will never take this request: `withdraw` it.
+    Declined(RequestId, Code),
     Pending,
 }
 impl From<std::io::Error> for Error {
@@ -227,11 +230,13 @@ pub struct Client {
     store: store::Store,
     device: DeviceId,
     log: LogId,
-    /// The last request sent, once the relay has refused it for good. Not stored:
-    /// after a restart, sending it again gives the same answer.
+    /// The last request sent, once the relay has refused it for good or put it where
+    /// it counts for nobody. Not stored: after a restart, sending it again gives the
+    /// same answer.
     refused: Option<RequestId>,
-    /// The log was read since the store was opened. It then shows what this device
-    /// wrote after an old copy, before that copy writes over it.
+    /// The log was read to its end since the store was opened, and since the relay
+    /// refused a change for good. It then shows what this device wrote after an old
+    /// copy, before that copy writes over it, and whether it has that change.
     current: bool,
 }
 impl Client {
@@ -288,15 +293,19 @@ impl Client {
     pub fn position(&self) -> Result<Position, Error> {
         Ok(self.store.read()?.read)
     }
+    fn at_the_end(&self, state: &State) -> Result<(), Error> {
+        if !self.current || !state.inbox.is_empty() || state.read.number < state.seen {
+            return Err(Error::Pending);
+        }
+        Ok(())
+    }
     /// The log must be read to its end before this device writes.
     fn ready(&self, id: &Identity<'_>) -> Result<State, Error> {
         if id.device != &self.device {
             return Err(Error::WrongDevice);
         }
         let state = self.store.read()?;
-        if !self.current || !state.inbox.is_empty() || state.read.number < state.seen {
-            return Err(Error::Pending);
-        }
+        self.at_the_end(&state)?;
         Ok(state)
     }
     fn keep(
@@ -377,6 +386,11 @@ impl Client {
         let notes = outbox.filter(|out| !out.is_change() && out.fate != Fate::GivenUp);
         Ok(notes.map(|out| out.append.request).collect())
     }
+    /// The change that the log may still show. There is one at most.
+    pub fn waiting_change(&self) -> Result<Option<RequestId>, Error> {
+        let mut outbox = self.store.read()?.outbox.into_iter();
+        Ok(outbox.find(Outgoing::is_change).map(|out| out.append.request))
+    }
     fn connect(&self, t: &impl Transport) -> Result<(), Error> {
         let versions: Versions = call(t, "/versions", None)?;
         if !versions.relay.iter().any(|v| v == FORMAT) {
@@ -426,14 +440,22 @@ impl Client {
                         state.seen = state.seen.max(change.ok_or(Error::Protocol)?);
                         self.store.commit(&state)?;
                     }
-                    Code::LogClosed | Code::EntryTooLarge => self.refused = Some(request),
+                    code @ (Code::LogClosed | Code::EntryTooLarge) => {
+                        self.let_go(&state.outbox[next]);
+                        return Err(Error::Declined(request, code));
+                    }
                     _ => (),
                 }
                 return Err(Error::Refused(refusal));
             }
             answer => answer?,
         };
-        if Number::from(ack.number) <= state.settled.number {
+        let here = Number::from(ack.number);
+        if here <= state.settled.number {
+            if here <= state.outbox[next].append.cites.number {
+                // An entry that is not after what it cites counts for nobody.
+                self.let_go(&state.outbox[next]);
+            }
             return Err(Error::Protocol);
         }
         state.seen = state.seen.max(ack.number.into());
@@ -441,20 +463,23 @@ impl Client {
         self.store.commit(&state)?;
         Ok(Some(ack))
     }
+    /// The relay leaves this request no way to count: it may be withdrawn.
+    fn let_go(&mut self, out: &Outgoing) {
+        self.current &= !out.is_change();
+        self.refused = Some(out.append.request.clone());
+    }
     /// Let go of a note that a change left behind, or of a request that `flush_one`
-    /// saw refused for good. The text is not kept: the caller queues it again if it
-    /// still matters.
+    /// saw refused for good, or answered with `Protocol` for its number. The text is
+    /// not kept: the caller queues it again if it still matters. A change is let go once the log, read to its end since the
+    /// refusal, does not have it: its author would be cut off if it counted.
     pub fn withdraw(&mut self, request: &RequestId) -> Result<(), Error> {
         let mut state = self.store.read()?;
         let at = state.find(request)?;
-        if state.is_stale(&state.outbox[at]) {
-            state.outbox.remove(at);
-            return self.store.commit(&state);
-        }
-        if self.refused.as_ref() != Some(request) {
+        if !state.is_stale(&state.outbox[at]) && self.refused.as_ref() != Some(request) {
             return Err(Error::NotRefused);
         }
         if state.outbox[at].is_change() {
+            self.at_the_end(&state)?;
             let (p, mut group) = state.load(&self.log)?;
             group.drop_change(&p)?;
             state.outbox.remove(at);
@@ -471,7 +496,12 @@ impl Client {
         if state.outbox[at].is_change() {
             return Err(Error::NotRefused);
         }
-        state.outbox[at].fate = Fate::GivenUp;
+        if state.is_stale(&state.outbox[at]) {
+            // Every place where it could be was read, and the relay takes it no more.
+            state.outbox.remove(at);
+        } else {
+            state.outbox[at].fate = Fate::GivenUp;
+        }
         self.store.commit(&state)
     }
     fn page(
@@ -500,15 +530,15 @@ impl Client {
         }
         state.seen = state.seen.max(page.last);
         self.settle_position(state)?;
-        self.current = true;
+        self.current |= progress != Progress::Behind;
         Ok(progress)
     }
     /// Ask the relay again for the entries fetched and not settled. What it gives
     /// alike is confirmed; what differs takes the place of what was held. Nothing
-    /// that was fetched is lost.
-    pub fn refetch(&mut self, t: &impl Transport) -> Result<(), Error> {
+    /// that was fetched is lost. `Behind` when it shows less than what is held.
+    pub fn refetch(&mut self, t: &impl Transport) -> Result<Progress, Error> {
         let mut state = self.store.read()?;
-        let (page, _) = self.page(t, state.settled.number, state.seen)?;
+        let (page, progress) = self.page(t, state.settled.number, state.seen)?;
         for (i, slot) in page.entries.into_iter().enumerate() {
             match (slot, state.inbox.get_mut(i)) {
                 (Slot::Entry(entry), Some(held)) => {
@@ -524,7 +554,8 @@ impl Client {
             }
         }
         state.seen = state.seen.max(page.last);
-        self.settle_position(state)
+        self.settle_position(state)?;
+        Ok(progress)
     }
     /// The position read follows from what is held after the one settled.
     fn settle_position(&mut self, mut state: State) -> Result<(), Error> {
@@ -535,11 +566,14 @@ impl Client {
         state.read = chain.position();
         self.store.commit(&state)
     }
-    /// Forget the highest number that the relay announced and believe it again. For
-    /// the owner to decide, when the relay keeps showing less.
+    /// Forget what the relay announced or showed past the last entry settled, and
+    /// believe it again. For the owner to decide, when the relay keeps showing less.
     pub fn forget(&mut self) -> Result<(), Error> {
+        self.current = false;
         let mut state = self.store.read()?;
-        state.seen = state.read.number;
+        state.inbox.clear();
+        state.read = state.settled;
+        state.seen = state.settled.number;
         for out in &mut state.outbox {
             if matches!(out.fate, Fate::Taken(_)) {
                 out.fate = Fate::Waiting;
@@ -561,8 +595,8 @@ impl Client {
         let own = entry.device == self.device;
         let known = own && state.came_back(&entry);
         let judged = if own && entry.kind == Kind::Note {
-            let known = known.then_some(Read::Sent).ok_or(group::Error::NotRemembered);
-            known.and_then(|sent| group.check_author(&entry).map(|()| sent))
+            let sent = known.then_some(Read::Sent).ok_or(group::Error::NotRemembered);
+            group.check_note(&entry).and(sent)
         } else {
             group.settle(&p, ledger, &entry).map(|text| text.map_or(Read::Control, Read::Note))
         };
@@ -575,6 +609,9 @@ impl Client {
                 Verdict::Worthless => {
                     // The refusal may have moved the ratchet.
                     (p, group) = state.load(&self.log)?;
+                    if own && group.prepared(&entry) {
+                        group.drop_change(&p)?;
+                    }
                     Read::Worthless(why)
                 }
             },
@@ -589,11 +626,18 @@ impl Client {
         self.store.commit(&state)?;
         Ok(Some(value))
     }
+    /// The entry that `consume` judges next. It names the device whose entry stops
+    /// this one.
+    pub fn oldest(&self) -> Result<Option<Entry>, Error> {
+        Ok(self.store.read()?.inbox.pop_front().map(|held| held.entry))
+    }
     /// Go past the oldest entry fetched without judging it. For the owner to decide:
-    /// it is final, and a change that others apply cuts this device off.
+    /// it is final, and a change that others apply cuts this device off. The relay
+    /// must have given that entry twice.
     pub fn skip(&mut self, number: EntryNumber) -> Result<(), Error> {
         let mut state = self.store.read()?;
-        let head = state.inbox.pop_front().filter(|held| held.entry.number == number);
+        let head = state.inbox.pop_front();
+        let head = head.filter(|held| held.twice && held.entry.number == number);
         let entry = head.ok_or(Error::NotWaiting)?.entry;
         if entry.device == self.device {
             state.came_back(&entry);

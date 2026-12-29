@@ -17,7 +17,8 @@ use agora_core::{
     group::{self, Snapshot},
 };
 use common::Grown;
-use pair::{Host, Link, both, changed, now, people, post, refused, revoke, turned};
+use pair::{Link, both, changed, now, people, post, refused, revoke, turned};
+use std::sync::atomic::Ordering::Relaxed;
 
 const FAR: u64 = (1 << 53) - 1;
 fn number(n: u64) -> Number {
@@ -138,13 +139,91 @@ fn a_note_given_up_is_not_sent_again_and_is_known_when_it_comes_back() {
     assert!(bob.client().waiting().unwrap().is_empty());
     alice.catch_up();
     assert_eq!(alice.heard, ["taken", "next"]);
-    // Nor does it hold back what is written after a change.
+    // Nor does it hold back what is written after a change, whichever comes first.
     let last = bob.queue(b"last").unwrap();
     bob.client().abandon(&last).unwrap();
+    let left = bob.queue(b"left behind").unwrap();
     alice.rename();
     bob.read(&link);
+    bob.client().abandon(&left).unwrap();
     let after = bob.queue(b"after");
     assert!(after.is_ok());
+    bob.flush(&link);
+    alice.catch_up();
+    assert_eq!(alice.heard, ["taken", "next", "after"]);
+}
+
+/// The relay took it, by its word, and lost it. It leaves again after newer ones.
+#[test]
+fn a_note_that_comes_late_is_read_all_the_same() {
+    let g = Grown::new();
+    let (mut alice, mut bob) = both(&g);
+    let link = Link::new(&g, &g.member.id);
+    let next = bob.client().position().unwrap().number.get() + 1;
+    let newer: Vec<_> = (0..12).map(|n| format!("newer {n}")).collect();
+    bob.queue(b"late").unwrap();
+    for text in &newer {
+        bob.queue(text.as_bytes()).unwrap();
+    }
+    link.answer(200, &format!(r#"{{"number":{next},"time":1}}"#));
+    bob.flush(&link);
+    bob.read(&link);
+    bob.flush(&link);
+    assert_eq!(bob.read(&link).1, ["sent"]);
+    alice.catch_up();
+    let late = alice.heard.pop();
+    assert_eq!(late.unwrap(), "late");
+    assert_eq!(alice.heard, newer);
+}
+
+/// Only the bytes that this device sent are its own.
+#[test]
+fn an_altered_note_of_this_device_is_not_taken_for_its_own() {
+    let g = Grown::new();
+    let (_alice, mut bob) = both(&g);
+    let link = Link::new(&g, &g.member.id);
+    bob.queue(b"mine").unwrap();
+    bob.flush(&link);
+    link.twist(|page| {
+        let mut bytes = entry_of(page).payload.as_bytes().to_vec();
+        *bytes.last_mut().unwrap() ^= 1;
+        entry_of(page).payload = bytes.try_into().unwrap();
+    });
+    bob.client().pull(&link).unwrap();
+    let altered = bob.consume();
+    assert!(matches!(altered, Err(Error::Doubtful(group::Error::NotRemembered))));
+    bob.client().refetch(&link).unwrap();
+    assert_eq!(bob.consume().unwrap().unwrap(), "sent");
+}
+
+/// The relay must refuse it. When it does not, the note counts for nobody, and its
+/// author learns it as the others do.
+#[test]
+fn a_note_of_this_device_from_before_a_change_counts_for_nobody() {
+    let g = Grown::new();
+    let (mut alice, mut bob) = both(&g);
+    let link = Link::new(&g, &g.member.id);
+    g.world.faults().takes_stale_notes.store(true, Relaxed);
+    let (one, two) = (bob.queue(b"one").unwrap(), bob.queue(b"two").unwrap());
+    alice.rename();
+    bob.client().flush_one(&link).unwrap().unwrap();
+    link.lose.set(true);
+    assert!(matches!(bob.client().flush_one(&link), Err(Error::Transport)));
+    // A page from before both.
+    link.twist(|page| {
+        page.entries.truncate(1);
+        page.last = page.entries[0].number().into();
+    });
+    bob.client().pull(&link).unwrap();
+    assert_eq!(bob.consume().unwrap().unwrap(), "change");
+    assert!(matches!(bob.client().flush_one(&link), Err(Error::Stale(r)) if r == two));
+    bob.client().withdraw(&two).unwrap();
+    assert_eq!(bob.client().waiting().unwrap(), [one]);
+    // The first is still waited for, and the second is not.
+    assert_eq!(bob.read(&link).1, ["PastEpoch", "PastEpoch"]);
+    alice.catch_up();
+    assert_eq!(alice.heard, ["PastEpoch", "PastEpoch"]);
+    bob.queue(b"goes on").unwrap();
 }
 
 /// The host died before it kept what `queue` answered.
@@ -214,12 +293,17 @@ fn a_false_number_does_not_close_the_channel_for_good() {
                 link.twist(|page| page.last = number(FAR));
             }
         }
-        bob.reopen();
+        // The number is kept in the store. Without a restart, the log was read before.
+        if lie != "acknowledgement" {
+            bob.reopen();
+        }
         assert_eq!(bob.read(&link).0, Progress::Behind, "{lie}");
         bob.client().refetch(&link).unwrap();
         assert_eq!(bob.read(&link).0, Progress::Behind, "{lie}");
         assert!(matches!(bob.queue(b"second"), Err(Error::Pending)));
         bob.client().forget().unwrap();
+        // The log may still hold what this device has not read.
+        assert!(matches!(bob.queue(b"second"), Err(Error::Pending)));
         bob.reopen();
         bob.flush(&link);
         assert_eq!(bob.read(&link), (Progress::CaughtUp, vec!["sent".to_owned()]), "{lie}");
@@ -267,6 +351,76 @@ fn a_false_page_heals_before_it_is_settled() {
     assert_eq!(bob.consume().unwrap().unwrap(), "change");
     alice.say(b"after");
     assert_eq!(bob.read(&link).1, ["after"]);
+}
+
+/// One page shows an entry after the last one. Nothing takes its place, since nobody
+/// writes, and nobody here can.
+#[test]
+fn an_entry_that_the_log_does_not_have_is_forgotten() {
+    let g = Grown::new();
+    let (mut alice, mut bob) = both(&g);
+    let link = Link::new(&g, &g.member.id);
+    let real = alice.say(b"hello");
+    let mut more = real.clone();
+    more.number = (real.number.get() + 1).try_into().unwrap();
+    more.payload = junk();
+    let shown = more.clone();
+    link.twist(move |page| {
+        page.last = more.number.into();
+        page.entries.push(Slot::Entry(more));
+    });
+    bob.client().pull(&link).unwrap();
+    assert_eq!(bob.consume().unwrap().unwrap(), "hello");
+    for _ in 0..2 {
+        assert!(matches!(bob.consume(), Err(Error::Doubtful(_))));
+        assert_eq!(bob.client().refetch(&link).unwrap(), Progress::Behind);
+    }
+    bob.reopen();
+    assert_eq!(bob.client().pull(&link).unwrap(), Progress::Behind);
+    // It was given once: there is nothing to go past.
+    assert_eq!(bob.client().oldest().unwrap().as_ref(), Some(&shown));
+    assert!(matches!(bob.client().skip(shown.number), Err(Error::NotWaiting)));
+    bob.client().forget().unwrap();
+    assert_eq!(bob.client().oldest().unwrap(), None);
+    assert_eq!(bob.read(&link), (Progress::CaughtUp, vec![]));
+    bob.queue(b"answer").unwrap();
+    bob.flush(&link);
+    alice.catch_up();
+    assert_eq!(alice.heard, ["answer"]);
+}
+
+/// One page shows the last signed entry a second time, and it counts twice. The log
+/// then gives the number of the second one to the next entry.
+#[test]
+fn a_change_put_before_what_it_cites_is_let_go() {
+    let g = Grown::new();
+    let (mut alice, mut bob) = turned(&g);
+    let link = Link::new(&g, &g.admin.id);
+    let mark = bob.post(Detail::Checkpoint, vec![]);
+    link.twist(move |page| {
+        let mut more = mark;
+        more.number = (more.number.get() + 1).try_into().unwrap();
+        page.last = more.number.into();
+        page.entries.push(Slot::Entry(more));
+    });
+    assert_eq!(alice.read(&link).1, ["checkpoint", "checkpoint"]);
+    assert_eq!(alice.client().pull(&link).unwrap(), Progress::Behind);
+    let policy = changed(&g.admin, &bob.group, |policy| policy.writers = Writers::Admins);
+    let request = alice.change_policy(&policy).unwrap();
+    assert!(matches!(alice.client().flush_one(&link), Err(Error::Protocol)));
+    assert!(matches!(alice.client().withdraw(&request), Err(Error::Pending)));
+    assert_eq!(alice.read(&link), (Progress::CaughtUp, vec![]));
+    alice.client().withdraw(&request).unwrap();
+    bob.catch_up();
+    assert_eq!(bob.heard, ["Frame(Frame(Position))"]);
+    // Both go on from there.
+    alice.change_policy(&policy).unwrap();
+    alice.flush(&link);
+    assert_eq!(alice.read(&link).1, ["change"]);
+    alice.queue(b"goes on").unwrap();
+    alice.flush(&link);
+    bob.catch_up();
+    assert_eq!(bob.heard[1..], ["goes on"]);
 }
 
 /// Anyone who can append may post an entry that counts for nothing.
@@ -359,6 +513,8 @@ fn an_entry_ahead_of_the_directory_waits_for_the_owner() {
     assert!(matches!(bob.queue(b"early"), Err(Error::Pending)));
     let next = (forged.get() + 1).try_into().unwrap();
     assert!(matches!(bob.client().skip(next), Err(Error::NotWaiting)));
+    let oldest = bob.client().oldest().unwrap().unwrap();
+    assert_eq!((oldest.number, oldest.device), (forged, g.admin.id.clone()));
     bob.client().skip(forged).unwrap();
     bob.queue(b"after").unwrap();
     bob.flush(&link);
@@ -437,6 +593,7 @@ fn a_queued_note_waits_until_the_revoked_device_is_out() {
     assert_eq!(alice.client().shut_out().unwrap(), std::slice::from_ref(&g.member.id));
     let removal = alice.remove(&g.member.id).unwrap();
     alice.reopen();
+    assert_eq!(alice.client().waiting_change().unwrap().as_ref(), Some(&removal));
     alice.read(&link);
     assert!(matches!(alice.remove(&g.member.id), Err(Error::Group(group::Error::Pending))));
     assert!(matches!(alice.client().abandon(&removal), Err(Error::NotRefused)));
@@ -444,6 +601,7 @@ fn a_queued_note_waits_until_the_revoked_device_is_out() {
     assert!(matches!(alice.client().flush_one(&link), Err(Error::Transport)));
     alice.client().flush_one(&link).unwrap().unwrap();
     assert_eq!(alice.read(&link).1, ["change"]);
+    assert_eq!(alice.client().waiting_change().unwrap(), None);
     assert!(alice.client().shut_out().unwrap().is_empty());
     assert_eq!(alice.client().waiting().unwrap(), std::slice::from_ref(&note));
     let posts = link.posts.get();
@@ -515,24 +673,33 @@ fn a_new_policy_holds_after_a_restart() {
     let g = Grown::new();
     let (mut alice, mut bob) = turned(&g);
     let link = Link::new(&g, &g.admin.id);
-    let policy = changed(&g, &bob.group, |policy| policy.writers = Writers::Admins);
-    let change = |alice: &mut Host| {
-        let (client, at) = (alice.client.as_mut().unwrap(), now(&alice.ledger));
-        client.change_policy(&alice.id, at, &policy)
-    };
+    let policy = changed(&g.admin, &bob.group, |policy| policy.writers = Writers::Admins);
     // A change that the relay refuses for good leaves room for another one.
-    let refused_one = change(&mut alice).unwrap();
+    let refused_one = alice.change_policy(&policy).unwrap();
     assert!(matches!(alice.client().withdraw(&refused_one), Err(Error::NotRefused)));
-    link.answer(413, r#"{"error_code":"entry_too_large","error":"","setting":"entry"}"#);
-    assert_eq!(refused(alice.client(), &link), Code::EntryTooLarge);
+    let too_large = r#"{"error_code":"entry_too_large","error":"","setting":"entry"}"#;
+    link.answer(413, too_large);
+    let declined = alice.client().flush_one(&link);
+    let Err(Error::Declined(named, Code::EntryTooLarge)) = declined else { panic!("taken") };
+    assert_eq!(named, refused_one);
+    // The log may have it: the relay checks what it likes first.
+    assert!(matches!(alice.client().withdraw(&refused_one), Err(Error::Pending)));
+    alice.read(&link);
     alice.client().withdraw(&refused_one).unwrap();
-    change(&mut alice).unwrap();
-    alice.flush(&link);
-    assert_eq!(alice.read(&link).1, ["change"]);
+    let taken = alice.change_policy(&policy).unwrap();
+    link.lose.set(true);
+    assert!(matches!(alice.client().flush_one(&link), Err(Error::Transport)));
+    link.answer(413, too_large);
+    assert_eq!(refused(alice.client(), &link), Code::EntryTooLarge);
+    assert!(matches!(alice.client().withdraw(&taken), Err(Error::Pending)));
+    alice.client().pull(&link).unwrap();
+    assert!(matches!(alice.client().withdraw(&taken), Err(Error::Pending)));
+    assert_eq!(alice.consume().unwrap().unwrap(), "change");
+    assert!(matches!(alice.client().withdraw(&taken), Err(Error::NotWaiting)));
     alice.reopen();
     alice.read(&link);
     // The policy it replaces is no longer in force.
-    let again = change(&mut alice);
+    let again = alice.change_policy(&policy);
     assert!(matches!(again, Err(Error::Group(group::Error::Rejected(_)))));
     alice.queue(b"allowed").unwrap();
     alice.flush(&link);

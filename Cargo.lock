@@ -60,6 +60,7 @@ dependencies = [
  "agora-conformance",
  "agora-contract",
  "agora-core",
+ "openmls",
  "openmls_memory_storage",
  "openmls_traits",
  "serde",

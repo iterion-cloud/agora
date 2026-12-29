@@ -231,7 +231,7 @@ fn two_devices_exchange_private_notes_through_the_relay() {
     chain.read(&repeat).unwrap();
     first.revoke(&a, &g.ledger, &repeat).unwrap();
     assert_eq!(first.read(&a, &g.ledger, &late), Err(Error::Revoked));
-    assert!(matches!(first.apply_change(&a, &g.ledger, &late), Err(Error::Frame(_))));
+    assert_eq!(first.apply_change(&a, &g.ledger, &late), Err(Error::Revoked));
     second.revoke(&b, &g.ledger, &announcement).unwrap();
     assert_eq!(second.write(&b, &bob, old, late_env, b"late"), Err(Error::Revoked));
     let uid = request();
