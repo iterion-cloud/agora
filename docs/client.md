@@ -12,6 +12,17 @@ Writes use a fresh random nonce, a new owner-only file named `state.next`, file 
 - **`Reopen`** means that the last change may not be durable. Drop the client and open the store again. Opening syncs the directory first.
 - **`Replaced`** means that another directory took the place of the locked one. Find out why. Open it only if it holds the same state: an older copy must never be resumed.
 
+## Being reachable
+
+`Arrivals` is one more store, for the device itself: a directory and a key of its own, beside those of its channels. It keeps the private halves of the key packages by which others let this device in.
+
+**Call `Arrivals::publish` when the device starts, then every day.** It asks the relay what is left, and makes up for what is missing: 16 packages that serve once, and one of last resort that serves when they are gone. Each one is stored before it leaves, so an interrupted call goes on with the same packages.
+
+- The relay hands a package out for 28 days, and this device can use it for 84. A device that stays off for longer than 28 days cannot be invited until it comes back.
+- The package of last resort is replaced after 14 days. The one before still opens a welcome until its own end.
+- If this store is lost, the packages that the relay still has open nothing: come back as a new device.
+- Anyone in the organisation can use up the packages of a device. It keeps 64 at most: beyond that, only the one of last resort serves.
+
 ## Sending
 
 `queue` commits the outgoing ratchet and the encrypted request together. `flush_one` sends the oldest request that the relay has not taken. After a lost reply, the next call sends the same request, with the same identifier. Give both the directory as you have last read it: it says who must not read this any more. **The client remembers how far it went**, and refuses an older one, as after a restart, until you have read it again. While a [restored](directory.md) directory does not count yet, nothing leaves.

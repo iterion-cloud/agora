@@ -2,6 +2,7 @@
 #![cfg(unix)]
 use agora_awslc::AwsLc;
 use agora_contract::{
+    Fields,
     frame::{Detail, Envelope, Header, Point},
     ids::{DeviceId, EntryNumber, LogId, Number, RequestId},
     relay::{
@@ -19,7 +20,10 @@ use openmls_memory_storage::MemoryStorage;
 use openmls_traits::{OpenMlsProvider, crypto::OpenMlsCrypto, types::HashType};
 use serde::{Deserialize, Serialize};
 use std::{collections::VecDeque, path::Path};
+use store::Store;
+mod arrivals;
 mod store;
+pub use arrivals::Arrivals;
 
 #[derive(Debug)]
 pub enum Error {
@@ -85,6 +89,20 @@ impl OpenMlsProvider for Provider {
     }
 }
 
+/// What a `Provider` holds, private keys included, as a store keeps it.
+type Storage = Vec<(Vec<u8>, Vec<u8>)>;
+impl Provider {
+    fn save(&self) -> Result<Storage, Error> {
+        let values = self.0.values.read().map_err(|_| Error::StorageFormat)?;
+        Ok(values.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
+    }
+    fn restore(storage: Storage) -> Result<Self, Error> {
+        let mut p = Self::default();
+        p.0.values.get_mut().map_err(|_| Error::StorageFormat)?.extend(storage);
+        Ok(p)
+    }
+}
+
 /// The host supplies authenticated transport and owns the credential.
 pub trait Transport {
     fn request(
@@ -110,6 +128,16 @@ fn call<T: serde::de::DeserializeOwned + Serialize>(
         return Err(Error::Refused(Box::new(refusal)));
     }
     agora_contract::relay::read(&bytes).map_err(|_| Error::Protocol)
+}
+
+/// Check the relay, its version and the device it answers to, before anything else.
+fn connect(t: &impl Transport, device: &DeviceId) -> Result<Relay, Error> {
+    let versions: Versions = call(t, "/versions", None)?;
+    if !versions.relay.iter().any(|v| v == FORMAT) {
+        return Err(Error::Version(versions.relay));
+    }
+    let relay: Relay = call(t, "/v0/relay", None)?;
+    if relay.device == *device { Ok(relay) } else { Err(Error::WrongDevice) }
 }
 
 /// What `consume` gives to the host with an entry.
@@ -157,7 +185,7 @@ struct Fetched {
 #[derive(Serialize, Deserialize)]
 struct State {
     group: SavedGroup,
-    storage: Vec<(Vec<u8>, Vec<u8>)>,
+    storage: Storage,
     /// The last entry that `consume` settled.
     settled: Position,
     seen: Number,
@@ -173,19 +201,12 @@ struct State {
 }
 impl State {
     fn capture(&mut self, p: &Provider, g: &Group) -> Result<(), Error> {
-        self.storage =
-            p.0.values
-                .read()
-                .map_err(|_| Error::StorageFormat)?
-                .iter()
-                .map(|(k, v)| (k.clone(), v.clone()))
-                .collect();
+        self.storage = p.save()?;
         self.group = g.save();
         Ok(())
     }
     fn load(&self, log: &LogId) -> Result<(Provider, Group), Error> {
-        let mut p = Provider::default();
-        p.0.values.get_mut().map_err(|_| Error::StorageFormat)?.extend(self.storage.clone());
+        let p = Provider::restore(self.storage.clone())?;
         let group = Group::restore(&p, log, self.group.clone())?;
         Ok((p, group))
     }
@@ -269,7 +290,7 @@ impl Last {
 }
 
 pub struct Client {
-    store: store::Store,
+    store: Store<State>,
     device: DeviceId,
     log: LogId,
     /// The last request sent, with such an answer. The relay must give it twice in a
@@ -312,8 +333,8 @@ impl Client {
         position: Position,
         p: &Provider,
         group: &Group,
-    ) -> Result<store::Store, Error> {
-        let mut store = store::Store::lock(root, key, device, log)?;
+    ) -> Result<Store<State>, Error> {
+        let mut store = Self::lock(root, key, device, log)?;
         if store.exists()? {
             return Err(Error::Exists);
         }
@@ -334,8 +355,20 @@ impl Client {
         store.commit(&state)?;
         Ok(store)
     }
+    fn lock(
+        root: &Path,
+        key: [u8; 32],
+        device: &DeviceId,
+        log: &LogId,
+    ) -> Result<Store<State>, Error> {
+        let aad = Fields::new("agora.local/0 AES-256-GCM")
+            .bytes(device.as_str().as_bytes())
+            .bytes(log.as_str().as_bytes())
+            .done();
+        Store::lock(root, key, aad)
+    }
     pub fn open(root: &Path, key: [u8; 32], device: DeviceId, log: LogId) -> Result<Self, Error> {
-        let store = store::Store::lock(root, key, &device, &log)?;
+        let store = Self::lock(root, key, &device, &log)?;
         store.read()?.load(&log)?;
         Ok(Self { store, device, log, answer: None, refused: None, until: None })
     }
@@ -476,17 +509,6 @@ impl Client {
         let mut outbox = self.store.read()?.outbox.into_iter();
         Ok(outbox.find(|out| out.is(Kind::Change)).map(|out| out.append.request))
     }
-    fn connect(&self, t: &impl Transport) -> Result<(), Error> {
-        let versions: Versions = call(t, "/versions", None)?;
-        if !versions.relay.iter().any(|v| v == FORMAT) {
-            return Err(Error::Version(versions.relay));
-        }
-        let relay: Relay = call(t, "/v0/relay", None)?;
-        if relay.device != self.device {
-            return Err(Error::WrongDevice);
-        }
-        Ok(())
-    }
     /// Send the oldest request that the relay has not taken. A missing reply or a
     /// refusal leaves it queued. While the group holds a device that the log shut out, or
     /// that the directory revokes, no note leaves: that device could open it.
@@ -523,7 +545,7 @@ impl Client {
         if let Some((_, last)) = self.refused.as_ref().filter(|(refused, _)| *refused == request) {
             return Err(last.error(request));
         }
-        self.connect(t)?;
+        connect(t, &self.device)?;
         let before = self.answer.take();
         let body =
             serde_json::to_vec(&state.outbox[next].append).map_err(|_| Error::StorageFormat)?;
@@ -628,7 +650,7 @@ impl Client {
     /// each one twice alike: what differs takes the place of what was held. `More` asks
     /// for another call, once `consume` has nothing left to give.
     pub fn pull(&mut self, t: &impl Transport) -> Result<Progress, Error> {
-        self.connect(t)?;
+        connect(t, &self.device)?;
         let mut state = self.store.read()?;
         let after = state.settled.number;
         let mut cursor = Cursor::new(after);
