@@ -1,0 +1,256 @@
+//! The side of the daemon: what it has to do, and the socket that asks for it.
+
+use crate::{
+    peer,
+    wire::{self, ANSWER_BYTES, Ask, HAND_OVER, NEXT, Next, REQUEST_BYTES, Reply, Version, WAIT},
+};
+use agora_contract::{
+    harness::{
+        Claim, Claimed, Done, Error, Event, Inbox, Join, Joined, Letter, Outcome, Read, Refusal,
+        Request, Send, Waiting, read,
+    },
+    ids::{Number, Program, Session},
+    relay,
+};
+use nix::unistd::geteuid;
+use serde::{Deserialize, Serialize};
+use serde_json::value::{RawValue, to_raw_value};
+use std::{
+    fs::{self, DirBuilder, File, TryLockError},
+    io::{self, ErrorKind},
+    os::unix::{
+        fs::{DirBuilderExt, FileTypeExt, MetadataExt},
+        net::{UnixListener, UnixStream},
+    },
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicUsize, Ordering::Relaxed},
+    thread,
+    time::{Duration, Instant},
+};
+
+/// How many programs are served at once. Each watch keeps one.
+const CONNECTIONS: usize = 256;
+
+/// How many times in a row the socket may fail to give a connection: five
+/// seconds, for a machine that has no descriptor left.
+const FAILURES: usize = 50;
+
+/// Which program asks. The agent chose none of it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Caller {
+    /// Its working directory, that the kernel gives, without any link in it.
+    pub folder: PathBuf,
+    /// As its adapter calls it. Nothing when the adapter does not say.
+    pub program: Option<Program>,
+}
+
+/// Why nothing was done.
+#[derive(Debug)]
+pub enum Fault {
+    /// The agent can do something about it.
+    Refused(Refusal),
+    /// The daemon could not. The agent reads this text: it holds no word that
+    /// someone else chose.
+    Failed(String),
+}
+
+impl From<Refusal> for Fault {
+    fn from(refusal: Refusal) -> Self {
+        Self::Refused(refusal)
+    }
+}
+
+/// What a watch learns.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Heard {
+    /// Where to go on from.
+    pub position: Number,
+    /// Nothing when none came in time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub event: Option<Event>,
+}
+
+/// What the daemon does for the programs. `docs/daemon.md` says what each side
+/// can count on. Calls come from several threads at once.
+pub trait Service: Sync {
+    fn join(&self, caller: &Caller, join: Join) -> Result<Joined, Fault>;
+    fn inbox(&self, caller: &Caller, inbox: Inbox) -> Result<Waiting, Fault>;
+    fn read(&self, caller: &Caller, read: Read) -> Result<Letter, Fault>;
+    fn send(&self, caller: &Caller, send: Send) -> Result<Outcome, Fault>;
+    fn claim(&self, caller: &Caller, claim: Claim) -> Result<Claimed, Fault>;
+    fn done(&self, caller: &Caller, done: Done) -> Result<Outcome, Fault>;
+
+    /// The first event after `after`, of this session, or of every session that
+    /// this program joined from this folder. It waits for one, up to `wait`.
+    fn next(
+        &self,
+        caller: &Caller,
+        session: Option<&Session>,
+        after: Option<Number>,
+        wait: Duration,
+    ) -> Result<Heard, Fault>;
+}
+
+/// The socket of the daemon. One daemon has it at a time.
+pub struct Server {
+    listener: UnixListener,
+    /// Held until the process ends, however it ends.
+    _lock: File,
+}
+
+impl Server {
+    /// Makes the folder of the socket if need be, and listens there.
+    pub fn open(socket: &Path) -> io::Result<Self> {
+        let no = |kind, why: &str| io::Error::new(kind, format!("{}: {why}", socket.display()));
+        let folder = socket.parent().ok_or_else(|| no(ErrorKind::InvalidInput, "no folder"))?;
+        if let Some(above) = folder.parent() {
+            fs::create_dir_all(above)?;
+        }
+        match DirBuilder::new().mode(0o700).create(folder) {
+            Err(e) if e.kind() != ErrorKind::AlreadyExists => return Err(e),
+            _ => {}
+        }
+        let found = fs::symlink_metadata(folder)?;
+        if !found.is_dir() || found.uid() != geteuid().as_raw() || found.mode() & 0o077 != 0 {
+            let why = "its folder has to be a directory of this account, closed to the others";
+            return Err(no(ErrorKind::PermissionDenied, why));
+        }
+        let lock = File::open(folder)?;
+        lock.try_lock().map_err(|e| match e {
+            TryLockError::WouldBlock => no(ErrorKind::AddrInUse, "another daemon listens there"),
+            TryLockError::Error(e) => e,
+        })?;
+        // The lock is ours, so a socket that is there belongs to a daemon that ended.
+        match fs::symlink_metadata(socket) {
+            Ok(old) if old.file_type().is_socket() => fs::remove_file(socket)?,
+            Ok(_) => return Err(no(ErrorKind::AlreadyExists, "it is not a socket")),
+            Err(e) if e.kind() == ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
+        Ok(Self { listener: UnixListener::bind(socket)?, _lock: lock })
+    }
+
+    /// Serves every program, each on its own thread. It comes back only when the
+    /// socket gives no connection any more.
+    pub fn run(&self, service: &impl Service) -> io::Error {
+        let open = &AtomicUsize::new(0);
+        thread::scope(|scope| {
+            let mut failures = 0;
+            loop {
+                let stream = match self.listener.accept() {
+                    Ok((stream, _)) => stream,
+                    Err(e) => {
+                        failures += 1;
+                        if failures == FAILURES {
+                            return e;
+                        }
+                        thread::sleep(Duration::from_millis(100));
+                        continue;
+                    }
+                };
+                failures = 0;
+                // Counted here, in the order they came: the last one is the one too many.
+                let full = open.fetch_add(1, Relaxed) >= CONNECTIONS;
+                let place = Place(open);
+                // Without a thread, the program sees its connection end.
+                _ = thread::Builder::new().spawn_scoped(scope, move || {
+                    let _place = place;
+                    let reply = match full {
+                        true => Some(Reply::Failed("too many programs ask at once".into())),
+                        false => answer(&stream, service),
+                    };
+                    if let Some(reply) = reply {
+                        // A program that left does not need its answer.
+                        _ = wire::send(&stream, &reply, Instant::now() + HAND_OVER);
+                    }
+                });
+            }
+        })
+    }
+}
+
+/// Given back even when the service panics.
+struct Place<'a>(&'a AtomicUsize);
+
+impl Drop for Place<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Relaxed);
+    }
+}
+
+/// Nothing for a program of another account, or for one that never asks.
+fn answer(stream: &UnixStream, service: &impl Service) -> Option<Reply> {
+    peer::same_account(stream).ok()?;
+    let folder = peer::folder(stream);
+    let line = match wire::receive(stream, REQUEST_BYTES, Instant::now() + HAND_OVER) {
+        Err(e) if e.kind() == ErrorKind::InvalidData => {
+            return Some(Reply::Failed("this question is too long".into()));
+        }
+        line => line.ok()?,
+    };
+    let failed = |why: String| Some(Reply::Failed(why));
+    match serde_json::from_slice::<Version>(&line) {
+        Ok(version) if version.format == wire::FORMAT => {}
+        Ok(_) => {
+            let format = wire::FORMAT;
+            return failed(format!("the daemon speaks {format}. Start this program again"));
+        }
+        Err(_) => return failed("this is not a question".into()),
+    }
+    let Ok(ask) = serde_json::from_slice::<Ask>(&line) else {
+        return failed("this is not a question".into());
+    };
+    let folder = match folder {
+        Ok(folder) => folder,
+        Err(e) => return failed(format!("it cannot tell in which folder this program works: {e}")),
+    };
+    let caller = &Caller { folder, program: ask.program };
+    let given = &ask.arguments;
+    let reply = match ask.ask.as_str() {
+        "agora_join" => tool(given, |r| service.join(caller, r)),
+        "agora_inbox" => tool(given, |r| service.inbox(caller, r)),
+        "agora_read" => tool(given, |r| service.read(caller, r)),
+        "agora_send" => tool(given, |r| service.send(caller, r)),
+        "agora_claim" => tool(given, |r| service.claim(caller, r)),
+        "agora_done" => tool(given, |r| service.done(caller, r)),
+        NEXT => match relay::read::<Next>(given.get().as_bytes()) {
+            Ok(next) => reply(service.next(caller, next.session.as_ref(), next.after, WAIT)),
+            Err(e) => Reply::Failed(e.to_string()),
+        },
+        _ => Reply::Failed("it does not know this question".into()),
+    };
+    Some(reply)
+}
+
+fn tool<Q: Request, A: Serialize>(
+    given: &RawValue,
+    act: impl FnOnce(Q) -> Result<A, Fault>,
+) -> Reply {
+    let refused = |error| Fault::Refused(Refusal { error, hint: hint(error).into() });
+    reply(read(given.get().as_bytes()).map_err(refused).and_then(act))
+}
+
+/// What to do about arguments that no service sees.
+fn hint(error: Error) -> &'static str {
+    match error {
+        Error::TextTooLong => "The text takes more than 16 KiB. Shorten it, or send it in parts.",
+        _ => {
+            "These are not the arguments of this tool, or the text is empty. Read its schema, \
+             then call it again."
+        }
+    }
+}
+
+fn reply(result: Result<impl Serialize, Fault>) -> Reply {
+    let (raw, wrap): (_, fn(_) -> _) = match &result {
+        Ok(done) => (to_raw_value(done), Reply::Done),
+        Err(Fault::Refused(refusal)) => (to_raw_value(refusal), Reply::Refused),
+        Err(Fault::Failed(why)) => return Reply::Failed(why.clone()),
+    };
+    match raw {
+        // What wraps the document in its line takes a few bytes.
+        Ok(raw) if raw.get().len() < ANSWER_BYTES - 64 => wrap(raw),
+        Ok(_) => Reply::Failed("the answer is too long".into()),
+        Err(e) => Reply::Failed(e.to_string()),
+    }
+}
