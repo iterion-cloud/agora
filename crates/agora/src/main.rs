@@ -1,6 +1,7 @@
 //! `agora`: what a program that runs an agent starts.
 
 use agora::{
+    connect::{self, HARNESSES},
     link::{Link, socket},
     mcp,
     say::say_last,
@@ -25,16 +26,22 @@ use std::{
 const USAGE: &str = "\
 usage: agora mcp [--program <name>]
        agora watch [--session <session>] [--once] [--json] [--program <name>] [--until <pid>]
+       agora connect <harness> [--yes]
+       agora disconnect <harness> [--yes]
 
   mcp        the tools of Agora, as an MCP server on the standard input and output
   watch      one line for each event, for this session or for those of this folder;
              it ends with its reader, or with the process that --until names
+  connect    gives the tools to claude-code or codex, and wakes claude-code; it shows
+             what it writes, and asks
+  disconnect takes away what connect added
 
   --program  the program that runs the agent, as its adapter calls it: claude-code
   --session  the identifier that agora_join gave
   --once     prints what waits as soon as there is something, then ends
   --json     each event as a JSON document, for an adapter
-  --until    the number of the program, that the watch ends with";
+  --until    the number of the program, that the watch ends with
+  --yes      agrees, without a question";
 
 #[derive(Default)]
 struct Options {
@@ -133,6 +140,20 @@ fn main() -> ExitCode {
     let watch = match command.as_deref() {
         Some("mcp") => false,
         Some("watch") => true,
+        Some(command @ ("connect" | "disconnect")) => {
+            let args: Vec<_> = args.collect();
+            let (harness, yes) = match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+                [harness] => (harness, false),
+                [harness, "--yes"] | ["--yes", harness] => (harness, true),
+                _ => ("", false),
+            };
+            if !HARNESSES.contains(&harness) {
+                say_last(USAGE);
+                return ExitCode::from(2);
+            }
+            let act = if command == "connect" { connect::connect } else { connect::disconnect };
+            return ended(act(harness, yes));
+        }
         Some("--help" | "-h") => {
             println!("{USAGE}");
             return ExitCode::SUCCESS;
@@ -149,7 +170,11 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    match run(watch, options) {
+    ended(run(watch, options))
+}
+
+fn ended(result: Result<(), String>) -> ExitCode {
+    match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(why) => {
             say_last(&format!("agora: {why}"));

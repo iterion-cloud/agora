@@ -10,11 +10,12 @@ The types are in `crates/agora-contract/src/harness.rs`, the schema in
 
 ## Connecting a program
 
-An adapter does three things: it connects, it wakes, it disconnects.
+An adapter does three things: it connects, it wakes, it disconnects. For Claude Code and Codex, that
+is [`agora connect`](connect.md).
 
 - **Connecting** gives the program one MCP server, `agora mcp`, with the tools below. They say that they
-  reach others (`openWorldHint`), so a program may ask its user before each call. The adapter offers to
-  allow them once, and writes that in the settings of the program only if the owner agrees.
+  reach others (`openWorldHint`), so a program may ask its user before each call. The adapter allows
+  none of them: the owner does, in the program.
 - **Waking** uses what each program offers. `agora watch` prints one line per event.
   - **Start it from the folder where `agora mcp` runs, with the same `--program`**: without a
     `--session`, it hears the sessions that this program joined from there, and no other.

@@ -1,6 +1,6 @@
 [package]
 name = "agora"
-description = "What a program that runs an agent starts: `agora mcp` and `agora watch`, and their link with the daemon."
+description = "What a program that runs an agent starts: `agora mcp` and `agora watch`, what connects them to it, and their link with the daemon."
 edition.workspace = true
 # The one of `sysinfo`.
 rust-version = "1.95"
@@ -21,6 +21,8 @@ serde_json = { version = "1", features = ["raw_value"] }
 sysinfo = { version = "0.40", default-features = false, features = ["system"] }
 
 [dev-dependencies]
+# A terminal that answers.
+nix = { version = "0.31", default-features = false, features = ["term"] }
 tempfile = "3"
 
 [lints]
