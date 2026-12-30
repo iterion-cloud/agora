@@ -12,7 +12,7 @@ use fake::{Home, Program, question, until};
 use serde_json::{Value, json};
 use std::{
     fs,
-    io::{Read, Write},
+    io::{BufRead, BufReader, Read, Write},
     path::Path,
     process::{Command, Stdio},
     sync::mpsc::{Receiver, channel},
@@ -236,7 +236,8 @@ fn script(
             if holds {
                 held.push(stream);
             } else {
-                _ = stream.read_to_end(&mut vec![]);
+                // One line: the watch goes on once this end is closed.
+                _ = BufReader::new(stream).read_line(&mut String::new());
             }
         }
     });
