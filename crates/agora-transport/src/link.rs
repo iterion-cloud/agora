@@ -12,7 +12,7 @@ use std::{
 };
 use ureq::{
     Agent,
-    http::{HeaderMap, HeaderValue, Request, Uri, header},
+    http::{HeaderMap, HeaderValue, Request, Uri, header, uri::Authority},
     unversioned::{
         resolver::DefaultResolver,
         transport::{Connector, TcpConnector},
@@ -134,8 +134,12 @@ impl Link {
         if user || address.contains(['?', '#']) {
             return Err(Invalid("the address is a server and a path, nothing more"));
         }
-        // `http` drops a port that is not one, and `ureq` then takes 443.
-        if uri.port().is_none() && uri.authority().is_some_and(|a| a.as_str() != a.host()) {
+        // `http` drops what is neither the name nor the port, and `ureq` then takes 443.
+        let whole = |a: &Authority| match a.port() {
+            Some(port) => a.as_str() == format!("{}:{}", a.host(), port.as_str()),
+            None => a.as_str() == a.host(),
+        };
+        if !uri.authority().is_some_and(whole) {
             return Err(Invalid("the port is not one"));
         }
         let tls = Tls::new(settings)?;
@@ -235,17 +239,22 @@ impl Link {
         let mut answer = once(large)?;
         // Something on the way knows no expectation. That says nothing of the request.
         if large && answer.status() == 417 {
+            // Another request may have been told to stay away meanwhile.
+            if let Some(left) = self.paused(path) {
+                return Err(Failure::Paused(left));
+            }
             answer = once(false)?;
         }
+        // Read before the body: an answer is dated when it starts.
+        let own = asked.elapsed().as_secs() + 2;
         let status = answer.status().as_u16();
         let body = self.body(&mut answer);
         if status == 429 {
             self.pause(answer.headers(), body.as_ref().map_or(&[][..], |b| &b[..]));
         }
         // A cache says how old its answer is, a refusal included. It answers nothing but a GET.
-        // Some proxies date all that they pass on, in whole seconds: an answer no older than
-        // its request may be its own.
-        let own = asked.elapsed().as_secs() + 1;
+        // Some proxies date all that they pass on, and add two durations in whole seconds: an
+        // answer no older than its request, and two seconds, may be its own.
         let old = |age: &HeaderValue| {
             let age = age.to_str().ok().and_then(|age| age.trim().parse::<u64>().ok());
             age.is_none_or(|age| age > own)

@@ -23,8 +23,8 @@ impl Https {
     ///
     /// It asks again until then, more and more rarely while the relay does not answer. After
     /// `until`, it returns with the last answer or the last failure. A request under way is not
-    /// cut: that adds the `connect`, `wait` and `transfer` of `Settings` at most. A final refusal and an
-    /// answer that is not one of the relay return at once.
+    /// cut: that adds, at most, the `connect` and `transfer` of `Settings` twice, its `answer`
+    /// and its `wait`. A final refusal and an answer that is not one of the relay return at once.
     pub fn wait(&self, wait: &Wait, until: Instant) -> Result<Ready, Failure> {
         let mut misses = 0;
         // A log that this server shows lower is asked from where the server is: it then holds
@@ -68,7 +68,9 @@ impl Https {
                 misses = 0;
             }
             if !held {
-                sleep(spread(misses).min(until.saturating_duration_since(Instant::now())));
+                // A relay that answers is there: its news do not wait for a minute.
+                let tries = if result.is_ok() { misses.min(2) } else { misses };
+                sleep(spread(tries).min(until.saturating_duration_since(Instant::now())));
                 misses += 1;
             }
             if Instant::now() >= until {

@@ -173,8 +173,8 @@ struct Refused {
 }
 
 impl Approval {
-    /// The address to show to the owner, or to open in their browser. **Only to them**: while a
-    /// `Door` waits, whoever reads it can answer in their place.
+    /// The address to show to the owner. **Only to them**: while a `Door` waits, whoever reads it
+    /// can answer in their place. The command line of a browser is not a place for it.
     pub fn page(&self) -> &str {
         &self.page
     }
@@ -236,6 +236,8 @@ impl Visitor {
     fn listen(&mut self) -> io::Result<bool> {
         loop {
             let mut part = Zeroizing::new([0; 4096]);
+            // The end is looked for in what is new, and in the three bytes before.
+            let from = self.head.len().saturating_sub(3);
             match self.stream.read(&mut *part) {
                 Ok(0) => return Err(ErrorKind::UnexpectedEof.into()),
                 Ok(n) => self.head.extend_from_slice(&part[..n]),
@@ -243,7 +245,7 @@ impl Visitor {
                 Err(e) if e.kind() == ErrorKind::WouldBlock => break,
                 Err(e) => return Err(e),
             }
-            if self.head.windows(4).any(|w| w == b"\r\n\r\n") {
+            if self.head[from..].windows(4).any(|w| w == b"\r\n\r\n") {
                 return Ok(true);
             }
             if self.head.len() + part.len() > VISIT_BYTES {

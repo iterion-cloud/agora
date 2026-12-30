@@ -257,8 +257,15 @@ fn only_the_address_of_a_server_and_a_path_under_it_are_taken() {
         "https://127.0.0.1:99999",
         "https://127.0.0.1:44x",
         "https://[::1]8443",
+        "https://[::1]x:8443",
+        "https://[::1].example.org:8443",
     ] {
         assert!(Https::new(address, &token, &server.settings()).is_err(), "{address}");
+    }
+    for address in
+        ["https://[::1]", "https://[::1]:8443/api/agora", "https://relay.example.org:8443"]
+    {
+        assert!(Https::new(address, &token, &server.settings()).is_ok(), "{address}");
     }
     let https = server.https(&server.settings());
     for path in ["", "0/versions", "@127.0.0.1/", ".example.org/", "/a b"] {

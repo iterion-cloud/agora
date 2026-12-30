@@ -17,7 +17,7 @@ base64 = { version = "0.22", default-features = false, features = ["alloc"] }
 bytes = "1.9"
 httpdate = "1"
 # `ureq` writes every byte it carries at the level `trace`, the token included. The program
-# takes that level out, by any `max_level_*` of `log`, and `link.rs` checks it.
+# takes that level out, by `max_level_debug` of `log` or a lower one, and `link.rs` checks it.
 log = "0.4"
 percent-encoding = "2"
 # Without TLS 1.2 and without its logs. AWS-LC is the one of the workspace.
