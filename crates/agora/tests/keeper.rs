@@ -558,6 +558,53 @@ fn who_may_not_write_is_told_and_goes_on_reading() {
     assert_eq!(bob.desk.book().notes(), ["read me"]);
 }
 
+/// The home may hold a stop that the desk has not read yet.
+#[test]
+fn a_note_that_the_desk_holds_does_not_leave() {
+    let crowd = Crowd::new();
+    let [a, b] = homes(&crowd);
+    let (mut alice, mut bob) = (inside(&crowd.g, &a), inside(&crowd.g, &b));
+    bob.desk.say("one");
+    bob.way.refuse("POST", 503, "draining");
+    bob.turn();
+    bob.way.heal();
+    bob.restart();
+    bob.desk.holds.store(true, Relaxed);
+    let posts = bob.way.posts();
+    for _ in 0..4 {
+        // It is no failure: neither a shorter wait nor a word to the owner.
+        assert_eq!(bob.settle(), Next::Wait(REREAD));
+        assert!(follows(&bob));
+        assert!(!bob.keeper.as_mut().unwrap().is_asked(&bob.desk).unwrap());
+    }
+    assert_eq!(bob.way.posts(), posts);
+    // What the others write is read meanwhile.
+    alice.desk.say("two");
+    alice.settle();
+    bob.settle();
+    assert_eq!(bob.desk.book().notes(), ["two"]);
+    bob.desk.holds.store(false, Relaxed);
+    assert!(bob.keeper.as_mut().unwrap().is_asked(&bob.desk).unwrap());
+    bob.settle();
+    alice.settle();
+    assert_eq!(alice.desk.book().notes(), ["one"]);
+    assert!(!bob.keeper.as_mut().unwrap().is_asked(&bob.desk).unwrap());
+}
+
+/// The desk had more to say: one of them may have to come back.
+#[test]
+fn nothing_leaves_before_the_desk_has_judged_it_all() {
+    let crowd = Crowd::new();
+    let [_a, b] = homes(&crowd);
+    let mut bob = inside(&crowd.g, &b);
+    (0..70).for_each(|n| bob.desk.say(n.to_string()));
+    assert_eq!(bob.turn(), Next::Again);
+    assert_eq!(bob.way.posts(), 0);
+    bob.settle();
+    assert!(bob.desk.book().is_done());
+    assert_eq!(bob.way.posts(), 70);
+}
+
 /// Between two turns, without a word to the relay.
 #[test]
 fn the_desk_is_asked_again_with_time() {

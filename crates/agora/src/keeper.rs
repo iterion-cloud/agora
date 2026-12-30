@@ -103,6 +103,16 @@ impl From<follow::Error> for Halt {
     }
 }
 
+/// How the orders of the desk ended.
+enum Obeyed {
+    /// All that waits was judged: it may leave.
+    Done,
+    /// Nothing leaves until the desk knows more.
+    Held,
+    /// The ceiling of one turn came first.
+    More,
+}
+
 /// What the owner is told of it. The words are of this program, never of someone else.
 enum Say {
     Away,
@@ -146,6 +156,8 @@ pub struct Keeper<'a> {
     refused: Option<(RequestId, Option<Code>)>,
     /// The relay said that the log is closed. The next turn makes sure of it.
     doubts: bool,
+    /// The desk had the last turn send nothing.
+    held: bool,
     /// Who wrote after a change that this device does not have.
     ahead: BTreeSet<DeviceId>,
 }
@@ -163,6 +175,7 @@ impl<'a> Keeper<'a> {
             due: None,
             refused: None,
             doubts: false,
+            held: false,
             ahead: BTreeSet::new(),
         }
     }
@@ -223,7 +236,12 @@ impl<'a> Keeper<'a> {
         let waiting = client.waiting()?;
         let ledger = self.follow.ledger();
         let order = in_room(client, &self.place.log, &ledger, |room| desk.next(room, &waiting))?;
-        Ok(order != Order::Nothing)
+        Ok(match order {
+            Order::Write(_) | Order::Recall(_) => true,
+            Order::Wait => false,
+            // What it held back may leave now.
+            Order::Nothing => self.held,
+        })
     }
 
     /// The owner has decided. An error means that nothing changed.
@@ -342,7 +360,15 @@ impl<'a> Keeper<'a> {
         let (mut wait, mut more) = (REREAD, progress == Progress::More);
         if line.is_none() && shut_out.is_none() {
             self.due = None;
-            more |= self.obey(desk, &ledger)?;
+            self.held = false;
+            match self.obey(desk, &ledger)? {
+                Obeyed::Done => (),
+                Obeyed::Held => {
+                    self.held = true;
+                    return Ok(if more { Next::Again } else { Next::Wait(wait) });
+                }
+                Obeyed::More => return Ok(Next::Again),
+            }
         } else if client.waiting_change()?.is_none() {
             let due = *self.due.get_or_insert_with(|| now + chance(TOGETHER));
             if now < due {
@@ -448,15 +474,16 @@ impl<'a> Keeper<'a> {
         Ok(())
     }
 
-    /// Follow the orders of the desk. It answers whether there may be more.
-    fn obey(&mut self, desk: &dyn Desk, ledger: &Ledger) -> Result<bool, Halt> {
+    /// Follow the orders of the desk.
+    fn obey(&mut self, desk: &dyn Desk, ledger: &Ledger) -> Result<Obeyed, Halt> {
         let (id, snapshot) = (identity(self.machine), newest(ledger)?);
         for _ in 0..ORDERS {
             let log = &self.place.log;
             let client = self.client.as_mut().ok_or(Error::Reopen)?;
             let waiting = client.waiting()?;
             match in_room(client, log, ledger, |room| desk.next(room, &waiting))? {
-                Order::Nothing => return Ok(false),
+                Order::Nothing => return Ok(Obeyed::Done),
+                Order::Wait => return Ok(Obeyed::Held),
                 Order::Recall(request) => {
                     match client.abandon(&request) {
                         Err(Error::NotWaiting) => desk.dropped(log, &request)?,
@@ -467,12 +494,14 @@ impl<'a> Keeper<'a> {
                 Order::Write(text) => match client.queue(&id, snapshot, &text) {
                     Ok(request) => desk.queued(log, &request)?,
                     // A change of this device leaves first, or a note goes back to the desk.
-                    Err(Error::Pending | Error::Group(group::Error::Pending)) => return Ok(false),
+                    Err(Error::Pending | Error::Group(group::Error::Pending)) => {
+                        return Ok(Obeyed::Done);
+                    }
                     Err(other) => return Err(other.into()),
                 },
             }
         }
-        Ok(true)
+        Ok(Obeyed::More)
     }
 
     /// Send all that waits. It answers whether the log or the desk has to be asked again.

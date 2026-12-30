@@ -113,6 +113,8 @@ pub struct TestDesk {
     pub dies: Mutex<Option<Death>>,
     /// At the next entry.
     pub panics: AtomicBool,
+    /// It does not know yet whether what is queued may leave.
+    pub holds: AtomicBool,
 }
 impl TestDesk {
     pub fn book(&self) -> MutexGuard<'_, Book> {
@@ -218,6 +220,7 @@ impl Desk for TestDesk {
         })
     }
     fn next(&self, _: Room<'_>, waiting: &[RequestId]) -> io::Result<Order> {
+        let holds = self.holds.load(Relaxed);
         self.live(format!("next, {} wait", waiting.len()), |book| {
             let unknown = |r: &&RequestId| !book.drafts.iter().any(|d| d.requests.contains(r));
             let unknown: Vec<_> = waiting.iter().filter(unknown).cloned().collect();
@@ -240,6 +243,9 @@ impl Desk for TestDesk {
                     State::Ready if draft.cancelled => draft.state = State::Cancelled,
                     _ => (),
                 }
+            }
+            if holds && !waiting.is_empty() {
+                return Order::Wait;
             }
             let ready = |d: &&mut Draft| d.state == State::Ready;
             let Some(draft) = book.drafts.iter_mut().find(ready) else {

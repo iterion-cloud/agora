@@ -126,7 +126,9 @@ a text, and the desk sees no key.
 5. Do what the group asks: post a welcome that is owed, announce a revocation, take a device out. For
    the last two, wait up to 10 seconds first, drawn at random, and read again. **While a member is to
    be taken out, the desk is not asked and no note leaves.**
-6. Follow the orders of `Desk::next` until it has none, then send.
+6. Follow the orders of `Desk::next` until it has none, then send. **Nothing is sent before the desk has
+   judged all that waits**: neither after `Order::Wait`, which is no failure, nor when it had more to say
+   than one turn takes.
 
 It answers `Again`, `Wait` with the longest time to wait, or `Stop`. Without news, a log is read again
 after 5 minutes, and the desk is asked once a minute: what it holds back passes with time.
