@@ -4,10 +4,10 @@
 //! leaves. It knows no key and no network.
 
 use agora_contract::{
-    directory::Owner,
-    ids::{DeviceId, EntryNumber, LogId, Number, RequestId},
+    directory::{Device, Owner},
+    ids::{DeviceId, Digest, EntryNumber, LogId, Number, RequestId},
     policy::Policy,
-    relay::Kind,
+    relay::{Kind, Position},
 };
 use std::io;
 
@@ -25,6 +25,8 @@ pub struct Room<'a> {
 #[derive(Clone, Copy, Debug)]
 pub struct Came<'a> {
     pub number: EntryNumber,
+    /// The digest of the log there, which a configuration of the home cites.
+    pub digest: Digest,
     /// As the relay gives it.
     pub time: Number,
     pub what: What<'a>,
@@ -43,11 +45,12 @@ pub enum What<'a> {
     Nothing,
 }
 
-/// The device that signed an entry, and whose it is by the directory.
+/// The device that signed an entry, and what the directory says of it: whose it is, and the
+/// key by which its owner confirms.
 #[derive(Clone, Copy, Debug)]
 pub struct By<'a> {
     pub device: &'a DeviceId,
-    pub owner: &'a Owner,
+    pub enrolled: &'a Device,
 }
 
 /// What a keeper does next for the desk.
@@ -81,8 +84,9 @@ pub enum Standing {
 /// each for its own channel.
 pub trait Desk: Send + Sync {
     /// This device came in this channel, let in by that one: its owner has to see who. The room
-    /// starts here: nothing before can be read. It can be said again after a crash.
-    fn entered(&self, room: Room<'_>, by: &DeviceId) -> io::Result<()>;
+    /// starts at the change that did it: nothing before can be read. The same change can be said
+    /// again after a crash. A later one means that this device was out, and came back.
+    fn entered(&self, room: Room<'_>, by: &DeviceId, at: Position) -> io::Result<()>;
 
     /// The keeper has read this entry, and settles it after this call. After a crash, the same
     /// entry can come again: a number that is not above the last one stored changes nothing.
@@ -90,7 +94,11 @@ pub trait Desk: Send + Sync {
 
     /// The log is read to its end: what to do next in this channel. `waiting` are the notes that
     /// this device has queued and that the log has not shown, the oldest first. One that the
-    /// desk does not know is the last [`Order::Write`], whose answer a crash took away.
+    /// desk does not know is the last [`Order::Write`], whose answer a crash took away. One that
+    /// it knows, that is not there and that the log has not shown, was dropped.
+    ///
+    /// Ask again when the desk stirs this channel, after each answer, and once a minute: a limit
+    /// for an hour passes with time.
     fn next(&self, room: Room<'_>, waiting: &[RequestId]) -> io::Result<Order>;
 
     /// The last [`Order::Write`] is encrypted and kept under this request. Without this answer,
@@ -99,8 +107,9 @@ pub trait Desk: Send + Sync {
     fn queued(&self, log: &LogId, request: &RequestId) -> io::Result<()>;
 
     /// This note will not leave: it was recalled, a change left it behind, or the relay refused
-    /// it for good. The log does not have it. The desk judges its text again. It can come without
-    /// a [`Order::Recall`], and again after a crash.
+    /// it for good. The log has not shown it. It can still come, and [`What::Sent`] then says so.
+    /// The desk judges its text again. It can come without a [`Order::Recall`], and again after a
+    /// crash.
     fn dropped(&self, log: &LogId, request: &RequestId) -> io::Result<()>;
 
     fn stands(&self, log: &LogId, standing: Standing) -> io::Result<()>;
