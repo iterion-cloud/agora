@@ -241,32 +241,29 @@ fn a_host_that_stopped_as_its_device_came_in_finds_its_client() {
     assert_eq!(tell(&agent.knock().unwrap()), "waits CaughtUp");
 }
 
-/// Its author wrote it, and somebody changed one bit. Whoever may write in the log can post it.
-fn forged(append: Append) -> Append {
-    let mut bytes = append.payload.as_bytes().to_vec();
-    *bytes.last_mut().unwrap() ^= 1;
-    Append { payload: bytes.try_into().unwrap(), ..append }
+/// A welcome that opens nothing, by the last entry that its author read.
+fn false_welcome(by: &Member, directory: Point, to: &DeviceId) -> Append {
+    let at = by.chain.position();
+    let change = Point { number: common::at(at.number.get()), digest: at.digest };
+    let detail = Detail::Welcome { to: vec![to.clone()], change };
+    by.sign_at(directory, detail, vec![0, 1, 0, 3])
 }
 
-/// It needs an entry that the retention took. The relay is honest.
+/// It needs an entry that the retention took. The relay is honest: whoever may write in the
+/// log can post it.
 #[test]
 fn a_welcome_that_nobody_signed_closes_the_door_to_nobody() {
     let crowd = Crowd::new();
-    let (mut alice, mut bob) = start(&crowd);
+    let (alice, mut bob) = start(&crowd);
     let link = Link::new(&crowd.g, &crowd.g.member.id);
     let mut agent = Guest::new(&crowd, AGENT, &bob.log);
-    let here = Grown::point(&crowd.g.ledger);
-    // A line that nobody has would make it wait for the directory.
-    for directory in [here, Point { number: common::at(999), ..here }] {
-        alice.read();
-        let change = alice.post(&forged(alice.sign(Detail::Change, vec![1])));
-        alice.read();
-        let change = Point { number: change.number, digest: here.digest };
-        let detail = Detail::Welcome { to: vec![agent.id.device.clone()], change };
-        alice.post(&forged(alice.sign_at(directory, detail, vec![1])));
-    }
+    let mut forged = false_welcome(&alice, Grown::point(&crowd.g.ledger), agent.id.device);
+    let mut bytes = forged.payload.as_bytes().to_vec();
+    *bytes.last_mut().unwrap() ^= 1;
+    forged.payload = bytes.try_into().unwrap();
+    alice.post(&forged);
+    agent.link.emptied.set(alice.chain.position().number.get());
     let_in(&mut bob, &link, agent.id.device);
-    agent.link.emptied.set(1);
     let mut inside = agent.enter();
     inside.read(&agent.link);
     inside.queue(b"in").unwrap();
@@ -301,9 +298,8 @@ fn a_device_shut_out_makes_no_newcomer_wait() {
     let mut laptop = alice.let_in(crowd.id(LAPTOP));
     laptop.read();
     let mut agent = Guest::new(&crowd, AGENT, &alice.log);
-    let here = Grown::point(&crowd.g.ledger);
-    let detail = Detail::Welcome { to: vec![agent.id.device.clone()], change: here };
-    laptop.post(&laptop.sign_at(Point { number: common::at(999), ..here }, detail, vec![1]));
+    let ahead = Point { number: common::at(999), ..Grown::point(&crowd.g.ledger) };
+    laptop.post(&false_welcome(&laptop, ahead, agent.id.device));
     revoke(&crowd.g, &mut agent.ledger, laptop.id.device);
     assert_eq!(tell(&agent.knock().unwrap()), "refused Revoked");
 }

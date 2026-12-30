@@ -85,14 +85,12 @@ fn change(entry: &Entry, log: &LogId, device: &DeviceId) -> Option<Point> {
 fn is_forged(entry: &Entry, log: &LogId, ledger: &Ledger) -> bool {
     let Ok(read) = Frame::read(log, entry) else { return true };
     let point = read.header.directory;
-    let known = ledger.sight(point) == Sight::There;
-    // A device keeps its key for good: the lines that are read tell it, whatever it cites.
-    let last = EntryNumber::try_from(ledger.position().number.get()).unwrap_or(point.number);
-    match ledger.key(&entry.device, last.min(point.number)).map(Key::from_bytes) {
-        Some(Ok(key)) => frame::open(&AwsLc, log, entry, &key).is_err(),
-        // Nobody that this directory names, as far as it is read.
-        _ => known,
+    if ledger.sight(point) != Sight::There {
+        // Its author may have read further.
+        return false;
     }
+    let key = ledger.key(&entry.device, point.number).and_then(|key| Key::from_bytes(key).ok());
+    !key.is_some_and(|key| frame::open(&AwsLc, log, entry, &key).is_ok())
 }
 
 impl Arrivals {
