@@ -9,7 +9,7 @@ use agora_contract::{
     ids::Number,
     message::MESSAGE_BYTES,
 };
-use saphyr_parser::{Event, Parser, ScalarStyle};
+use saphyr_parser::{Event, Parser, ScalarStyle, Span};
 use serde::{
     Deserialize, Deserializer,
     de::{self, DeserializeSeed, IntoDeserializer, MapAccess, SeqAccess, Visitor},
@@ -65,7 +65,7 @@ fn read<T: for<'de> Deserialize<'de>>(
         })
     });
     // For the parser, the end of a file is on a line of its own.
-    let last = line_after(text.trim_end().as_bytes());
+    let last = line_after(text.trim_end_matches([' ', '\t', '\r', '\n']).as_bytes());
     read.map_err(|e| Refused { line: e.line.min(last), ..e })
 }
 
@@ -89,13 +89,34 @@ fn text(bytes: &[u8]) -> Result<&str, Refused> {
     let text = std::str::from_utf8(bytes)
         .or_else(|e| refused(line_after(&bytes[..e.valid_up_to()]), "this is not text in UTF-8"))?;
     let forbidden = |c: char| {
-        c.is_control() && !matches!(c, '\t' | '\n' | '\r' | '\u{85}')
+        c.is_control() && !matches!(c, '\t' | '\n' | '\r' | NEXT_LINE)
             || matches!(c, '\u{fffe}' | '\u{ffff}')
     };
-    match text.find(forbidden) {
-        Some(at) => refused(line_after(&bytes[..at]), "a character that YAML forbids"),
+    if let Some(at) = text.find(forbidden) {
+        return refused(line_after(&bytes[..at]), "a character that YAML forbids");
+    }
+    // Where YAML 1.2 goes on with a comment, a reader of YAML 1.1 or an editor starts a line: the
+    // limit written there would be lost.
+    match text.char_indices().find(|&(_, c)| matches!(c, NEXT_LINE | '\u{2028}' | '\u{2029}')) {
+        Some((at, c)) => {
+            let why =
+                format!("{} ends a line for some readers only: put a usual line break", code(c));
+            refused(line_after(&bytes[..at]), why)
+        }
         None => Ok(text),
     }
+}
+
+const NEXT_LINE: char = '\u{85}';
+
+fn code(c: char) -> String {
+    format!("U+{:04X}", u32::from(c))
+}
+
+/// Whether a person who reads the file takes it for a space, or does not see it. The contract takes
+/// these in a folder, and refuses the others that do not show.
+fn hidden(c: char) -> bool {
+    c.is_whitespace() && c != ' ' || matches!(c, '\u{61c}' | '\u{200c}'..='\u{200f}')
 }
 
 /// What a JSON document can say, and the line where it starts.
@@ -144,12 +165,31 @@ impl Open {
 
 fn document(text: &str) -> Result<Node, Refused> {
     let mut parser = Parser::new_from_str(text);
+    // Where the parser counts them: in characters.
+    let hidden: Vec<_> = text.chars().enumerate().filter(|(_, c)| hidden(*c)).collect();
     let mut open: Vec<Open> = Vec::new();
     let mut root = None;
     while let Some(event) = parser.next_event() {
-        let (event, span) = event
-            .or_else(|e| refused(e.marker().line(), format!("this is not YAML: {}", e.info())))?;
+        let (event, span) = event.or_else(|e| {
+            refused(e.marker().line(), format!("this is not YAML around here: {}", e.info()))
+        })?;
         let line = span.start.line();
+        let name = open.last().and_then(|open| open.name.as_ref());
+        let names =
+            matches!(open.last(), Some(Open { node: Node { is: Is::Map(_), .. }, name: None, .. }));
+        if names && matches!(event, Event::Scalar(..)) {
+            if span.end.line() > line {
+                return refused(line, "a name holds on one line: a comma may be missing");
+            }
+            if let Some(c) = within(&hidden, span) {
+                let why = format!(
+                    "{} does not show in this name: take it out, or write `\\u{:04x}` between quotes",
+                    code(c),
+                    u32::from(c)
+                );
+                return refused(line, why);
+            }
+        }
         let node = match event {
             Event::DocumentStart(_) if root.is_some() => {
                 return refused(line, "a second document starts here, and a file holds one");
@@ -175,6 +215,8 @@ fn document(text: &str) -> Result<Node, Refused> {
                 continue;
             }
             Event::Scalar(text, ScalarStyle::Plain, ..) => {
+                // The parser may place an empty value at what follows it.
+                let line = name.filter(|_| text.is_empty()).map_or(line, |name| name.line);
                 Node { line, is: plain(line, text.into_owned())? }
             }
             Event::Scalar(text, ..) => Node { line, is: Is::Text(text.into_owned()) },
@@ -191,6 +233,12 @@ fn document(text: &str) -> Result<Node, Refused> {
     }
     // A file with nothing in it says `null`.
     Ok(root.unwrap_or(Node { line: 1, is: Is::Null }))
+}
+
+/// The first of these characters in a part of the file. They come in order.
+fn within(all: &[(usize, char)], part: Span) -> Option<char> {
+    let next = all.partition_point(|(at, _)| *at < part.start.index());
+    all.get(next).filter(|(at, _)| *at < part.end.index()).map(|(_, c)| *c)
 }
 
 /// A text without quotes, as the core schema of YAML 1.2 reads it: `no` is a text. A number that

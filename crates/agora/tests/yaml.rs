@@ -29,14 +29,22 @@ fn vectors() -> Vec<Value> {
     serde_json::from_slice(&fs::read(path).unwrap()).unwrap()
 }
 
-/// Without quotes when it stays a text, so that both ways are read.
+/// Without quotes when it stays a text, so that both ways are read. Between quotes, what may not
+/// show is an escape.
 fn scalar(value: &Value) -> String {
     let Value::String(text) = value else { return value.to_string() };
     let plain = text.starts_with(|c: char| c.is_ascii_lowercase() || c == '/' || c == '~')
         && text.chars().all(|c| c.is_alphanumeric() || "/.-_ ".contains(c) || c == '~')
         && !text.ends_with(' ')
         && !["~", "null", "true", "false"].contains(&text.as_str());
-    if plain { text.clone() } else { value.to_string() }
+    if plain {
+        return text.clone();
+    }
+    let escaped = |c: char| match u32::from(c) {
+        0..0x7f => c.to_string(),
+        code => format!("\\U{code:08x}"),
+    };
+    value.to_string().chars().map(escaped).collect()
 }
 
 fn flow(value: &Value) -> String {
@@ -145,7 +153,11 @@ fn only_what_json_can_say() {
     refuses("wake:\n  - do: &a keep\n", 3, anchor);
     refuses("wake:\n  - &a [a]\n", 3, anchor);
     refuses("wake:\n  - &a { do: keep }\n", 3, anchor);
-    refuses("wake:\n  - *a\n", 3, "this is not YAML: while parsing node, found unknown anchor");
+    refuses(
+        "wake:\n  - *a\n",
+        3,
+        "this is not YAML around here: while parsing node, found unknown anchor",
+    );
     let twice = "`preset` is given twice";
     refuses("preset: quiet\nwake: []\npreset: quiet\n", 4, twice);
     refuses("preset: quiet\nwake: []\n\"preset\": quiet\n", 4, twice);
@@ -182,24 +194,24 @@ fn broken_text() {
     refuses(
         "limits:\n\tdefault: {}\n",
         3,
-        "this is not YAML: tabs disallowed within this context (block indentation)",
+        "this is not YAML around here: tabs disallowed within this context (block indentation)",
     );
     refuses(
         "limits: {\n  default: {\n",
         3,
-        "this is not YAML: while parsing a node, did not find expected node content",
+        "this is not YAML around here: while parsing a node, did not find expected node content",
     );
     refuses(
         "preset: \"quiet\nwake: []\n",
         2,
-        "this is not YAML: invalid indentation in quoted scalar",
+        "this is not YAML around here: invalid indentation in quoted scalar",
     );
-    let cut = "this is not YAML: while scanning a quoted scalar, found unexpected end of stream";
+    let cut = "this is not YAML around here: while scanning a quoted scalar, found unexpected end of stream";
     refuses("wake: []\npreset: \"quiet", 3, cut);
     refuses(
         "preset: quiet\nwake:\n  - do: keep\n to: me\n",
         5,
-        "this is not YAML: while parsing a block mapping, did not find expected key",
+        "this is not YAML around here: while parsing a block mapping, did not find expected key",
     );
     let forbidden = "a character that YAML forbids";
     for c in ['\0', '\u{1b}', '\u{7f}', '\u{9b}', '\u{fffe}', '\u{ffff}'] {
@@ -336,7 +348,7 @@ fn each_mistake_has_its_line() {
     on(
         "limits:\n  projects:\n    ~/a: {}\n    a: {}\n",
         4,
-        "expected a path from `/` or `~/`, without `.`, `..`, empty parts or control characters",
+        "expected a path from `/` or `~/`, without `.`, `..`, empty parts or characters that do not show",
     );
     on("limits: []\n", 1, "expected names, each with its value");
     on("wake:\n  - do: keep\n  - to: me\n", 3, "`do` is missing");
@@ -363,6 +375,134 @@ fn each_mistake_has_its_line() {
     assert_eq!(wakes.to_string(), "line 3: `wake` is not a setting here, only `version`, `limits`");
 }
 
+/// Some readers and editors start a line there: the limit that they show has to count.
+#[test]
+fn a_line_break_that_some_readers_miss() {
+    for (c, code) in [('\u{85}', "U+0085"), ('\u{2028}', "U+2028"), ('\u{2029}', "U+2029")] {
+        let why = format!("{code} ends a line for some readers only: put a usual line break");
+        refuses(
+            &format!("# Nothing leaves.{c}limits: {{ default: {{ send: never }} }}\n"),
+            2,
+            &why,
+        );
+        refuses(&format!("limits:\n  projects:\n    \"~/a{c}b\": {{}}\n"), 4, &why);
+    }
+}
+
+/// The folders of a file, or why it is refused.
+fn folders(projects: &str) -> Result<Vec<String>, Refused> {
+    let read = yaml::config(format!("{START}limits:\n  projects:\n{projects}").as_bytes())?;
+    let folders = read.limits.unwrap().projects.into_keys();
+    Ok(folders.map(|folder| folder.as_str().to_owned()).collect())
+}
+
+/// A folder is any text: a wrong one would be a limit that never applies.
+#[test]
+fn a_name_shows_all_that_it_holds() {
+    // Characters of several bytes, and each way to end a line, before the place to find.
+    let before = "    ~/é: {} # é\u{a0}: é\r\n    \"~/\\u00e9\\\\\": {}\r    ~/b: { send: # \u{a0}é\n      ask }\n";
+    let on_line_8 = |name: &str| {
+        let got = folders(&format!("{before}    {name}: {{ send: never }}\n")).unwrap_err();
+        assert_eq!(got.line, 8, "{name:?}");
+        got.why
+    };
+    for c in ['\u{a0}', '\u{202f}', '\u{3000}', '\u{61c}', '\u{200c}', '\u{200f}', '\t'] {
+        let code = u32::from(c);
+        let why = format!(
+            "U+{code:04X} does not show in this name: take it out, or write `\\u{code:04x}` between quotes"
+        );
+        let quoted = [format!("\"~/a{c}\""), format!("'{c}~/a'"), format!("~/a{c}b")];
+        assert!(quoted.iter().all(|name| on_line_8(name) == why), "{why}");
+        // It is no fault around a name.
+        let around = format!("{before}    # {c}\n    ~/a: {{}} # {c}\n    ~/c: {{}}\n");
+        assert_eq!(folders(&around).unwrap().len(), 5, "{around:?}");
+        if c != '\t' {
+            assert_eq!(on_line_8(&format!("{c}~/a")), why);
+            let escaped = format!("{before}    \"~/a\\u{code:04x}\": {{}}\n");
+            assert!(folders(&escaped).unwrap().contains(&format!("~/a{c}")), "{escaped:?}");
+        }
+    }
+    // The contract refuses the others, also as an escape: a person who confirms sees no escape.
+    let why = "expected a path from `/` or `~/`, without `.`, `..`, empty parts or characters that do not show";
+    for c in ['\u{ad}', '\u{180e}', '\u{200b}', '\u{202e}', '\u{2060}', '\u{feff}'] {
+        assert_eq!(on_line_8(&format!("\"~/a{c}\"")), why);
+        assert_eq!(on_line_8(&format!("\"~/a\\u{:04x}\"", u32::from(c))), why);
+    }
+    assert_eq!(folders("    ~/my work: {}\n").unwrap(), ["~/my work"]);
+}
+
+/// Two folders without the comma between them would make one that is neither.
+#[test]
+fn a_name_holds_on_one_line() {
+    let why = "a name holds on one line: a comma may be missing";
+    refuses("limits: { projects: {\n  ~/a\n  ~/b: { send: never } } }\n", 3, why);
+    refuses("limits: { projects: { \"~/a\n  b\": {} } }\n", 2, why);
+    // A value may take several lines.
+    let text = format!("{START}preset:\n  quiet\nwake: [\n  {{ do:\n    \"ke\\\n    ep\" }} ]\n");
+    assert_eq!(config(text.as_bytes()).unwrap()["wake"][0]["do"], "keep");
+}
+
+#[test]
+fn an_empty_value_has_the_line_of_its_name() {
+    let names = "expected names, each with its value";
+    refuses("people: {\n  camille\n\n  }\n", 3, names);
+    refuses("limits: { default: { send: never, hops\n\n\n } }\n", 2, "expected a number");
+    refuses("limits:\n  ? default\n\n\n  ? channels\n  : {}\n", 3, names);
+    refuses("limits:\n  default:\n\nwake: []\n", 3, names);
+}
+
+/// A no-break space alone is a text for YAML: the mistake is there, and not above.
+#[test]
+fn the_last_line_is_the_one_of_yaml() {
+    refuses("wake: []\n\n\n\u{a0}\n\n", 5, "this is not YAML around here: simple key expect ':'");
+}
+
+/// A short word is repeated only when it shows as it is.
+#[test]
+fn no_error_repeats_what_does_not_show() {
+    let top = "only `version`, `preset`, `show`, `people`, `wake`, `limits`";
+    for name in ["a`b", "a b", "é", "\\u202eab"] {
+        refuses(&format!("\"{name}\": 1\n"), 2, &format!("this is not a setting here, {top}"));
+    }
+}
+
+#[test]
+fn the_rule_that_names_nobody_is_the_one_shown() {
+    let id = "a".repeat(32);
+    let rules =
+        ["camille", "robin", "sasha"].map(|who| format!("  - {{ do: keep, from: {who} }}\n"));
+    refuses(
+        &format!("people: {{ camille: {{ person: {id} }} }}\nwake:\n{}", rules.concat()),
+        5,
+        "`people` does not name `robin`",
+    );
+}
+
+#[test]
+fn a_name_has_its_own_line() {
+    refuses(
+        "limits:\n  defaults:\n    hops: 1\n",
+        3,
+        "`defaults` is not a setting here, only `default`, `channels`, `projects`",
+    );
+}
+
+#[test]
+fn the_size_is_in_bytes() {
+    let text = format!("{START}#{}\n", "é".repeat(yaml::BYTES / 2));
+    assert!(text.chars().count() < yaml::BYTES);
+    refuses(&text[START.len()..], 2, "the file is longer than 64 KiB");
+}
+
+/// What the page says that is taken beyond YAML 1.2.
+#[test]
+fn some_layouts_more_than_yaml() {
+    let text = "%YAML 1.1\n---\nversion: agora.config/0\nlimits: {\n  default: { send: ask }\n}\n";
+    assert_eq!(config(text.as_bytes()).unwrap()["limits"]["default"]["send"], "ask");
+    let marked = format!("\u{feff}{START}");
+    assert!(config(marked.as_bytes()).is_ok());
+}
+
 /// The same numbers at each run.
 struct Draw(u64);
 
@@ -375,7 +515,7 @@ impl Draw {
     }
 }
 
-const PIECES: [&str; 48] = [
+const PIECES: [&str; 52] = [
     "\n",
     "\n",
     "\n  ",
@@ -423,6 +563,10 @@ const PIECES: [&str; 48] = [
     "0",
     "null",
     "SECRETSECRETSECRET",
+    "\u{a0}",
+    "\u{a0}é",
+    "\u{200b}",
+    "~/a",
     "<<",
 ];
 
@@ -431,6 +575,12 @@ fn holds(bytes: &[u8]) {
     for reads in [config, project] as [Reads; 2] {
         let got = panic::catch_unwind(|| reads(bytes));
         let got = got.unwrap_or_else(|_| panic!("{:?}", String::from_utf8_lossy(bytes)));
+        if !bytes.contains(&b'\\')
+            && let Ok(read) = &got
+        {
+            let read = read.to_string();
+            assert!(!read.contains(['\u{a0}', '\u{200b}', '\u{feff}']), "{read}");
+        }
         if let Err(Refused { line, why }) = got {
             let lines = 1 + bytes.iter().filter(|b| matches!(b, b'\n' | b'\r')).count();
             let all = String::from_utf8_lossy(bytes);

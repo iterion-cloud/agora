@@ -46,6 +46,14 @@ The file is YAML 1.2, and says only what a JSON document can say:
   with the capitals that YAML allows. `no`, `off` and `yes` are text. A name is always text.
 - A number is whole, from 0, in digits alone. `0x10`, `1.5`, `-1`, `007` and `.inf` are refused.
   Put quotes around a text that looks like a number, such as an identifier that has only digits.
+- A name holds on one line, and shows all that it holds. A folder that really has a no-break
+  space, a joiner or a direction mark is written between quotes, with an escape:
+  `"~/my\u00a0work"`.
+- U+0085, U+2028 and U+2029 are refused everywhere. Some readers and editors start a line there,
+  and YAML 1.2 does not: a limit after one of them would be lost.
+
+A few layouts are taken or refused otherwise than in YAML 1.2: indent the bracket that closes a
+setting, and indent with spaces only. A line that starts with `%`, before a `---`, is skipped.
 
 The JSON that it says follows [the rules for every body](relay.md#rules-for-every-body).
 
@@ -59,6 +67,9 @@ line 17: `sends` is not a setting here, only `send`, `ask`, `deliver_to`, `chann
 An error has no path, and repeats no word of the file longer than the name of a setting: an
 agent may read it, and someone else may have written the file. When the same person or the same
 agent has two names, the line is the one of `people`.
+
+When the file is not YAML, the line is the one where the reader stopped. Look at the lines above
+too: a `:`, a quote or a bracket that is missing there often shows only later.
 
 | Setting | |
 |---|---|
@@ -132,7 +143,8 @@ When no such session is open, the message stays in the inbox, for the next one t
   nothing.
 - A rule of `wake` never passes a limit. When no program is left, the message is kept.
 - The owner can approve a message that was held. Nothing approves one that `never` stops.
-- A folder is a path that starts with `/` or `~/`, without a `/` at its end, `.` or `..`. The
+- A folder is a path that starts with `/` or `~/`, without a `/` at its end, `.` or `..`,
+  and without [a character that does not show](message.md): a person confirms what they see. The
   client follows the links of that path and of the working directory before it compares them.
   For every folder of the machine, write the limit in `default`.
 
