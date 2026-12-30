@@ -9,7 +9,7 @@ use agora_contract::{
     frame::{Detail, Envelope, Header, Point},
     ids::{DeviceId, LogId, RequestId},
     policy::{Class, Policy, Writers},
-    relay::{Appended, Chain, Code, Entry, Page, Position, Progress},
+    relay::{Appended, Chain, Code, Entry, Page, Position, Progress, Relay},
 };
 use agora_core::{
     directory::{By, Ledger, Sight},
@@ -40,11 +40,14 @@ pub struct Link<'a> {
     pub taken: Cell<bool>,
     /// Done to the next page of the log.
     twist: Cell<Option<Twist<'a>>>,
+    /// The largest payload, in place of what the relay says.
+    pub entry_bytes: Cell<Option<u64>>,
 }
 impl<'a> Link<'a> {
     pub fn new(g: &'a Grown, device: &'a DeviceId) -> Self {
         let (lose, posts, instead) = (Cell::default(), Cell::default(), Cell::default());
-        Self { g, device, lose, posts, instead, taken: Cell::default(), twist: Cell::default() }
+        let (taken, twist, entry_bytes) = (Cell::default(), Cell::default(), Cell::default());
+        Self { g, device, lose, posts, instead, taken, twist, entry_bytes }
     }
     /// Nothing false is said any more.
     pub fn heal(&self) {
@@ -92,6 +95,11 @@ impl Transport for Link<'_> {
             let mut page = serde_json::from_slice(&answer.body).unwrap();
             twist(&mut page);
             return Ok((200, serde_json::to_vec(&page).unwrap()));
+        }
+        if let ("/v0/relay", Some(most)) = (path, self.entry_bytes.get()) {
+            let mut relay: Relay = serde_json::from_slice(&answer.body).unwrap();
+            relay.limits.entry_bytes = most.try_into().unwrap();
+            return Ok((200, serde_json::to_vec(&relay).unwrap()));
         }
         Ok((answer.status, answer.body))
     }
@@ -346,6 +354,15 @@ impl Host<'_> {
     pub fn flush_one(&mut self, link: &impl Transport) -> Result<Option<Appended>, Error> {
         self.client.as_mut().unwrap().flush_one(now(&self.ledger), link)
     }
+    pub fn take(&mut self, link: &Link, to: &DeviceId) -> Result<(), Error> {
+        self.client.as_mut().unwrap().take(link, &self.id, now(&self.ledger), to)
+    }
+    pub fn invite(&mut self, to: &[DeviceId]) -> Result<RequestId, Error> {
+        self.client.as_mut().unwrap().invite(&self.id, now(&self.ledger), to)
+    }
+    pub fn welcome(&mut self) -> Result<Option<RequestId>, Error> {
+        self.client.as_mut().unwrap().welcome(&self.id, now(&self.ledger))
+    }
     /// Send all that waits.
     pub fn flush(&mut self, link: &Link) {
         while self.flush_one(link).unwrap().is_some() {}
@@ -418,6 +435,16 @@ fn peer<'a>(
 ) -> Peer<'a> {
     let (log, chain) = (log.clone(), Chain::resume(chain.position()));
     Peer { g, id, ledger: g.ledger.clone(), log, chain, p, group, heard: vec![] }
+}
+/// The same for a client that came in by itself.
+pub fn guest<'a>(
+    g: &'a Grown,
+    (id, ledger): (Identity<'a>, Ledger),
+    log: LogId,
+    (dir, key): (PathBuf, [u8; 32]),
+    client: Client,
+) -> Host<'a> {
+    Host { g, id, ledger, log, dir, key, client: Some(client) }
 }
 pub fn host<'a>(
     g: &'a Grown,

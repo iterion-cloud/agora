@@ -16,14 +16,18 @@ use agora_core::{
     group::{self, Group, Identity, SavedGroup, Snapshot, Verdict},
     ids,
 };
+use invite::Invitations;
 use openmls_memory_storage::MemoryStorage;
 use openmls_traits::{OpenMlsProvider, crypto::OpenMlsCrypto, types::HashType};
 use serde::{Deserialize, Serialize};
 use std::{collections::VecDeque, path::Path};
 use store::Store;
 mod arrivals;
+mod enter;
+mod invite;
 mod store;
 pub use arrivals::Arrivals;
+pub use enter::Arrival;
 
 #[derive(Debug)]
 pub enum Error {
@@ -60,6 +64,10 @@ pub enum Error {
     /// passed.
     Misplaced(RequestId),
     Pending,
+    /// `take` a key package of this device first.
+    NotTaken(DeviceId),
+    /// The change or its welcome is larger than the relay takes: invite fewer devices.
+    TooLarge,
 }
 impl From<std::io::Error> for Error {
     fn from(e: std::io::Error) -> Self {
@@ -117,8 +125,18 @@ fn call<T: serde::de::DeserializeOwned + Serialize>(
     path: &str,
     body: Option<&[u8]>,
 ) -> Result<T, Error> {
-    let (status, bytes) = t.request(if body.is_some() { "POST" } else { "GET" }, path, body)?;
-    if status != 200 {
+    let bytes = exchange(t, if body.is_some() { "POST" } else { "GET" }, path, body, 200)?;
+    agora_contract::relay::read(&bytes).map_err(|_| Error::Protocol)
+}
+fn exchange(
+    t: &impl Transport,
+    method: &str,
+    path: &str,
+    body: Option<&[u8]>,
+    done: u16,
+) -> Result<Vec<u8>, Error> {
+    let (status, bytes) = t.request(method, path, body)?;
+    if status != done {
         // A server on the way answers for a relay that is down.
         let unread = if status >= 500 { Error::Transport } else { Error::Protocol };
         let refusal: Refusal = agora_contract::relay::read(&bytes).map_err(|_| unread)?;
@@ -127,7 +145,7 @@ fn call<T: serde::de::DeserializeOwned + Serialize>(
         }
         return Err(Error::Refused(Box::new(refusal)));
     }
-    agora_contract::relay::read(&bytes).map_err(|_| Error::Protocol)
+    Ok(bytes)
 }
 
 /// Check the relay, its version and the device it answers to, before anything else.
@@ -198,6 +216,7 @@ struct State {
     /// sent again, and may still come back.
     given_up: Vec<Vec<u8>>,
     inbox: VecDeque<Fetched>,
+    invitations: Invitations,
 }
 impl State {
     fn capture(&mut self, p: &Provider, g: &Group) -> Result<(), Error> {
@@ -350,6 +369,7 @@ impl Client {
             outbox: VecDeque::new(),
             given_up: vec![],
             inbox: VecDeque::new(),
+            invitations: Invitations::default(),
         };
         state.capture(p, group)?;
         store.commit(&state)?;
@@ -627,6 +647,7 @@ impl Client {
             let (p, mut group) = state.load(&self.log)?;
             group.drop_change(&p)?;
             state.capture(&p, &group)?;
+            state.invitations.lost(request, None);
         }
         state.outbox.remove(at);
         self.store.commit(&state)
@@ -650,8 +671,9 @@ impl Client {
     /// each one twice alike: what differs takes the place of what was held. `More` asks
     /// for another call, once `consume` has nothing left to give.
     pub fn pull(&mut self, t: &impl Transport) -> Result<Progress, Error> {
-        connect(t, &self.device)?;
+        let relay = connect(t, &self.device)?;
         let mut state = self.store.read()?;
+        state.invitations.entry_bytes = relay.limits.entry_bytes.get();
         let after = state.settled.number;
         let mut cursor = Cursor::new(after);
         cursor.saw(state.seen);
@@ -732,6 +754,7 @@ impl Client {
                     (p, group) = state.load(&self.log)?;
                     if own && group.prepared(&entry) {
                         group.drop_change(&p)?;
+                        state.invitations.lost(&entry.request, Some(&why));
                     }
                     Read::Worthless(why)
                 }
@@ -747,8 +770,12 @@ impl Client {
             // `announce` finds again what this one did not say.
             state.outbox.retain(|out| !out.is(Kind::Revocation));
         }
+        let counts = read == Read::Control;
         let value = handle(&entry, read)?;
         state.advance(&entry)?;
+        if counts {
+            state.invitations.follow(&entry, own, state.settled, ledger, &group);
+        }
         state.capture(&p, &group)?;
         self.store.commit(&state)?;
         Ok(Some(value))
@@ -772,6 +799,7 @@ impl Client {
             if group.prepared(&entry) {
                 group.drop_change(&p)?;
                 state.capture(&p, &group)?;
+                state.invitations.lost(&entry.request, None);
             }
         }
         state.advance(&entry)?;

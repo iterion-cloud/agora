@@ -179,7 +179,9 @@ the fingerprint that a person gave it, and takes the rest from the member who in
 
 - the group and its policy, in the `Welcome`;
 - the number of that change and the digest of the log there, in the header of the `welcome`.
-  It computes the digest from that point on.
+  **It computes that digest itself**, from the position that the change cites, which its author
+  signed, and refuses the welcome when they differ. Neither the time nor the place of an entry
+  is signed, so a digest that was only copied would prove nothing.
 
 It checks that this change is in the log at that number, comes from the author of the
 welcome, and follows rule 4 for itself and for that author. It checks [the

@@ -1,14 +1,14 @@
 //! What a device keeps before it is in a channel: the key packages by which others let
-//! it in.
-use crate::{Error, Provider, Storage, Transport, call, connect, store::Store};
+//! it in, and where it stands in front of each one.
+use crate::{Error, Provider, Storage, Transport, call, connect, enter::Door, store::Store};
 use agora_contract::{
     Fields,
-    ids::{DeviceId, Number, Payload},
+    ids::{DeviceId, LogId, Number, Payload},
     relay::{KeyPackage, PUBLISH_PACKAGES, Publish, Stock},
 };
 use agora_core::group::{self, Identity};
 use serde::{Deserialize, Serialize};
-use std::path::Path;
+use std::{collections::BTreeMap, path::Path};
 
 const PATH: &str = "/v0/key-packages";
 const DAY: u64 = 24 * 3600;
@@ -23,17 +23,18 @@ const OFFERED: u64 = 28 * DAY;
 const RENEWED: u64 = 14 * DAY;
 
 #[derive(Serialize, Deserialize)]
-struct Kept {
-    offer: KeyPackage,
+pub(crate) struct Kept {
+    pub offer: KeyPackage,
     /// The private half opens a welcome until then.
     until: u64,
-    storage: Storage,
+    pub storage: Storage,
     published: bool,
 }
 
 #[derive(Default, Serialize, Deserialize)]
-struct State {
-    kept: Vec<Kept>,
+pub(crate) struct State {
+    pub kept: Vec<Kept>,
+    pub doors: BTreeMap<LogId, Door>,
 }
 impl State {
     fn make(&mut self, id: &Identity<'_>, now: u64, last_resort: bool) -> Result<(), Error> {
@@ -50,8 +51,8 @@ impl State {
 
 /// The store of one device, beside those of its channels.
 pub struct Arrivals {
-    store: Store<State>,
-    device: DeviceId,
+    pub(crate) store: Store<State>,
+    pub(crate) device: DeviceId,
 }
 impl Arrivals {
     fn lock(root: &Path, key: [u8; 32], device: &DeviceId) -> Result<Store<State>, Error> {

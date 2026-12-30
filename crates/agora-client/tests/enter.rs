@@ -1,0 +1,295 @@
+//! Two devices with the client: one invites, the other comes in by itself.
+#![cfg(unix)]
+#[path = "../../agora-core/tests/common/mod.rs"]
+mod common;
+mod crowd;
+mod pair;
+use agora_awslc::AwsLc;
+use agora_client::{Arrival, Arrivals, Error};
+use agora_contract::{
+    ids::{DeviceId, LogId},
+    relay::{Code, Progress, Slot, Take, Taken},
+};
+use agora_core::{
+    directory::{Ledger, Sight},
+    group::{self, Identity},
+};
+use common::{Grown, clock, request};
+use crowd::{AGENT, CAROL, Crowd, Member};
+use openmls_traits::random::OpenMlsRand;
+use pair::{Host, Link, Pair, now, pair, revoke, root, turned};
+use std::{fs, path::PathBuf};
+
+/// Alice administers, without the client. Bob has it, and lets others in.
+fn start(crowd: &Crowd) -> (Member<'_>, Host<'_>) {
+    let Pair { log, chain, a, first, b, second } = pair(&crowd.g);
+    let (g, at) = (&crowd.g, chain.position());
+    let host = pair::host(g, crowd.id(1), log.clone(), &chain, b, second);
+    (Member::new(g, crowd.id(0), &g.ledger, &log, at, (a, first)), host)
+}
+
+struct Guest<'a> {
+    g: &'a Grown,
+    id: Identity<'a>,
+    ledger: Ledger,
+    link: Link<'a>,
+    log: LogId,
+    /// Of its arrivals, then of the channel.
+    dirs: [PathBuf; 2],
+    key: [u8; 32],
+    arrivals: Option<Arrivals>,
+}
+impl<'a> Guest<'a> {
+    fn new(crowd: &'a Crowd, who: usize, log: &LogId) -> Self {
+        let (g, id, dirs) = (&crowd.g, crowd.id(who), [root(), root()]);
+        let key = AwsLc.random_array().unwrap();
+        let arrivals = Arrivals::create(&dirs[0], key, id.device.clone()).unwrap();
+        let (ledger, link) = (g.ledger.clone(), Link::new(g, id.device));
+        let mut guest =
+            Self { g, ledger, link, log: log.clone(), dirs, key, arrivals: Some(arrivals), id };
+        guest.publish();
+        guest
+    }
+    fn arrivals(&mut self) -> &mut Arrivals {
+        self.arrivals.as_mut().unwrap()
+    }
+    fn publish(&mut self) {
+        self.arrivals.as_mut().unwrap().publish(&self.link, &self.id, clock()).unwrap();
+    }
+    fn reopen(&mut self) {
+        self.arrivals = None;
+        self.arrivals =
+            Some(Arrivals::open(&self.dirs[0], self.key, self.id.device.clone()).unwrap());
+    }
+    fn knock(&mut self) -> Result<Arrival, Error> {
+        let arrivals = self.arrivals.as_mut().unwrap();
+        arrivals.enter(&self.link, &self.id, &self.ledger, &self.log, &self.dirs[1], self.key)
+    }
+    /// Comes in, whatever the number of pages.
+    fn enter(&mut self) -> Host<'a> {
+        for _ in 0..9 {
+            match self.knock().unwrap() {
+                Arrival::Waits(Progress::More) => (),
+                Arrival::In { client, .. } => return self.host(*client),
+                other => panic!("{}", tell(&other)),
+            }
+        }
+        panic!("no end");
+    }
+    fn host(&self, client: agora_client::Client) -> Host<'a> {
+        let id = Identity { device: self.id.device, pair: self.id.pair };
+        let place = (self.dirs[1].clone(), self.key);
+        pair::guest(self.g, (id, self.ledger.clone()), self.log.clone(), place, client)
+    }
+}
+fn tell(arrival: &Arrival) -> String {
+    match arrival {
+        Arrival::Waits(progress) => format!("waits {progress:?}"),
+        Arrival::Unjudged { number, why, .. } => format!("unjudged {} {why:?}", number.get()),
+        Arrival::Refused { why, .. } => format!("refused {why:?}"),
+        Arrival::In { .. } => "in".to_owned(),
+    }
+}
+fn take(g: &Grown, device: &DeviceId) -> Taken {
+    let take = Take { request: request(), device: device.clone() };
+    let body = serde_json::to_vec(&take).unwrap();
+    let answer = g.world.send(&g.admin.id, "POST", "/v0/key-packages/take", Some(&body)).unwrap();
+    serde_json::from_slice(&answer.body).unwrap()
+}
+/// A host lets a device in, up to the welcome in the log.
+fn let_in(bob: &mut Host, link: &Link, to: &DeviceId) {
+    bob.take(link, to).unwrap();
+    bob.invite(std::slice::from_ref(to)).unwrap();
+    bob.flush(link);
+    bob.read(link);
+    bob.welcome().unwrap().unwrap();
+    bob.flush(link);
+    bob.read(link);
+}
+
+#[test]
+fn two_devices_meet_and_write_to_each_other() {
+    let crowd = Crowd::new();
+    let (_, mut bob) = start(&crowd);
+    let link = Link::new(&crowd.g, &crowd.g.member.id);
+    let mut agent = Guest::new(&crowd, AGENT, &bob.log);
+    // Not on the access list yet.
+    let shut = agent.knock();
+    assert!(matches!(shut, Err(Error::Refused(why)) if why.error_code == Code::UnknownLog));
+    bob.queue(b"before").unwrap();
+    bob.flush(&link);
+    bob.read(&link);
+    let_in(&mut bob, &link, agent.id.device);
+    bob.queue(b"hello").unwrap();
+    bob.flush(&link);
+    let mut inside = agent.enter();
+    // The rest of the log comes first.
+    assert!(matches!(inside.queue(b"early"), Err(Error::Pending)));
+    assert_eq!(inside.read(&agent.link).1, ["welcome", "hello"]);
+    inside.queue(b"hello, Bob").unwrap();
+    inside.flush(&agent.link);
+    inside.reopen();
+    inside.read(&agent.link);
+    assert_eq!(bob.read(&link).1, ["sent", "hello, Bob"]);
+    // Nothing is left for it at the door.
+    assert_eq!(tell(&agent.knock().unwrap()), "waits CaughtUp");
+}
+
+#[test]
+fn a_request_to_come_in_leaves_until_the_log_shows_it() {
+    let crowd = Crowd::new();
+    let (_, mut bob) = start(&crowd);
+    crowd.open(&bob.log);
+    let link = Link::new(&crowd.g, &crowd.g.member.id);
+    let mut agent = Guest::new(&crowd, AGENT, &bob.log);
+    let log = agent.log.clone();
+    let ask = |agent: &mut Guest| {
+        let at = now(&agent.ledger);
+        agent.arrivals.as_mut().unwrap().ask(&agent.id, at, &log).unwrap()
+    };
+    let first = ask(&mut agent);
+    agent.link.lose.set(true);
+    assert!(matches!(agent.knock(), Err(Error::Transport)));
+    agent.reopen();
+    assert_eq!(ask(&mut agent), first);
+    let posts = agent.link.posts.get();
+    assert_eq!(tell(&agent.knock().unwrap()), "waits CaughtUp");
+    assert_eq!(agent.link.posts.get(), posts);
+    assert_eq!(bob.read(&link).1, ["join"]);
+    assert_eq!(bob.client().asking().unwrap(), std::slice::from_ref(agent.id.device));
+    let_in(&mut bob, &link, agent.id.device);
+    assert!(bob.client().asking().unwrap().is_empty());
+    agent.enter();
+    assert_ne!(ask(&mut agent), first);
+}
+
+/// The store of the channel is made, and that of the arrivals cannot be written.
+#[test]
+fn an_interrupted_arrival_goes_on() {
+    let crowd = Crowd::new();
+    let (_, mut bob) = start(&crowd);
+    let link = Link::new(&crowd.g, &crowd.g.member.id);
+    let mut agent = Guest::new(&crowd, AGENT, &bob.log);
+    revoke(&crowd.g, &mut bob.ledger, &crowd.carol.id);
+    let_in(&mut bob, &link, agent.id.device);
+    // Its place before the welcome is written down first.
+    assert!(tell(&agent.knock().unwrap()).starts_with("unjudged"));
+    agent.ledger = crowd.g.reader(agent.id.device);
+    let wall = agent.dirs[0].join("state.next");
+    fs::create_dir(&wall).unwrap();
+    assert!(matches!(agent.knock(), Err(Error::Io(_))));
+    assert!(agent.dirs[1].join("state").exists());
+    fs::remove_dir(&wall).unwrap();
+    agent.reopen();
+    let mut inside = agent.enter();
+    inside.read(&agent.link);
+    inside.queue(b"in").unwrap();
+    inside.flush(&agent.link);
+    assert_eq!(bob.read(&link).1, ["in"]);
+}
+
+/// A page that is false once does not make a device miss its welcome.
+#[test]
+fn one_false_page_keeps_nobody_out() {
+    let crowd = Crowd::new();
+    let (_, mut bob) = start(&crowd);
+    let link = Link::new(&crowd.g, &crowd.g.member.id);
+    let mut agent = Guest::new(&crowd, AGENT, &bob.log);
+    let_in(&mut bob, &link, agent.id.device);
+    agent.link.twist(|page| {
+        // The welcome is left out, as if the log ended before it.
+        page.entries.pop();
+        page.last = page.entries.last().unwrap().number().into();
+    });
+    let first = tell(&agent.knock().unwrap());
+    assert!(first.starts_with("waits"), "{first}");
+    agent.link.twist(|page| {
+        for slot in &mut page.entries {
+            let Slot::Entry(entry) = slot else { unreachable!() };
+            entry.time = 1u8.into();
+        }
+    });
+    let mut inside = agent.enter();
+    inside.read(&agent.link);
+    inside.queue(b"in").unwrap();
+    inside.flush(&agent.link);
+    assert_eq!(bob.read(&link).1, ["in"]);
+}
+
+#[test]
+fn a_welcome_that_lets_nobody_in_is_passed() {
+    let crowd = Crowd::new();
+    let (_, mut bob) = start(&crowd);
+    let link = Link::new(&crowd.g, &crowd.g.member.id);
+    // This device lost its packages since they were taken.
+    let mut agent = Guest::new(&crowd, AGENT, &bob.log);
+    let_in(&mut bob, &link, agent.id.device);
+    agent.dirs[0] = root();
+    let (dir, key) = (&agent.dirs[0], agent.key);
+    agent.arrivals = Some(Arrivals::create(dir, key, agent.id.device.clone()).unwrap());
+    assert_eq!(tell(&agent.knock().unwrap()), "refused Mls(\"stage welcome\")");
+    assert_eq!(tell(&agent.knock().unwrap()), "waits CaughtUp");
+    // The directory revoked the one who invites.
+    let mut carol = Guest::new(&crowd, CAROL, &bob.log);
+    let_in(&mut bob, &link, carol.id.device);
+    revoke(&crowd.g, &mut carol.ledger, &crowd.g.member.id);
+    assert_eq!(tell(&carol.knock().unwrap()), "refused Revoked");
+    assert!(!carol.dirs[1].join("state").exists());
+}
+
+/// The one who invites had read more of the directory.
+#[test]
+fn a_welcome_ahead_of_the_directory_waits() {
+    let crowd = Crowd::new();
+    let (_, mut bob) = start(&crowd);
+    let link = Link::new(&crowd.g, &crowd.g.member.id);
+    let mut agent = Guest::new(&crowd, AGENT, &bob.log);
+    revoke(&crowd.g, &mut bob.ledger, &crowd.carol.id);
+    let_in(&mut bob, &link, agent.id.device);
+    let ahead = agent.knock().unwrap();
+    let Arrival::Unjudged { number, by, why } = ahead else { panic!("{}", tell(&ahead)) };
+    assert_eq!((by, why), (bob.id.device.clone(), group::Error::Directory(Sight::Ahead)));
+    let log = agent.log.clone();
+    let next = common::at(number.get() + 1);
+    assert!(matches!(agent.arrivals().skip(&log, next), Err(Error::NotWaiting)));
+    agent.reopen();
+    let known = agent.ledger.clone();
+    agent.ledger = crowd.g.reader(agent.id.device);
+    agent.enter();
+    // Its owner may give up instead.
+    let mut other = Guest::new(&crowd, AGENT, &bob.log);
+    other.ledger = known;
+    assert!(tell(&other.knock().unwrap()).starts_with("unjudged"));
+    other.arrivals().skip(&log, number).unwrap();
+    assert_eq!(tell(&other.knock().unwrap()), "waits CaughtUp");
+}
+
+/// The package of last resort stays, and still opens the welcome of the first time.
+#[test]
+fn a_device_that_was_removed_comes_back_by_the_new_welcome() {
+    let crowd = Crowd::new();
+    let (mut alice, _) = turned(&crowd.g);
+    let link = Link::new(&crowd.g, &crowd.g.admin.id);
+    let mut carol = Guest::new(&crowd, CAROL, &alice.log);
+    // Only the package of last resort is left.
+    while !take(&crowd.g, carol.id.device).last_resort {}
+    let_in(&mut alice, &link, carol.id.device);
+    let mut inside = carol.enter();
+    inside.read(&carol.link);
+    inside.queue(b"first").unwrap();
+    inside.flush(&carol.link);
+    alice.read(&link);
+    alice.remove(carol.id.device).unwrap();
+    alice.flush(&link);
+    alice.read(&link);
+    let_in(&mut alice, &link, carol.id.device);
+    // A store serves once.
+    drop(inside);
+    assert!(matches!(carol.knock(), Err(Error::Exists)));
+    carol.dirs[1] = root();
+    let mut inside = carol.enter();
+    inside.read(&carol.link);
+    inside.queue(b"second").unwrap();
+    inside.flush(&carol.link);
+    assert_eq!(alice.read(&link).1, ["second"]);
+}

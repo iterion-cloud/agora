@@ -1,5 +1,6 @@
 //! More devices than two, and members without the client: they call `Group::settle` and
 //! do what `docs/core.md` asks of a caller, nothing else.
+#![allow(dead_code, reason = "each test file takes its part")]
 use crate::common::{Grown, World, clock, code, kept, machine, person, request};
 use crate::pair::now;
 use agora_awslc::AwsLc;

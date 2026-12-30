@@ -5,7 +5,7 @@ mod common;
 mod pair;
 use agora_awslc::AwsLc;
 use agora_client::{Arrivals, Client, Error, Transport};
-use agora_contract::relay::{Publish, Relay, Stock, Take, Taken};
+use agora_contract::relay::{Publish, Stock, Take, Taken};
 use agora_core::group::Identity;
 use common::{Grown, clock, request};
 use openmls_traits::random::OpenMlsRand;
@@ -26,13 +26,10 @@ struct Seen<'a> {
     sent: RefCell<Vec<Publish>>,
     /// The relay says each time that nothing is left.
     empty: Cell<bool>,
-    /// The ceiling that it announces.
-    entry_bytes: Cell<Option<u64>>,
 }
 impl<'a> Seen<'a> {
     fn new(g: &'a Grown, id: &'a Identity<'_>) -> Self {
-        let (sent, empty, entry_bytes) = (RefCell::default(), Cell::default(), Cell::default());
-        Self { link: Link::new(g, id.device), sent, empty, entry_bytes }
+        Self { link: Link::new(g, id.device), sent: RefCell::default(), empty: Cell::default() }
     }
     /// How many different packages were sent: those that serve once, and of last resort.
     fn sent(&self) -> (usize, usize) {
@@ -56,13 +53,7 @@ impl Transport for Seen<'_> {
         if let (STOCK, Some(body)) = (path, body) {
             self.sent.borrow_mut().push(serde_json::from_slice(body).unwrap());
         }
-        let (status, mut answer) = self.link.request(method, path, body)?;
-        if let ("/v0/relay", Some(most)) = (path, self.entry_bytes.get()) {
-            let mut relay: Relay = serde_json::from_slice(&answer).unwrap();
-            relay.limits.entry_bytes = most.try_into().unwrap();
-            answer = serde_json::to_vec(&relay).unwrap();
-        }
-        Ok((status, answer))
+        self.link.request(method, path, body)
     }
 }
 
@@ -182,7 +173,7 @@ fn a_publication_stays_under_the_ceiling_of_the_relay() {
     let g = Grown::new();
     let (_, bob) = people(&g);
     let relay = Seen::new(&g, &bob);
-    relay.entry_bytes.set(Some(50_000));
+    relay.link.entry_bytes.set(Some(50_000));
     assert_eq!(Device::new(people(&g).1).publish(&relay, clock()).unwrap(), full());
     assert_eq!(relay.sent(), (16, 1));
     let sent = relay.sent.borrow();
