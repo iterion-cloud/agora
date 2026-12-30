@@ -34,7 +34,8 @@ const APPROVAL: &str = "agora.message/0 approval";
 pub const HOPS: u8 = 32;
 
 /// A person or an agent, as the group's keys prove it.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Identity {
     Person(PersonId),
     Agent(AgentId),

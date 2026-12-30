@@ -5,16 +5,17 @@ use crate::{
     ids::{Number, Session},
     message::{Content, Identity, Message, Reference, State},
 };
-use std::collections::HashMap;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 /// Who claims: one session of an agent, or a person.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Holder {
     pub author: Identity,
     pub session: Option<Session>,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 struct Work {
     generation: u32,
     held: Option<(Holder, u64)>,
@@ -36,10 +37,23 @@ pub enum Effect {
     Late,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "Vec<(Reference, Option<Work>)>", into = "Vec<(Reference, Option<Work>)>")]
 pub struct Claims {
     /// Every message read so far. `None` for those nobody can claim.
-    messages: HashMap<Reference, Option<Work>>,
+    messages: BTreeMap<Reference, Option<Work>>,
+}
+
+impl From<Vec<(Reference, Option<Work>)>> for Claims {
+    fn from(messages: Vec<(Reference, Option<Work>)>) -> Self {
+        Self { messages: messages.into_iter().collect() }
+    }
+}
+
+impl From<Claims> for Vec<(Reference, Option<Work>)> {
+    fn from(claims: Claims) -> Self {
+        claims.messages.into_iter().collect()
+    }
 }
 
 impl Claims {
@@ -89,6 +103,20 @@ impl Claims {
     pub fn holder(&self, of: &Reference, time: Number) -> (Option<&Holder>, u32) {
         let work = self.messages.get(of).and_then(Option::as_ref);
         (work.and_then(|w| w.holder(time.get())), work.map_or(0, |w| w.generation))
+    }
+
+    /// Who holds a message at `time`, and until when.
+    pub fn held(&self, of: &Reference, time: Number) -> Option<(&Holder, Number)> {
+        let work = self.messages.get(of).and_then(Option::as_ref)?;
+        let holder = work.holder(time.get())?;
+        let (_, until) = work.held.as_ref()?;
+        Some((holder, (*until).try_into().ok()?))
+    }
+
+    /// A reader that keeps a bounded part of a log lets go of an old message. It is as if it
+    /// had never come: nobody can claim it here, and its identifier can serve again.
+    pub fn forget(&mut self, of: &Reference) {
+        self.messages.remove(of);
     }
 }
 
