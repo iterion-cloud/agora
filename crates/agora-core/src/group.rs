@@ -12,7 +12,7 @@ use agora_contract::{
     policy::{InForce, Invited, Rejected},
     relay::{Append, Entry, Kind, Position},
 };
-use openmls::prelude::*;
+use openmls::prelude::{tls_codec::Serialize as _, *};
 use openmls_traits::{
     OpenMlsProvider,
     crypto::OpenMlsCrypto,
