@@ -232,7 +232,6 @@ impl<'a> Rules<'a> {
     /// What the settings say of a message: whether it wakes, and the programs to try first.
     /// Nothing when it is not for this agent.
     pub fn wakes(&self, log: &LogId, known: &Known) -> Option<(bool, Vec<Program>)> {
-        let me = Identity::Agent(self.me.agent.clone());
         let names = |one: &message::Address| match one {
             message::Address::Agent(agent, _) if *agent == self.me.agent => Some(To::Agent),
             message::Address::Person(person) if *person == self.me.owner => Some(To::Me),
@@ -242,7 +241,7 @@ impl<'a> Rules<'a> {
         if known.to.is_empty() {
             to.push(To::Everyone);
         }
-        if to.is_empty() || (known.author() == &me && known.names(self.me).is_none()) {
+        if to.is_empty() {
             return None;
         }
         let from = self.is_named(known.author()).then(|| self.address(known.author()));

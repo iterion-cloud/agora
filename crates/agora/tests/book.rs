@@ -405,6 +405,9 @@ fn a_note_that_was_let_go_is_not_the_one_that_was_just_given() {
     drops(&mut world, ROOM, &request);
     assert!(matches!(next(&mut world, ROOM, &[]), Order::Write(_)));
     assert_eq!(next(&mut world, ROOM, std::slice::from_ref(&request)), Order::Recall(request));
+    // Nor is one that nobody ever gave.
+    let unknown: RequestId = world.id();
+    assert_eq!(next(&mut world, ROOM, std::slice::from_ref(&unknown)), Order::Recall(unknown));
     // It says twice that it let go of the first, while it encrypts the second.
     let request = queues(&mut world, ROOM, &[]).0;
     drops(&mut world, ROOM, &request);
@@ -430,6 +433,31 @@ fn a_text_that_comes_late_is_sent_and_not_written_again() {
     world.settle();
     assert!(is_sent(&world.outcome(&a, n)));
     assert_eq!(world.texts(ROOM), ["hello"]);
+}
+
+/// A crash took away the answer about the last note, and the log or the keeper speaks first.
+#[test]
+fn the_last_note_is_known_without_its_answer() {
+    for is_dropped in [false, true] {
+        let mut world = World::running(free());
+        let a = world.join("a", "/work/a");
+        let n = world.send(&a, ROOM, "hello").unwrap();
+        let who = queues(&mut world, ROOM, &[]);
+        let Order::Write(bytes) = next(&mut world, ROOM, std::slice::from_ref(&who.0)) else {
+            panic!()
+        };
+        let request: RequestId = world.id();
+        if is_dropped {
+            drops(&mut world, ROOM, &request);
+            // Another one is written meanwhile.
+            queues(&mut world, ROOM, std::slice::from_ref(&who.0));
+        }
+        world.put(ROOM, Put::Mine(who.0, who.1));
+        world.put(ROOM, Put::Mine(request, bytes));
+        world.settle();
+        assert!(is_sent(&world.outcome(&a, n)));
+        assert_eq!(world.texts(ROOM), ["hello"]);
+    }
 }
 
 /// Nobody waits for this claim any more, and the keeper has it.
@@ -779,6 +807,10 @@ fn a_letter_says_who_wrote_it_and_an_answer_goes_there() {
     // Someone who is not in that channel cannot read it.
     let nobody = json!({"channel": "vault", "text": "hello", "to": [letter.from]});
     assert_eq!(error(world.sends(&a, nobody)), Error::UnknownAddress);
+    // The vault has a message of this number too.
+    world.note(VAULT, "hello");
+    world.settle();
+    assert_eq!(ask, world.logs[VAULT].tip());
     let elsewhere = json!({"channel": "vault", "text": "hello", "answers": format!("room#{ask}")});
     assert_eq!(error(world.sends(&a, elsewhere)), Error::UnknownMessage);
 }
@@ -850,8 +882,8 @@ fn sessions_of_one_agent_write_to_each_other_by_name() {
     // One of its sessions there waits for it there, and wakes nobody here.
     world.says(ROOM, OTHER, Content::Note, "to there", vec![to(ME, Some(&session("other-0000")))]);
     world.settle();
-    assert_eq!(world.inbox(&a).messages.len(), 2);
     assert_eq!(world.events(&a), []);
+    assert_eq!(world.inbox(&a).messages.len(), 2);
 }
 
 #[test]
@@ -1063,6 +1095,11 @@ fn a_session_says_who_it_is_when_someone_does_not_know() {
     world.send(&b, ROOM, "six").unwrap();
     world.settle();
     assert_eq!(introductions(&world, ROOM).pop().unwrap().1.role, None);
+    // It does not say again that it hides what was said.
+    let count = introductions(&world, ROOM).len();
+    world.send(&a, ROOM, "seven").unwrap();
+    world.settle();
+    assert_eq!(introductions(&world, ROOM).len(), count);
 }
 
 /// The role of a session is a word of its agent too.
@@ -1110,19 +1147,19 @@ fn a_session_that_may_not_say_its_role_again_says_nothing() {
 /// The channel knows the session, and only the silence holds its receipts.
 #[test]
 fn silence_holds_the_receipts() {
-    for is_stop in [true, false] {
+    let limits = [None, Some(json!({"send": "never"})), Some(json!({"channels": ["vault"]}))];
+    for limits in limits {
         let mut world = World::running(free());
         let a = world.join("a", "/work/a");
         world.send(&a, ROOM, "one").unwrap();
         let at = world.note(ROOM, "hello");
         world.settle();
-        if is_stop {
-            world.says(HOME, OWNER, Content::Stop, "Stop.", vec![]);
-        } else {
-            world.configure(json!({"limits": {"default": {"send": "never"}}}));
-        }
-        world.settle();
         world.read(&a, &format!("room#{at}")).unwrap();
+        match limits {
+            None => _ = world.says(HOME, OWNER, Content::Stop, "Stop.", vec![]),
+            Some(limits) => _ = world.configure(json!({"limits": {"default": limits}})),
+        }
+        world.turn(HOME);
         world.tick();
         assert_eq!(world.mine(ROOM).len(), 1);
         world.configure(free());
@@ -1167,6 +1204,13 @@ fn a_receipt_waits_for_what_introduces_it() {
     world.later(HOUR);
     world.tick();
     assert_eq!((introductions(&world, ROOM).len(), world.mine(ROOM).len()), (2, 2));
+    // From then on, nothing holds the others.
+    world.send(&b, ROOM, "two").unwrap();
+    let at = world.note(ROOM, "again");
+    world.settle();
+    world.read(&a, &format!("room#{at}")).unwrap();
+    world.settle();
+    assert_eq!(world.mine(ROOM).len(), 4);
 }
 
 /// The group had changed, and what follows was lost: a start makes up for it.
@@ -1266,12 +1310,32 @@ fn a_limit_refuses_and_says_whose_it_is() {
     world.send(&b, ROOM, "four").unwrap();
     world.here.files.lock().unwrap().insert("/work/b".into(), Err(Unreadable));
     assert_eq!(error(world.send(&b, ROOM, "five")), Error::NotAllowed);
+    // An empty answer would say that nothing waits.
+    let inbox = agora_contract::harness::Inbox { session: b.clone() };
+    let inbox = world.act(|book, given| book.inbox(&at_work(&b), inbox, given));
+    assert_eq!(error(inbox), Error::NotAllowed);
     // What waits from that folder waits for the file to be mended.
     world.settle();
     assert!(!world.texts(ROOM).contains(&"four".to_owned()));
     world.here.files.lock().unwrap().clear();
     world.tick();
     assert!(world.texts(ROOM).contains(&"four".to_owned()));
+}
+
+/// The file of a project says how the client calls the channel today.
+#[test]
+fn a_project_names_a_channel_that_was_renamed() {
+    let mut world = World::running(json!({"preset": "autonomous", "limits": {
+        "default": {"ask": []}, "channels": {"room": {"hops": 4}}}}));
+    let a = world.join("a", "/work/a");
+    world.change(ROOM, |line| line.policy.name = "renamed".try_into().unwrap());
+    world.settle();
+    let file = json!({"version": "agora.config/0", "limits": {"channels": ["renamed"]}});
+    let project = Project::read(file.to_string().as_bytes()).unwrap();
+    let carried = Ok(Some(("/work/a".into(), project)));
+    world.here.files.lock().unwrap().insert("/work/a".into(), carried);
+    world.sends(&a, json!({"channel": "renamed", "text": "hello"})).unwrap();
+    assert_eq!(error(world.send(&a, SQUARE, "hello")), Error::UnknownChannel);
 }
 
 /// The settings follow the channel, and not its name.
@@ -1395,6 +1459,19 @@ fn a_home_found_again_asks_again() {
     assert_eq!(world.texts(ROOM), ["hello"]);
 }
 
+/// The agent was stopped here, and its home was found again before it could say so.
+#[test]
+fn a_stop_on_this_machine_is_said_in_the_home_that_is_found_again() {
+    let mut world = World::running(free());
+    world.act(|book, given| book.halt(given));
+    world.back(HOME);
+    world.settle();
+    assert_eq!(world.mine(HOME).len(), 1);
+    world.configure(free());
+    world.settle();
+    assert!(!world.book.is_stopped());
+}
+
 /// The home is read first, whatever comes first.
 #[test]
 fn nothing_leaves_before_the_home_is_read() {
@@ -1429,9 +1506,14 @@ fn nothing_leaves_before_what_the_project_read_is_read_again() {
     world.turn(ROOM);
     assert!(is_queued(&world.outcome(&a, of_a)) && is_sent(&world.outcome(&b, of_b)));
     world.keepers[ROOM].stirred = false;
+    let before = world.book.clone();
     let vault = world.logs[VAULT].id.clone();
     world.act(|book, given| book.stands(&vault, &Standing::Follows, given)).unwrap();
     assert!(world.keepers[ROOM].stirred, "what waited for the vault can go on");
+    // The keeper of the vault says the same when it asks what comes next.
+    (world.book, world.keepers[ROOM].stirred) = (before, false);
+    assert!(!matches!(next(&mut world, VAULT, &[]), Order::Recall(_)));
+    assert!(world.keepers[ROOM].stirred);
     world.turn(VAULT);
     world.settle();
     assert!(is_sent(&world.outcome(&a, of_a)));

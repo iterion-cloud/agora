@@ -172,9 +172,7 @@ impl Book {
                 let item = self.items.remove(&n).expect("it was found");
                 let What::Said { session, .. } = item.what else { return };
                 self.end(&session, n, super::End::Declined, given.now);
-                if self.mail.seat(&session).is_some() {
-                    self.mail.tell(Event::Declined { session, draft: super::draft(n) });
-                }
+                self.mail.tell(Event::Declined { session, draft: super::draft(n) });
             }
             _ => {}
         }

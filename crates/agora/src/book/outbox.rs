@@ -318,12 +318,8 @@ impl Book {
     fn leaves(&mut self, n: u64, given: &Given) -> Leaves {
         let item = self.items[&n].clone();
         if let Stage::Asks { bytes, .. } = item.stage {
-            // The client writes it on its own. A stop holds it back all the same.
-            return if self.is_stopped() {
-                Leaves::Stays
-            } else {
-                Leaves::Write(Part::Draft(n), bytes)
-            };
+            // The client writes it on its own. Nothing was decided since: it would be over.
+            return Leaves::Write(Part::Draft(n), bytes);
         }
         let place = &item.place;
         let Ok(limits) = self.rules(given).limits(&place.channel, &place.folder) else {
@@ -459,22 +455,22 @@ impl Book {
             content: Content::Introduction(who.clone()),
         };
         let may = |who: &Introduction| self.judge(look, &says(who), None);
+        let channel = &self.channels[&place.channel];
+        let same = |said: &Said| {
+            (&said.role, &said.harness, &said.model) == (&whole.role, &whole.harness, &whole.model)
+        };
+        // Everyone there knows the session, if not all that it is.
+        let known = before.as_ref().filter(|said| said.at >= channel.newcomer);
+        if known.is_some_and(|said| same(said) || whole == bare) {
+            return None;
+        }
         let who = match may(&whole) {
             Verdict::Go => whole,
-            Verdict::Refused(Refused::Kind) if may(&bare) == Verdict::Go => bare.clone(),
+            _ if known.is_some() => return None,
+            Verdict::Refused(Refused::Kind) if may(&bare) == Verdict::Go => bare,
             // A receipt may leave when the hour is full: it waits for what introduces it.
             _ => return Some(Leaves::Stays),
         };
-        let channel = &self.channels[&place.channel];
-        let same = |said: &Said| {
-            (&said.role, &said.harness, &said.model) == (&who.role, &who.harness, &who.model)
-        };
-        let is_known = before
-            .as_ref()
-            .is_some_and(|said| said.at >= channel.newcomer && (same(said) || who == bare));
-        if is_known {
-            return None;
-        }
         let bytes = self.written(&says(&who));
         let said =
             Said { role: who.role, harness: who.harness, model: who.model, at: channel.last };
@@ -600,7 +596,7 @@ impl Book {
                 let name = self.channels[log].name(at);
                 let is_released = message.id != item.id;
                 self.end(session, n, End::Sent(name.clone()), given.now);
-                if is_released && self.mail.seat(session).is_some() {
+                if is_released {
                     let session = session.clone();
                     self.mail.tell(Event::Sent { session, draft: draft(n), message: name });
                 }

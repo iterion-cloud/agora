@@ -575,9 +575,6 @@ impl Book {
             return Ok(());
         }
         if channel.is_over() {
-            // This device is out, as far as it knows: whoever is there now may be anyone.
-            channel.members.clear();
-            self.stay(log, &[]);
             // Texts wait for the channel to come back. Nobody waits for the rest.
             let is_text = |item: &Item| matches!(item.what, What::Said { .. } | What::Done { .. });
             self.items.retain(|_, item| item.place.channel != *log || is_text(item));

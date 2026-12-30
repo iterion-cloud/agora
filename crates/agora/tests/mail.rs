@@ -517,6 +517,14 @@ fn the_one_that_wrote_last_in_a_channel_wakes_first() {
 }
 
 #[test]
+fn a_session_that_is_forgotten_is_told_nothing() {
+    let mut agent = Agent::new(&["a"]);
+    let before = agent.mail.clone();
+    agent.mail.tell(declined("gone", 3));
+    assert_eq!(agent.mail, before);
+}
+
+#[test]
 fn what_became_of_a_draft_is_said_until_its_session_hears_it() {
     let mut agent = Agent::new(&["a", "b", "c"]);
     ["a", "b", "c"].iter().for_each(|one| agent.mail.tell(declined(one, 3)));
@@ -692,6 +700,8 @@ fn a_watch_that_goes_on_prints_a_message_once() {
 #[test]
 fn what_is_remembered_is_bounded() {
     let mut agent = Agent::new(&["a"]);
+    let hears = agent.watch("a", true);
+    let after = agent.hears(&hears, None).1;
     for number in 1..=LETTERS as u64 {
         agent.mail.arrive(came(number, None, true), agent.now);
     }
@@ -702,6 +712,9 @@ fn what_is_remembered_is_bounded() {
     // It does not know of the others.
     let next = agent.told("a").into_iter().min();
     assert_eq!(next, Some(LISTED as u64 + 1));
+    // Nor does a watch that goes on lose them.
+    let next = agent.mail.next(&hears, Some(after)).event.unwrap();
+    assert_eq!(messages(&[next]), [LISTED as u64 + 1]);
     // What was read goes first, then the oldest.
     agent.read("a", 7);
     agent.comes(LETTERS as u64 + 1, None);

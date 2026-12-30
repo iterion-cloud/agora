@@ -269,9 +269,11 @@ impl Mail {
         }
     }
 
-    /// What became of a draft of a session.
+    /// What became of a draft of a session. One that is forgotten hears nothing.
     pub fn tell(&mut self, event: Event) {
-        self.store(event);
+        if self.seats.contains_key(session(&event)) {
+            self.store(event);
+        }
     }
 
     /// The owner stops every agent, or lets them go on. Every open session hears of a stop,
@@ -483,10 +485,7 @@ impl Mail {
         for (i, (one, seat)) in heard.iter_mut().enumerate() {
             let is_kept = last == Some(i);
             // What was printed for another conversation did not reach this one.
-            let goes_on = match session {
-                Some(_) => seat.is_heard(now),
-                None => std::mem::replace(&mut seat.here, is_kept) && seat.is_heard(now),
-            };
+            let goes_on = session.is_some() || std::mem::replace(&mut seat.here, is_kept);
             if is_kept {
                 seat.heard = Some(now);
                 kept = Some(((*one).clone(), !goes_on));
