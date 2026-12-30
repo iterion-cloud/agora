@@ -503,10 +503,14 @@ impl Client {
         if !state.is_calm() {
             return Err(Error::Pending);
         }
+        let members = state.load(&self.log)?.1.check_members(snapshot);
+        if let Err(why @ (group::Error::Directory(_) | group::Error::OlderDirectory)) = members {
+            return Err(why.into());
+        }
+        // Another organisation is not remembered.
         if state.follow(snapshot)? {
             self.store.commit(&state)?;
         }
-        let members = state.load(&self.log)?.1.check_members(snapshot);
         let next = state
             .outbox
             .iter()

@@ -889,9 +889,14 @@ fn no_note_leaves_for_a_device_that_the_directory_revokes() {
     let other = Grown::new();
     let mut theirs = other.ledger.clone();
     revoke(&other, &mut theirs, &other.machine.id);
-    let elsewhere = alice.client().flush_one(now(&theirs), &link);
-    let another = Err(group::Error::Directory(Sight::Another { mine: theirs.position().digest }));
-    assert_eq!(elsewhere.map_err(only_group), another);
+    let another = group::Error::Directory(Sight::Another { mine: theirs.position().digest });
+    // The group knows its own, whatever the client remembers.
+    alice.client().forget().unwrap();
+    alice.read(&link);
+    for _ in 0..2 {
+        let elsewhere = alice.client().flush_one(now(&theirs), &link);
+        assert_eq!(elsewhere.map_err(only_group).as_ref(), Err(&another));
+    }
 
     revoke(&g, &mut alice.ledger, &g.member.id);
     let is_held = |alice: &mut Host| {
