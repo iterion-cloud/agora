@@ -69,10 +69,10 @@ fn two_devices_exchange_a_note_and_its_answer() {
     read(&mut alice, &to_alice);
     read(&mut bob, &to_bob);
     alice.queue(b"Can you take this over?").unwrap();
-    alice.client().flush_one(&to_alice).unwrap().unwrap();
+    alice.flush_one(&to_alice).unwrap().unwrap();
     assert_eq!(read(&mut bob, &to_bob), ["Can you take this over?"]);
     bob.queue("Yes, I am on it.".as_bytes()).unwrap();
-    bob.client().flush_one(&to_bob).unwrap().unwrap();
+    bob.flush_one(&to_bob).unwrap().unwrap();
     assert_eq!(read(&mut alice, &to_alice), ["sent", "Yes, I am on it."]);
     assert_eq!(read(&mut bob, &to_bob), ["sent"]);
 
