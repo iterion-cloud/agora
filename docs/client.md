@@ -1,6 +1,6 @@
 # Restarting one channel
 
-`agora-client` is an experimental Unix library, not a daemon. Use synthetic data. It takes an established group with its dedicated `Provider`, a verified log position, and a private local directory per device and channel. The host supplies the authenticated transport, directory history, signing identity and a fresh random 32-byte storage key kept outside that directory. Never share a key across stores. An existing store is opened explicitly, never recreated on a read error. When `create` fails, nothing was stored and the error gives the provider and the group back. A device that joins the same channel again needs a new directory.
+`agora-client` is an experimental Unix library, not a daemon. Use synthetic data. It takes an established group with its dedicated `Provider`, a verified log position, and a private local directory per device and channel. The host supplies the authenticated [transport](transport.md), directory history, signing identity and a fresh random 32-byte storage key kept outside that directory. Never share a key across stores. An existing store is opened explicitly, never recreated on a read error. When `create` fails, nothing was stored and the error gives the provider and the group back. A device that joins the same channel again needs a new directory.
 
 ## What is stored
 
@@ -107,4 +107,4 @@ An error of `consume` changes nothing. The entry stays the oldest one, and nothi
 - **A note can be written twice when three things meet**: the answer to it was lost, the relay then lowered its ceiling below the size of that note, and the page read next came from a server that lags. The client then takes the refusal for the truth. For a change, this device ends up with `Stopped(NotRemembered)`.
 - **1,000 missing notes per sender and epoch.** Beyond that many notes encrypted and never posted, or skipped by a reader, the next ones cannot be read until the group changes. A note that comes after 1,000 newer ones cannot be read either. Nothing tells the sender.
 - **The secrets of the channel stay in the memory of the process** after the client is dropped, since OpenMLS memory storage does not erase them. Allow neither core dumps nor unencrypted swap.
-- No vault, no durable application history, no resynchronisation after retention loss, no built-in TLS transport. The storage format is not a public interchange format.
+- No vault, no durable application history, no resynchronisation after retention loss. The storage format is not a public interchange format.
