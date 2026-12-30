@@ -293,16 +293,21 @@ fn the_deposit_of_a_newcomer_is_no_channel() {
     let (desk, away) = (TestDesk::default(), Arc::default());
     let agent = Machine { crowd: crowd.clone(), setup, desk, away };
     let (g, me) = (&crowd.g, std::slice::from_ref(&agent.setup.device));
-    let make = |first: &[u8]| {
-        let log = g.world.channel(&g.admin.id, Audience::Members, me).unwrap();
+    let make = |audience, first: &[u8]| {
+        let log = g.world.channel(&g.admin.id, audience, me).unwrap();
         let (cites, payload) = (Chain::start(&log).position(), first.to_vec().try_into().unwrap());
         g.world.post(&g.admin.id, &log, &g.world.append(Kind::Join, cites, payload)).unwrap();
         log
     };
-    let deposit = make(br#"{"kind":"person"}"#);
-    // The relay lists the logs in their order: once this one was looked at, so was the other.
-    let frame = std::iter::repeat_with(|| make(b"\0\0")).find(|log| *log > deposit).unwrap();
-    agent.run(|_| until("the other log", || stores(state.path(), &frame) == 1));
+    let deposit = make(Audience::Members, br#"{"kind":"person"}"#);
+    // Anyone could write that in a public channel, which stays one.
+    let public = make(Audience::Organisation, br#"{"kind":"person"}"#);
+    // The relay lists the logs in their order: once this one was looked at, so was the first.
+    let mut frames = std::iter::repeat_with(|| make(Audience::Members, b"\0\0"));
+    let frame = frames.find(|log| *log > deposit).unwrap();
+    agent.run(|_| {
+        until("the others", || [&public, &frame].iter().all(|log| stores(state.path(), log) == 1));
+    });
     assert_eq!(stores(state.path(), &deposit), 0);
     let entries = |log| g.world.page(&g.admin.id, log, 0).unwrap().len();
     assert_eq!([entries(&deposit), entries(&frame)], [1, 1]);

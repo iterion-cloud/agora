@@ -150,11 +150,20 @@ badly. The rest is told at once.
   anything else. The notes that waited in a closed channel are given back first.
 - **These words are those of the program.** Neither the text of a refusal nor a name goes in them.
 - **`Keeper::decide` does what only the owner decides**: `Forget` what the relay announced and does not
-  show, or `Skip` an entry. See [the client](client.md#reading).
+  show, `Skip` an entry, or go by the `Directory` that they approved. See
+  [the client](client.md#reading).
+- **When two directories exist, or the relay shows less of it, a channel goes on being read and nothing
+  leaves.** The words give the line and the digest of both. The owner compares them with the holder of
+  the organisation's key and gives the right point. The daemon then reads the directory again from its
+  first line, unless the one it has goes by that point, and changes nothing when the relay does not show
+  it. Every channel shares the new one, and each asks for its own decision. What was written under the
+  other one is given back to the desk.
 - A note given back to the desk may still come: the desk then hears `Sent`. Once, a member may have
   read it and this device never will: when the relay put it twice where this device had already read.
   The [message identifier](message.md) tells readers that it is the same one.
-- **`Keeper::invite` lets devices in.** The turns that follow post the change and its welcome. Nobody
+- **`Keeper::invite` lets devices in.** The turns that follow post the change and its welcome. When
+  one of them is revoked first, that welcome does not leave: the keeper takes the others out again,
+  since they can read nothing. **Call it again with the same list until it answers nothing.** Nobody
   calls it yet: whom to let in is for the [policy](policy.md) and the owner.
 - **A member whose welcome never came is not taken out by itself**: it may only have asked between the
   change and its welcome. See [letting others in](client.md#letting-others-in).
@@ -173,7 +182,7 @@ directory, makes the way to the relay from the token, and calls `Control::stop` 
 | In the folder of the agent | |
 |---|---|
 | `vault/` | The secrets, and the key of every store below |
-| `directory/<log>/` | The lines as the relay gave them twice alike, one file for each reading. They are checked again at each start |
+| `directory/<log>/` | The lines as the relay gave them twice alike, one file for each reading. They are checked again at each start. A directory that the owner approved in the place of another one starts a new series, and the former files stay |
 | `arrivals/` | The key packages by which others let this device in |
 | `channels/<log>/<n>/` | One store for each time that this device came in. The last one serves |
 
@@ -181,8 +190,9 @@ directory, makes the way to the relay from the token, and calls `Control::stop` 
   wait names 256 logs at most. Beyond that, each wait takes another part of them. A channel that is
   new here is read every 5 seconds until a wait names it.
 - **Every minute, one thread looks for new channels**, and in each one for a welcome. A channel that
-  has not moved is not read again. A log whose first entry is a `join` that starts with `{` is the
-  deposit of a newcomer, and no channel: nothing is read there after that entry, nor posted. It publishes key packages at the start, then every day.
+  has not moved is not read again. A log for `members` whose first entry is a `join` that
+  starts with `{` is the deposit of a newcomer, and no channel: nothing is read there after that entry,
+  nor posted. An empty log is neither yet. It publishes key packages at the start, then every day.
 - **A machine that slept reads everything again**: two clocks are compared, and one of them stops
   meanwhile.
 - `Control::stir` gives the desk what it calls to wake the keeper of a channel, and that returns at

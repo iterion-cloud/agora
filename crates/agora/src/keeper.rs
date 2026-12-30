@@ -62,6 +62,9 @@ pub enum Next {
 pub enum Decision {
     /// What the relay announced and does not show was false: believe it again.
     Forget,
+    /// The directory that goes up to this point is the right one, whatever this device or this
+    /// channel went by. Whoever was revoked only in the lines that go can read again.
+    Directory(Point),
     /// Go past the entry that stops this device, unread. It is final.
     Skip(EntryNumber),
 }
@@ -78,6 +81,8 @@ enum Halt {
     TooLarge,
     /// The relay gave an entry a number that had served.
     Misplaced,
+    /// The same of a change that can no longer be sent.
+    Astray,
     /// The log is closed, and read to its end.
     Closed,
 }
@@ -138,6 +143,17 @@ const REVOKED: &str = "this device was revoked";
 const STORE: &str = "this device cannot read or write what it keeps on its disk";
 const TWO: &str = "two directories of the organisation exist, or a member lies";
 
+/// Why a request leaves no more, as `flush_one` says it.
+#[derive(Clone, Copy)]
+enum Refused {
+    /// The relay will never take it.
+    Code(Code),
+    /// The relay put it in the wrong place.
+    Misplaced,
+    /// It was made for another directory, or for a device that is out.
+    Outdated,
+}
+
 /// `machine` is this device, with the key that signs its entries.
 pub struct Keeper<'a> {
     machine: &'a Machine,
@@ -151,9 +167,10 @@ pub struct Keeper<'a> {
     misses: u32,
     /// When to announce or remove.
     due: Option<Instant>,
-    /// What the relay will never take, or what it put in the wrong place when no code is
-    /// there. To let go once the log is read.
-    refused: Option<(RequestId, Option<Code>)>,
+    /// To let go once the log is read.
+    refused: Option<(RequestId, Refused)>,
+    /// A change that others may have read where this device never will.
+    misplaced: Option<RequestId>,
     /// The relay said that the log is closed. The next turn makes sure of it.
     doubts: bool,
     /// The desk had the last turn send nothing.
@@ -174,6 +191,7 @@ impl<'a> Keeper<'a> {
             misses: 0,
             due: None,
             refused: None,
+            misplaced: None,
             doubts: false,
             held: false,
             ahead: BTreeSet::new(),
@@ -245,12 +263,28 @@ impl<'a> Keeper<'a> {
     }
 
     /// The owner has decided. An error means that nothing changed.
-    pub fn decide(&mut self, desk: &dyn Desk, decision: Decision) -> Result<(), Error> {
+    pub fn decide(
+        &mut self,
+        t: &impl Transport,
+        desk: &dyn Desk,
+        decision: Decision,
+    ) -> Result<(), Error> {
         self.open()?;
         let ledger = self.follow.ledger();
         let client = self.client.as_mut().ok_or(Error::Reopen)?;
         match decision {
             Decision::Forget => client.forget(),
+            Decision::Directory(to) => {
+                self.follow.change(t, to).map_err(|why| match why {
+                    follow::Error::Relay(why) => why,
+                    follow::Error::Store(why) => why.into(),
+                    // The relay does not show it.
+                    follow::Error::Less | follow::Error::Damaged => {
+                        group::Error::Directory(Sight::Ahead).into()
+                    }
+                })?;
+                client.change_directory(to)
+            }
             Decision::Skip(number) => {
                 let entry = client.oldest()?.filter(|entry| entry.number == number);
                 let entry = entry.ok_or(Error::NotWaiting)?;
@@ -274,10 +308,12 @@ impl<'a> Keeper<'a> {
     ) -> Result<Option<RequestId>, Error> {
         self.open()?;
         let ledger = self.follow.ledger();
-        let (id, snapshot) = (identity(self.machine), newest(&ledger)?);
+        let (id, snapshot) = (identity(self.machine), Snapshot::last(&ledger)?);
         let client = self.client.as_mut().ok_or(Error::Reopen)?;
         let there: BTreeSet<_> = client.members()?.into_iter().collect();
-        let missing: Vec<_> = to.iter().filter(|to| !there.contains(to)).cloned().collect();
+        // Each once, however often the list names it.
+        let missing: BTreeSet<_> = to.iter().filter(|to| !there.contains(to)).cloned().collect();
+        let missing: Vec<_> = missing.into_iter().collect();
         if missing.is_empty() {
             return Ok(None);
         }
@@ -347,7 +383,7 @@ impl<'a> Keeper<'a> {
             return Err(Halt::Closed);
         }
 
-        let (id, snapshot) = (identity(self.machine), newest(&ledger)?);
+        let (id, snapshot) = (identity(self.machine), Snapshot::last(&ledger)?);
         let client = self.client.as_mut().ok_or(Error::Reopen)?;
         // Nobody else can make it, and those it lets in cannot read before.
         client.welcome(&id, snapshot)?;
@@ -360,6 +396,15 @@ impl<'a> Keeper<'a> {
         let (mut wait, mut more) = (REREAD, progress == Progress::More);
         if line.is_none() && shut_out.is_none() {
             self.due = None;
+            if client.waiting_change()?.is_none()
+                && let Some(device) = client.unwelcomed()?.first()
+            {
+                match client.remove(&id, snapshot, device) {
+                    // A device of an administrator does it, once this one asks.
+                    Ok(_) | Err(Error::Group(group::Error::Rejected(_))) => (),
+                    Err(other) => return Err(other.into()),
+                }
+            }
             self.held = false;
             match self.obey(desk, &ledger)? {
                 Obeyed::Done => (),
@@ -446,21 +491,24 @@ impl<'a> Keeper<'a> {
     /// The log was read since the relay refused this for good: it has it, or never will.
     fn let_go(&mut self) -> Result<(), Halt> {
         let client = self.client.as_mut().ok_or(Error::Reopen)?;
-        let Some((request, code)) = self.refused.take() else { return Ok(()) };
-        match client.withdraw(&request) {
-            Err(Error::NotWaiting) => return Ok(()),
+        let Some((request, why)) = self.refused.take() else { return Ok(()) };
+        match (client.withdraw(&request), why) {
+            (Err(Error::NotWaiting), _) => return Ok(()),
+            // The directory was read further since: it may leave after all.
+            (Err(Error::NotRefused), Refused::Outdated) => return Ok(()),
             // The others may read it where this device will never see it.
-            Err(Error::NotRefused) if code.is_none() => match client.abandon(&request) {
+            (Err(Error::NotRefused), Refused::Misplaced) => match client.abandon(&request) {
+                Ok(()) => (),
                 // A change stays: its author would be cut off if it counted.
-                Ok(()) | Err(Error::NotRefused) => (),
+                Err(Error::NotRefused) => self.misplaced = Some(request),
                 Err(other) => return Err(other.into()),
             },
-            done => done?,
+            (done, _) => done?,
         }
-        match code {
-            None => Err(Halt::Misplaced),
-            Some(Code::LogClosed) => Ok(()),
-            Some(_) => Err(Halt::TooLarge),
+        match why {
+            Refused::Outdated | Refused::Code(Code::LogClosed) => Ok(()),
+            Refused::Misplaced => Err(Halt::Misplaced),
+            Refused::Code(_) => Err(Halt::TooLarge),
         }
     }
 
@@ -476,7 +524,7 @@ impl<'a> Keeper<'a> {
 
     /// Follow the orders of the desk.
     fn obey(&mut self, desk: &dyn Desk, ledger: &Ledger) -> Result<Obeyed, Halt> {
-        let (id, snapshot) = (identity(self.machine), newest(ledger)?);
+        let (id, snapshot) = (identity(self.machine), Snapshot::last(ledger)?);
         for _ in 0..ORDERS {
             let log = &self.place.log;
             let client = self.client.as_mut().ok_or(Error::Reopen)?;
@@ -527,11 +575,20 @@ impl<'a> Keeper<'a> {
                 Err(Error::Refused(why)) if why.error_code == Code::StaleNote => return Ok(true),
                 Err(Error::Declined(request, code)) => {
                     self.doubts |= code == Code::LogClosed;
-                    self.refused = Some((request, Some(code)));
+                    self.refused = Some((request, Refused::Code(code)));
                     return Ok(true);
                 }
                 Err(Error::Misplaced(request)) => {
-                    self.refused = Some((request, None));
+                    self.refused = Some((request, Refused::Misplaced));
+                    return Ok(true);
+                }
+                Err(Error::OtherDirectory(request))
+                    if self.misplaced.as_ref() == Some(&request) =>
+                {
+                    return Err(Halt::Astray);
+                }
+                Err(Error::OtherDirectory(request) | Error::Unwelcome(request)) => {
+                    self.refused = Some((request, Refused::Outdated));
                     return Ok(true);
                 }
                 Err(other) => other,
@@ -563,6 +620,9 @@ impl<'a> Keeper<'a> {
             }
             Halt::Behind => later(Paused("the relay shows less of this channel than it did")),
             Halt::TooLarge => now(Paused("the relay does not take an entry of that size")),
+            Halt::Astray => now(Paused(
+                "a change of this device may count for the others: it has to come back as a new one",
+            )),
             Halt::Closed => now(Over("this channel was closed: nobody can write there any more")),
             Halt::Misplaced => {
                 now(Paused("the relay gave an entry a number that had already served"))
@@ -570,8 +630,20 @@ impl<'a> Keeper<'a> {
         }
     }
 
-    /// Which entry stops this device, so that its owner can look at it.
+    /// What the owner has to compare: the entry that stops this device, or the two directories.
     fn locate(&self, halt: &Halt, why: &str) -> String {
+        let mut why = why.to_owned();
+        if let Halt::Client(Error::Group(e) | Error::Stopped(e)) = halt
+            && let group::Error::OlderDirectory | group::Error::Directory(Sight::Another { .. }) = e
+            && let Some(Ok(kept)) = self.client.as_ref().map(Client::directory)
+        {
+            let mine = self.follow.ledger().position();
+            let (n, digest, m, other) = (mine.number.get(), mine.digest, kept.number, kept.digest);
+            why = format!(
+                "{why}. This device read line {n}, {digest}. The channel goes by line {}, {other}",
+                m.get()
+            );
+        }
         let stops = matches!(halt, Halt::Client(Error::Stopped(_)) | Halt::NoSuchLine);
         let client = self.client.as_ref().filter(|_| stops);
         match client.and_then(|client| client.oldest().ok().flatten()) {
@@ -579,7 +651,7 @@ impl<'a> Keeper<'a> {
                 let device = &entry.device.as_str()[..8];
                 format!("{why} (entry {}, of the device {device})", entry.number.get())
             }
-            None => why.to_owned(),
+            None => why,
         }
     }
 }
@@ -623,6 +695,8 @@ fn of_client(e: &Error) -> Told {
         | Error::Stale(_)
         | Error::Declined(..)
         | Error::Misplaced(_)
+        | Error::OtherDirectory(_)
+        | Error::Unwelcome(_)
         | Error::Pending
         | Error::NotTaken(_)
         | Error::TooLarge => later(Paused(LOST)),
@@ -689,15 +763,6 @@ fn is_for_good(e: &Error) -> bool {
 
 pub(crate) fn identity(machine: &Machine) -> Identity<'_> {
     Identity { device: &machine.id, pair: &machine.key }
-}
-
-/// The directory as far as it was read.
-fn newest(ledger: &Ledger) -> Result<Snapshot<'_>, group::Error> {
-    let position = ledger.position();
-    // An empty one lets nobody in.
-    let number = EntryNumber::try_from(position.number.get())
-        .map_err(|_| group::Error::Directory(Sight::There))?;
-    Snapshot::new(ledger, Point { number, digest: position.digest })
 }
 
 fn in_room<T>(

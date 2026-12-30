@@ -99,8 +99,37 @@ fn it_never_gets_shorter() {
     let mut ledger = g.ledger.clone();
     revoke(&g, &mut ledger, &g.machine.id);
     open(&g, &root).unwrap().read(&way).unwrap();
-    fs::remove_file(root.join(g.log.as_str()).join(format!("{:016}", 1))).unwrap();
+    fs::remove_file(root.join(g.log.as_str()).join("0-1")).unwrap();
     assert!(matches!(open(&g, &root), Err(Error::Damaged)));
+}
+
+/// The relay showed something else, twice alike, before it told the truth.
+#[test]
+fn the_right_directory_takes_the_place_of_a_false_one() {
+    let g = Grown::new();
+    let (root, way) = (root(), Way::new(&g, &g.member.id, &g.log));
+    let follow = open(&g, &root).unwrap();
+    twist(&way, |page| {
+        if let Some(Slot::Entry(entry)) = page.entries.get_mut(2) {
+            entry.time = 1u8.into();
+        }
+    });
+    let wrong = follow.read(&way).unwrap().position();
+    let right = Grown::point(&g.ledger);
+    // As long as the relay does not show it, nothing changes.
+    assert!(matches!(follow.change(&way, right), Err(Error::Less)));
+    way.heal();
+    assert_eq!(follow.read(&way).unwrap().position(), wrong);
+    assert_eq!(follow.change(&way, right).unwrap().position(), g.ledger.position());
+    // One that holds already is not read again.
+    way.asked.borrow_mut().clear();
+    follow.change(&way, right).unwrap();
+    assert_eq!(way.asked.borrow().len(), 2);
+    let mut ledger = g.ledger.clone();
+    revoke(&g, &mut ledger, &g.machine.id);
+    follow.read(&way).unwrap();
+    drop(follow);
+    assert_eq!(open(&g, &root).unwrap().ledger().position(), ledger.position());
 }
 
 /// While one keeper asks, another reads further.

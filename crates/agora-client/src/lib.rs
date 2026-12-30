@@ -746,12 +746,19 @@ impl Client {
             state.capture(&p, &group)?;
             state.invitations.lost(request, None);
         }
+        self.let_go(&mut state, at)?;
+        self.store.commit(&state)
+    }
+    fn let_go(&self, state: &mut State, at: usize) -> Result<(), Error> {
         if state.outbox[at].is(Kind::Welcome) {
-            let devices = self.lets_in(&state.outbox[at].append)?;
+            let mut devices = self.lets_in(&state.outbox[at].append)?;
+            // One that is out already may come in again by another change.
+            let there: Vec<_> = state.load(&self.log)?.1.members().collect();
+            devices.retain(|device| there.contains(device));
             state.invitations.unwelcome(devices);
         }
         state.outbox.remove(at);
-        self.store.commit(&state)
+        Ok(())
     }
     /// Never send this note again, whatever the relay said of it. It may be in the
     /// log already. A change is not given up: its author would be cut off. The
@@ -766,11 +773,7 @@ impl Client {
             state.given_up.push(digest(&state.outbox[at].append)?);
             state.dropped.push(request.clone());
         }
-        if state.outbox[at].is(Kind::Welcome) {
-            let devices = self.lets_in(&state.outbox[at].append)?;
-            state.invitations.unwelcome(devices);
-        }
-        state.outbox.remove(at);
+        self.let_go(&mut state, at)?;
         self.store.commit(&state)
     }
     /// Fetch the entries after the last one settled, and keep them. The relay must give

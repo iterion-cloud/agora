@@ -16,6 +16,7 @@ use agora::{
 use agora_client::Client;
 use agora_contract::{
     directory::Target,
+    frame::Point,
     ids::{DeviceId, RequestId},
     policy::Writers,
     relay::{Kind, Page, Slot},
@@ -353,7 +354,7 @@ fn what_the_relay_announced_and_does_not_show_waits_for_the_owner() {
     bob.settle();
     assert_eq!(bob.desk.book().drafts[1].state, State::Ready);
     let keeper = bob.keeper.as_mut().unwrap();
-    keeper.decide(&bob.desk, Decision::Forget).unwrap();
+    keeper.decide(&bob.way, &bob.desk, Decision::Forget).unwrap();
     assert_eq!(bob.settle(), Next::Wait(REREAD));
     assert!(bob.desk.book().is_done() && follows(&bob));
 }
@@ -605,6 +606,174 @@ fn nothing_leaves_before_the_desk_has_judged_it_all() {
     assert_eq!(bob.way.posts(), 70);
 }
 
+/// The relay shows this device another last line of the directory, and always the same one.
+fn mislead(player: &Player) {
+    let last = player.way.g.reader(player.device()).position().number;
+    let twist = move |page: &mut Page| {
+        for slot in &mut page.entries {
+            if let Slot::Entry(entry) = slot
+                && last == entry.number.into()
+            {
+                entry.time = 1u8.into();
+            }
+        }
+    };
+    *player.way.pages.borrow_mut() = Some((player.way.g.log.clone(), Box::new(twist)));
+}
+/// It hides the last line.
+fn hide(player: &Player) {
+    let last = player.way.g.reader(player.device()).position().number;
+    let twist = move |page: &mut Page| {
+        page.entries.retain(|slot| last != slot.number().into());
+        page.last = page.last.min((last.get() - 1).try_into().unwrap());
+    };
+    *player.way.pages.borrow_mut() = Some((player.way.g.log.clone(), Box::new(twist)));
+}
+fn tip(player: &Player) -> Point {
+    Grown::point(&player.way.g.reader(player.device()))
+}
+fn decide(player: &mut Player, decision: Decision) -> Result<(), agora_client::Error> {
+    player.keeper.as_mut().unwrap().decide(&player.way, &player.desk, decision)
+}
+
+#[test]
+fn the_owner_says_which_directory_is_the_right_one() {
+    let crowd = Crowd::new();
+    let [a, b] = homes(&crowd);
+    let (mut alice, mut bob) = (inside(&crowd.g, &a), inside(&crowd.g, &b));
+    alice.settle();
+    bob.settle();
+    revoke(&crowd.g, crowd.id(CAROL).device);
+    mislead(&bob);
+    let right = tip(&bob);
+    bob.desk.say("mine");
+    bob.way.refuse("POST", 503, "draining");
+    bob.turn();
+    let queued = bob.desk.book().drafts[0].state.clone();
+    assert!(matches!(queued, State::Queued(_)));
+    bob.way.heal();
+    alice.desk.say("yours");
+    alice.settle();
+    // What it had written has not left yet, and what it reads goes by another directory.
+    bob.way.refuse("POST", 503, "draining");
+    assert!(matches!(bob.settle(), Next::Wait(_)));
+    let said = bob.why();
+    assert!(said.starts_with("two directories of the organisation exist"), "{said}");
+    let mine = bob.home.follow.ledger().position();
+    assert_ne!(mine.digest, right.digest);
+    assert!(said.contains(&mine.digest.to_string()), "{said}");
+    bob.way.heal();
+    // Nobody shows this one, and nothing changes.
+    let nobody = Point { digest: mine.digest, number: common::at(1) };
+    assert!(decide(&mut bob, Decision::Directory(nobody)).is_err());
+    assert_eq!(bob.home.follow.ledger().position(), mine);
+    decide(&mut bob, Decision::Directory(right)).unwrap();
+    assert_eq!(bob.settle(), Next::Wait(REREAD));
+    assert!(follows(&bob) && bob.desk.book().is_done());
+    assert_eq!(bob.desk.book().notes(), ["yours"]);
+    alice.settle();
+    assert_eq!(alice.desk.book().notes(), ["mine"]);
+    // The first request did not leave: the others would have stopped at it.
+    let State::Queued(first) = queued else { unreachable!() };
+    let all = crowd.g.world.page(alice.device(), &a.place.log, 0).unwrap();
+    assert!(all.iter().all(|entry| entry.request != first));
+}
+
+#[test]
+fn a_directory_that_goes_back_stops_the_writing_and_not_the_reading() {
+    let crowd = Crowd::new();
+    let [a, b] = homes(&crowd);
+    let organisation = crowd.g.organisation.0.key.fingerprint();
+    let follow = Follow::open(&root(), organisation, crowd.g.log.clone()).unwrap();
+    let (mut alice, mut bob) = (inside(&crowd.g, &a), inside(&crowd.g, &b));
+    alice.settle();
+    revoke(&crowd.g, crowd.id(CAROL).device);
+    bob.settle();
+    // The folder of the directory is lost, and the relay shows less.
+    bob.keeper = Some(Keeper::new(&b.machine, &follow, b.place.clone()));
+    hide(&alice);
+    hide(&bob);
+    alice.desk.say("yours");
+    alice.settle();
+    bob.desk.say("mine");
+    let posts = bob.way.posts();
+    for _ in 0..4 {
+        assert!(matches!(bob.settle(), Next::Wait(_)));
+    }
+    let said = bob.why();
+    assert!(said.starts_with("the relay shows less of the directory"), "{said}");
+    assert_eq!(bob.desk.book().notes(), ["yours"]);
+    assert_eq!(bob.way.posts(), posts);
+    // It goes on by itself.
+    bob.way.heal();
+    bob.settle();
+    assert!(follows(&bob) && bob.desk.book().is_done());
+}
+
+/// Its change may have counted for the others, and it can no longer send it again.
+#[test]
+fn a_change_that_nobody_can_place_sends_its_author_back() {
+    let crowd = Crowd::new();
+    let [a, b] = homes(&crowd);
+    let (mut alice, mut bob) = (inside(&crowd.g, &a), inside(&crowd.g, &b));
+    alice.settle();
+    bob.settle();
+    revoke(&crowd.g, crowd.id(CAROL).device);
+    let right = tip(&alice);
+    mislead(&alice);
+    hide(&bob);
+    alice.settle();
+    let (id, target) = (alice.id(), bob.device());
+    by_hand(&mut alice, |client, at| client.remove(&id, at, target).unwrap());
+    let cited = kinds(&alice).len() as u64;
+    ["one", "two"].iter().for_each(|text| bob.desk.say(*text));
+    bob.settle();
+    *alice.way.rule.borrow_mut() = Some(Box::new(move |method, path| {
+        let answer = format!(r#"{{"number":{},"time":1}}"#, cited + 1);
+        (method == "POST" && path.ends_with("/entries")).then_some((200, answer))
+    }));
+    alice.settle();
+    assert_eq!(alice.why(), "the relay gave an entry a number that had already served");
+    alice.way.heal();
+    decide(&mut alice, Decision::Directory(right)).unwrap();
+    let posts = alice.way.posts();
+    assert!(matches!(alice.settle(), Next::Wait(_)));
+    let said = alice.why();
+    assert!(said.starts_with("a change of this device may count for the others"), "{said}");
+    assert_eq!(alice.way.posts(), posts);
+}
+
+/// One of those that a change lets in is revoked before their welcome leaves.
+#[test]
+fn a_welcome_that_may_not_leave_is_made_again_for_the_others() {
+    let crowd = Crowd::new();
+    let [a, _b] = homes(&crowd);
+    let others = [AGENT, CAROL].map(|who| Home::new(&crowd, who, &a.place.log));
+    let mut alice = inside(&crowd.g, &a);
+    let [mut agent, mut carol] = others.each_ref().map(|home| Player::outside(&crowd.g, home));
+    alice.settle();
+    // The list may name one twice.
+    let to = [agent.device(), carol.device(), carol.device()].map(Clone::clone);
+    let invite = |alice: &mut Player, to: &[DeviceId]| {
+        alice.keeper.as_mut().unwrap().invite(&alice.way, to).unwrap().unwrap();
+    };
+    invite(&mut alice, &to);
+    alice.turn();
+    assert_eq!(kinds(&alice).last(), Some(&Kind::Change));
+    revoke(&crowd.g, agent.device());
+    (0..5).for_each(|_| _ = alice.later());
+    assert!(!kinds(&alice)[3..].contains(&Kind::Welcome), "{:?}", kinds(&alice));
+    // The other one read nothing: it is out too, and can be invited again.
+    let members = alice.desk.book().members.clone();
+    assert!(to.iter().all(|device| !members.contains(device)));
+    assert!(follows(&alice));
+    invite(&mut alice, &to[1..]);
+    alice.settle();
+    carol.knock();
+    agent.knock();
+    assert!(carol.keeper.is_some() && agent.keeper.is_none());
+}
+
 /// Between two turns, without a word to the relay.
 #[test]
 fn the_desk_is_asked_again_with_time() {
@@ -729,8 +898,8 @@ fn a_device_that_missed_a_change_tells_its_owner_and_can_go_past_an_entry() {
     assert!(said.contains(&format!("(entry {entry}, of the device ")), "{said}");
     let keeper = alice.keeper.as_mut().unwrap();
     let wrong = Decision::Skip(common::at(entry + 1));
-    assert!(keeper.decide(&alice.desk, wrong).is_err());
-    keeper.decide(&alice.desk, Decision::Skip(common::at(entry))).unwrap();
+    assert!(keeper.decide(&alice.way, &alice.desk, wrong).is_err());
+    keeper.decide(&alice.way, &alice.desk, Decision::Skip(common::at(entry))).unwrap();
     assert_eq!(alice.desk.book().heard.last().unwrap(), &(entry, Heard::Nothing));
     alice.way.heal();
     alice.settle();
@@ -791,13 +960,15 @@ impl Story<'_> {
             8 => player.way.dies.set(Some(bench::death(dice, 12))),
             9 if dice.roll(3) == 0 => player.restart(),
             10 => {
-                let who = [AGENT_AT, CAROL_AT][dice.roll(2) as usize];
-                let to = [self.players[who].device().clone()];
+                let who =
+                    [&[AGENT_AT][..], &[CAROL_AT], &[AGENT_AT, CAROL_AT]][dice.roll(3) as usize];
+                let to: Vec<_> =
+                    who.iter().map(|who| self.players[*who].device().clone()).collect();
                 let alice = &mut self.players[0];
                 if let Some(keeper) = &mut alice.keeper
                     && keeper.invite(&alice.way, &to).is_ok_and(|sent| sent.is_some())
                 {
-                    self.invited.push(who);
+                    self.invited.extend(who);
                 }
             }
             11 if step > 12 && self.revoked.len() < 2 && dice.roll(2) == 0 => {
@@ -836,14 +1007,21 @@ impl Story<'_> {
         }
         let mut quiet = 0;
         for _ in 0..40 {
-            let mut still = true;
+            let revoked = &self.revoked;
+            let wanted = self.invited.iter().filter(|who| !revoked.contains(who));
+            let wanted: Vec<_> = wanted.map(|who| self.players[*who].device().clone()).collect();
+            // Whoever invites goes through the list until nobody is missing.
+            let alice = &mut self.players[0];
+            let asked = alice.keeper.as_mut().unwrap().invite(&alice.way, &wanted);
+            let mut still = matches!(asked, Ok(None));
+            self.trace.push(format!("0 invites {wanted:?}: {asked:?}"));
             for (who, player) in self.players.iter_mut().enumerate() {
                 let before = player.desk.book().trace.len();
                 let next = player.later();
                 self.trace.push(format!("{who} rests, {next:?}, {:?}", player.standing()));
                 if player.standing() == Some(Standing::Paused(BEHIND.to_owned())) {
                     let keeper = player.keeper.as_mut().unwrap();
-                    keeper.decide(&player.desk, Decision::Forget).unwrap();
+                    keeper.decide(&player.way, &player.desk, Decision::Forget).unwrap();
                 }
                 // A member that has someone to take out waits for less.
                 let done = next == Next::Wait(REREAD) && follows(player);
@@ -858,8 +1036,6 @@ impl Story<'_> {
         panic!("it never ends well");
     }
     fn check(&self) {
-        // A welcome that the relay refused for good is not made again.
-        let unwelcome = self.victim == 0 && !self.told.is_on_a_page();
         let room = self.players[0].desk.book().members.clone();
         let refused = matches!(self.told, Lie::Acknowledged | Lie::TooLarge | Lie::Closed);
         for (who, player) in self.players.iter().enumerate() {
@@ -867,7 +1043,7 @@ impl Story<'_> {
             let book = player.desk.book();
             let member = room.contains(player.device());
             assert!(!member || !self.revoked.contains(&who), "{who} is still there");
-            assert_eq!(member, player.keeper.is_some() || (member && unwelcome), "{who}");
+            assert_eq!(member, player.keeper.is_some(), "{who}");
             assert!(book.refused.is_empty(), "{who} speaks of a channel that is over");
             if player.keeper.is_some() {
                 assert!(book.is_done(), "{who} still has something to say");

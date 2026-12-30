@@ -113,7 +113,7 @@ Each step can be started again from the list, after a crash or after someone els
 
 `asking` names the devices that posted a request to come in, and that the directory given does not revoke. Whether to let them in is for the [policy](policy.md) and the owner. Several members see the same request, so wait up to 10 seconds, drawn at random, before you `take`.
 
-**A device whose welcome never came is a member that reads nothing.** It happens when the device that let it in was lost or removed too early, or when a welcome is given up by `withdraw` or `abandon`. The members only see one more member. Then:
+**A device whose welcome never came is a member that reads nothing.** It happens when the device that let it in was lost or removed too early, or when a welcome is given up by `withdraw` or `abandon`. The members only see one more member. `unwelcomed` names those whose welcome this very device gave up: `remove` them at once, without waiting for them to ask. For the others:
 
 1. The device asks, and its request counts for nothing, as `Worthless(Invitation)`: it is in the group already.
 2. **Read on for a while.** A device often asks between the change and its welcome: it could not write in the log before `take` put its account on the list. If a welcome follows the request, all is well.

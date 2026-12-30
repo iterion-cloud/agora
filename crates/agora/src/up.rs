@@ -10,7 +10,7 @@ use agora_awslc::AwsLc;
 use agora_client::{Arrival, Arrivals, Client, Error, Transport, logs, twice};
 use agora_contract::{
     ids::{DeviceId, Digest, LogId, Number},
-    relay::{Kind, Progress, Ready, Slot, WAIT_LOGS, Wait},
+    relay::{Audience, Entry, Kind, Log, Progress, Ready, Slot, WAIT_LOGS, Wait},
 };
 use agora_core::{
     directory::Sight,
@@ -497,6 +497,12 @@ impl<T: Relay> Door<'_, '_, T> {
     fn decide(&mut self, log: &LogId, decision: Decision) -> Result<(), Error> {
         self.tried.remove(log);
         match (decision, &mut self.arrivals) {
+            (Decision::Directory(to), _) => match self.ways.follow.change(self.ways.relay, to) {
+                Ok(_) => Ok(()),
+                Err(follow::Error::Relay(why)) => Err(why),
+                Err(follow::Error::Store(why)) => Err(why.into()),
+                Err(_) => Err(Error::NotWaiting),
+            },
             (Decision::Skip(number), Some(arrivals)) => arrivals.skip(log, number),
             _ => Err(Error::NotWaiting),
         }
@@ -532,7 +538,7 @@ impl<T: Relay> Door<'_, '_, T> {
             {
                 continue;
             }
-            let found = match self.is_channel(&one.log) {
+            let found = match self.is_channel(&one) {
                 Ok(false) => {
                     if !self.channels.contains_key(&one.log) {
                         // Its first entry will tell.
@@ -566,15 +572,19 @@ impl<T: Relay> Door<'_, '_, T> {
 
     /// Whether this log is, or may become, a channel. In the one of a deposit, that a newcomer
     /// makes to be let in the directory, nobody is let in and nothing is posted.
-    fn is_channel(&mut self, log: &LogId) -> Result<bool, Down> {
+    /// Anyone can write first in a public log: that makes no deposit of it.
+    fn is_channel(&mut self, one: &Log) -> Result<bool, Down> {
+        let log = &one.log;
         if let Some(known) = self.channels.get(log) {
             return Ok(*known);
         }
         let first = twice(self.ways.relay, log, Number::default())?.0.into_iter().next();
         // Empty, or not twice the same: the next round looks again.
         let Some(first) = first else { return Ok(false) };
-        let deposit = matches!(&first, Slot::Entry(entry)
-            if entry.kind == Kind::Join && entry.payload.as_bytes().starts_with(b"{"));
+        let asks =
+            |entry: &Entry| entry.kind == Kind::Join && entry.payload.as_bytes().starts_with(b"{");
+        let asks = matches!(&first, Slot::Entry(entry) if asks(entry));
+        let deposit = asks && one.audience == Audience::Members;
         self.channels.insert(log.clone(), !deposit);
         Ok(!deposit)
     }
@@ -678,7 +688,7 @@ fn keep<T: Relay>(ways: Ways<'_, T>, bell: &Bell, mut keeper: Keeper<'_>, rest: 
         let quiet = !rung.news && rung.asked.is_empty() && Instant::now() < next;
         for (_, decision, answer) in rung.asked {
             // Whoever asked may be gone.
-            _ = answer.send(keeper.decide(ways.desk, decision));
+            _ = answer.send(keeper.decide(ways.relay, ways.desk, decision));
         }
         // The turn finds the same error again, and tells it.
         if quiet && !keeper.is_asked(ways.desk).unwrap_or(true) {
