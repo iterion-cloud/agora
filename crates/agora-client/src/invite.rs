@@ -94,8 +94,7 @@ impl Client {
         snapshot: Snapshot<'_>,
         to: &DeviceId,
     ) -> Result<(), Error> {
-        let mut state = self.ready(id, snapshot)?;
-        let (p, group) = state.load(&self.log)?;
+        let (mut state, p, group) = self.ready(id, snapshot)?;
         // Before a package is spent.
         group.may_invite(id, snapshot, to)?;
         let check =
@@ -160,11 +159,10 @@ impl Client {
         snapshot: Snapshot<'_>,
         to: &[DeviceId],
     ) -> Result<RequestId, Error> {
-        let mut state = self.ready(id, snapshot)?;
+        let (mut state, p, mut group) = self.ready(id, snapshot)?;
         if state.invitations.staged.is_some() {
             return Err(Error::Pending);
         }
-        let (p, mut group) = state.load(&self.log)?;
         let mut packages = vec![];
         for device in to {
             let taken = state.invitations.taken.iter().find(|taking| taking.device == *device);
@@ -186,7 +184,7 @@ impl Client {
         }
         let request = append.request.clone();
         state.invitations.staged = Some(Staged { request, to: to.to_vec(), welcome, change: None });
-        self.keep(state, append, &p, &group)
+        self.keep(state, snapshot, append, &p, &group)
     }
     /// Sign the welcome of the last invitation, once `consume` settled its change, and keep
     /// it until the log shows it. Nothing when none is owed. The same one is given again.
@@ -195,7 +193,7 @@ impl Client {
         id: &Identity<'_>,
         snapshot: Snapshot<'_>,
     ) -> Result<Option<RequestId>, Error> {
-        let mut state = self.ready(id, snapshot)?;
+        let (mut state, p, group) = self.ready(id, snapshot)?;
         if let Some(out) = state.outbox.iter().find(|out| out.is(Kind::Welcome)) {
             return Ok(Some(out.append.request.clone()));
         }
@@ -206,8 +204,7 @@ impl Client {
         };
         let detail = Detail::Welcome { to, change };
         let append = self.sign(id, snapshot, state.settled, detail, welcome)?;
-        let (p, group) = state.load(&self.log)?;
-        self.keep(state, append, &p, &group).map(Some)
+        self.keep(state, snapshot, append, &p, &group).map(Some)
     }
     /// The devices that asked to come in, and that are not in. A request that came before
     /// this device did is not among them.

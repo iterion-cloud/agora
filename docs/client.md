@@ -67,7 +67,7 @@ When a note never gets through, `abandon` gives it up whatever the relay said. I
 A device that is not in a channel has only its `Arrivals`. To come in:
 
 1. If nobody expects it, call `ask`: it signs a request, and the members see it.
-2. Read the [directory](directory.md) to its end, then call `enter`, again and again, with an empty directory and a fresh key for the new store. It sends the request, reads the log, and stops at the first welcome for this device.
+2. Read the [directory](directory.md) to its end, then call `enter`, again and again, with an empty directory and a fresh key for the new store. It sends the request, reads the log, and stops at the first welcome for this device. The new client goes by the directory that you gave, however far the change that lets this device in had read it.
 
 | `enter` answers | What to do |
 |---|---|

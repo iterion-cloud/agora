@@ -17,7 +17,7 @@ use agora_core::{
 use common::{Grown, clock, request};
 use crowd::{AGENT, CAROL, Crowd, Member};
 use openmls_traits::random::OpenMlsRand;
-use pair::{Host, Link, Pair, now, pair, revoke, root, turned};
+use pair::{Host, Link, Pair, now, only_group, pair, revoke, root, turned};
 use std::{fs, path::PathBuf};
 
 /// Alice administers, without the client. Bob has it, and lets others in.
@@ -186,6 +186,26 @@ fn an_interrupted_arrival_goes_on() {
     inside.queue(b"in").unwrap();
     inside.flush(&agent.link);
     assert_eq!(bob.read(&link).1, ["in"]);
+}
+
+/// It had read the directory further than the change that lets it in, and starts again with
+/// less of it.
+#[test]
+fn who_comes_in_keeps_how_far_it_had_read_the_directory() {
+    let crowd = Crowd::new();
+    let (_, mut bob) = start(&crowd);
+    let link = Link::new(&crowd.g, &crowd.g.member.id);
+    let mut agent = Guest::new(&crowd, AGENT, &bob.log);
+    let_in(&mut bob, &link, agent.id.device);
+    let before = agent.ledger.clone();
+    revoke(&crowd.g, &mut agent.ledger, &crowd.g.admin.id);
+    let mut inside = agent.enter();
+    let whole = std::mem::replace(&mut inside.ledger, before);
+    inside.reopen();
+    inside.read(&agent.link);
+    assert_eq!(inside.queue(b"no").map_err(only_group), Err(group::Error::OlderDirectory));
+    inside.ledger = whole;
+    assert_eq!(inside.queue(b"no").map_err(only_group), Err(group::Error::Revoked));
 }
 
 /// A page that is false once does not make a device miss its welcome.

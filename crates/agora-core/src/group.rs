@@ -10,7 +10,7 @@ use agora_contract::{
     frame::{Envelope, Point},
     ids::{DeviceId, EntryNumber, LogId, Payload},
     policy::{InForce, Invited, Rejected},
-    relay::{Append, Entry, Kind},
+    relay::{Append, Entry, Kind, Position},
 };
 use openmls::prelude::*;
 use openmls_traits::{
@@ -164,6 +164,13 @@ impl<'a> Snapshot<'a> {
             Sight::There if ledger.settled() => Ok(Self { ledger, point }),
             other => Err(Error::Directory(other)),
         }
+    }
+    /// As far as this device has read it.
+    pub fn last(ledger: &'a Ledger) -> Result<Self, Error> {
+        let Position { number, digest } = ledger.position();
+        // Nothing is read yet.
+        let number = number.get().try_into().map_err(|_| Error::Directory(Sight::Ahead))?;
+        Self::new(ledger, Point { number, digest })
     }
     pub fn point(&self) -> Point {
         self.point
@@ -555,7 +562,7 @@ impl Identity<'_> {
         log: &LogId,
         ledger: &Ledger,
         change: &Entry,
-        position: agora_contract::relay::Position,
+        position: Position,
         welcome: &Entry,
     ) -> Result<Group, Error> {
         use agora_contract::frame::Detail;

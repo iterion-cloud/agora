@@ -167,7 +167,9 @@ impl Arrivals {
                 match id.join(&p, log, ledger, &entry, at, &welcome) {
                     Ok(group) => {
                         let (p, group) = alone(p, &kept.storage, log, &group)?;
-                        let client = self.settle(root, key, log, at, p, group)?;
+                        let mut client = self.settle(root, key, log, at, p, group)?;
+                        // It may go further than the change that let this device in.
+                        client.follow(Snapshot::last(ledger)?)?;
                         if !kept.offer.last_resort {
                             state.kept.remove(i);
                         }
