@@ -36,6 +36,12 @@ impl By {
     pub(crate) fn got(&self) {
         _ = wire::send(&self.0, &GOT, Instant::now() + HAND_OVER);
     }
+
+    /// Waits until the daemon has done what it does of it, and closes the connection. The next
+    /// question then comes after, and takes no second place.
+    pub(crate) fn noted(&self) {
+        _ = wire::receive(&self.0, 0, Instant::now() + HAND_OVER);
+    }
 }
 
 /// The daemon gave no answer that can be used.

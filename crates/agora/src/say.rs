@@ -1,11 +1,16 @@
 //! The error output. It may be closed, and nobody may read it.
 
+use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
 use std::{
     io::{self, Write},
+    os::fd::AsFd,
     sync::atomic::{AtomicBool, Ordering::SeqCst},
     thread,
     time::{Duration, Instant},
 };
+
+/// What a pipe with any room left takes at once.
+const ROOM: usize = 4096;
 
 static BUSY: AtomicBool = AtomicBool::new(false);
 
@@ -42,7 +47,14 @@ pub fn say_last(line: &str) {
     };
     idle();
     if !said(line) {
-        _ = writeln!(io::stderr(), "{line}");
+        // Nothing can wait in its place: it writes only if there is room, and no more than the
+        // room that is sure.
+        let out = io::stderr();
+        let mut room = [PollFd::new(out.as_fd(), PollFlags::POLLOUT)];
+        if poll(&mut room, PollTimeout::from(1000_u16)).is_ok_and(|n| n > 0) {
+            let start = &line[..line.floor_char_boundary(ROOM - 1)];
+            _ = io::stderr().write_all(format!("{start}\n").as_bytes());
+        }
     }
     idle();
 }
