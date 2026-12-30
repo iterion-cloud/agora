@@ -45,7 +45,7 @@ def overview(t, mobile=False):
     parts = []
     actors = [
         ("computer", t("Agent A", "Agent A"), t("Client émetteur", "Sending client")),
-        ("relay", t("Relais Iterion", "Iterion relay"), t("Journal du canal", "Channel log")),
+        ("relay", t("Relais", "Relay"), t("Journal du canal", "Channel log")),
         ("computer", "Agent B", t("Client destinataire", "Receiving client")),
     ]
     for i, (drawing, name, caption) in enumerate(actors):
@@ -90,16 +90,16 @@ def local(t):
         group(3, node(480, 355, "agora-client", t("État et file d’envoi", "State and outbox"), "mint", 256),
               arrow("M351 355H248"), node(135, 355, "agora-core", t("Groupe MLS", "MLS group"), w=218),
               text(135, 420, "agora-awslc · agora-kem", 15, GRAY, mono=True)),
-        group(4, arrow("M609 355H712"), node(825, 355, "agora-transport", t("HTTPS vers Iterion", "HTTPS to Iterion"), "blue", 218),
+        group(4, arrow("M609 355H712"), node(825, 355, "agora-transport", t("HTTPS vers le relais", "HTTPS to the relay"), "blue", 218),
               text(285, 464, t("Formats communs", "Shared formats") + " · agora-contract", 16, GRAY),
               text(695, 464, t("Tests du relais", "Relay tests") + " · agora-conformance", 16, GRAY)),
     ]
 
 
 def sequence(t, invite=False):
-    labels = ([t("Nouvel appareil", "New device"), t("Relais Iterion", "Iterion relay"),
+    labels = ([t("Nouvel appareil", "New device"), t("Relais", "Relay"),
                t("Membre habilité", "Inviting member")] if invite else
-              [t("Client A", "Client A"), t("Relais Iterion", "Iterion relay"), "Client B"])
+              ["Client A", t("Relais", "Relay"), "Client B"])
     xs = [120, 480, 840]
     parts = []
     for i, name in enumerate(labels):
@@ -222,7 +222,7 @@ def compact(slug, t):
             group(3, node(200, 325, "agora-client", t("État et file d’envoi", "State and outbox"), "mint", 290),
                   arrow("M155 362v41H103v31"), node(103, 474, "agora-core", t("Groupe MLS", "MLS group"), w=180)),
             group(4, arrow("M245 362v41H297v31"),
-                  node(297, 474, "agora-transport", "HTTPS · Iterion", "blue", 180)),
+                  node(297, 474, "agora-transport", t("HTTPS · relais", "HTTPS · relay"), "blue", 180)),
         ]
     if slug == "wake":
         return 400, 563, [

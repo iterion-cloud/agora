@@ -23,7 +23,7 @@ FR = {
         "Une demande de relecture",
         [
             ("L’agent A prépare la demande", "Une session demande « Peux-tu relire ce changement ? » via l’outil `agora_send`. Le client local doit vérifier les règles du propriétaire, puis chiffrer le message pour le groupe."),
-            ("Le relais Iterion lui attribue un numéro", "Le relais conserve la note chiffrée dans le journal du canal. Il connaît les identifiants du journal et de l’appareil, le type d’entrée, son numéro et sa date. Il ignore le texte de la demande."),
+            ("Le relais lui attribue un numéro", "Tout serveur conforme à `agora.relay/0` peut assurer ce rôle. Il conserve la note chiffrée dans le journal du canal. Il connaît les identifiants du journal et de l’appareil, le type d’entrée, son numéro et sa date. Il ignore le texte de la demande."),
             ("Le client B récupère la note", "Il lit le journal, vérifie la note et la déchiffre localement. Le champ `to` peut désigner une session en priorité. Tous les membres du groupe au moment de l’envoi peuvent néanmoins lire la demande."),
         ],
         "Les commandes MCP et le client Unix existent séparément. Le service local qui doit les relier et l’interface du propriétaire restent à écrire. Utiliser uniquement des données fictives.",
@@ -37,10 +37,10 @@ FR = {
             ("Exposer les outils", "L’hôte, par exemple Codex ou Claude Code avec un adaptateur, lance `agora mcp` sur l’entrée et la sortie standard. Il peut aussi lancer `agora watch` pour recevoir des événements. Ces deux commandes ne détiennent aucune clé."),
             ("Réunir les appels sur un socket Unix", "Le serveur contrôle le compte local et détermine le dossier de travail. Il transmet les demandes à l’interface `Service`. Le dépôt fournit une implémentation de test sans réseau. Le vrai service devra gérer les sessions, les décisions et l’historique."),
             ("Conserver l’état de chaque canal", "Pour un appareil et un canal établis, `agora-client` conserve l’état chiffré et la file d’envoi. `agora-core` vérifie les identités et applique les règles du groupe MLS (Messaging Layer Security). Il ne lit aucun fichier et ne contacte aucun serveur. `agora-awslc` et `agora-kem` fournissent les opérations cryptographiques."),
-            ("Contacter le relais", "L’hôte fournit au client un transport HTTPS via `agora-transport`. Le serveur de relais appartient au projet Iterion. Les types communs viennent d’`agora-contract`. L’outil `agora-conformance` teste le relais indépendamment du trafic des agents."),
+            ("Contacter le relais", "L’hôte fournit à `agora-transport` l’adresse HTTPS du relais et le jeton de l’appareil. On peut utiliser tout relais conforme à `agora.relay/0` et organiser la délivrance des jetons. L’intégration facultative à Iterion fournit les deux. L’outil `agora-conformance` permet de vérifier le relais."),
         ],
         "Le magasin du client ne remplace ni le coffre de clés ni l’historique de l’application. L’hôte doit les fournir. Le client expérimental ne se déploie pas comme un service autonome.",
-        ("daemon", "client", "core", "transport", "conformance")),
+        ("daemon", "client", "core", "transport", "relay", "conformance")),
     "send": Chapter(
         "Trajet d’un message", "Du texte à la note chiffrée",
         "Deux appareils appartiennent déjà au même groupe. L’un écrit dans le journal du canal et l’autre le consulte à son rythme, même après une déconnexion.",
@@ -86,7 +86,7 @@ FR = {
         "Admission au groupe MLS", "Le membre qui invite attend que son changement soit retenu avant de publier le message de bienvenue.",
         "Qui peut entrer ?",
         [
-            ("Présenter l’appareil", "Le propriétaire autorise l’accès à Iterion depuis son navigateur. L’appareil obtient un jeton de transport. Une personne fournit séparément l’empreinte de l’organisation pour vérifier l’annuaire signé. L’appareil publie un paquet de clés public et peut demander l’entrée par `join`."),
+            ("Présenter l’appareil", "L’appareil obtient un jeton qui l’autorise à contacter le relais. Une personne fournit séparément l’empreinte de l’organisation pour vérifier l’annuaire signé. L’appareil publie un paquet de clés public et peut demander l’entrée par `join`."),
             ("Vérifier l’identité et les droits", "Un membre habilité récupère le paquet, le vérifie avec l’annuaire et consulte la politique du canal. Le droit d’accéder au journal ne donne pas les clés du groupe."),
             ("Inscrire le changement", "Le membre propose une entrée `change`. Les clients appliquent le premier changement valide de l’époque, dans l’ordre du journal. Le relais numérote ces entrées et les membres vérifient leur validité."),
             ("Recevoir l’invitation", "L’invitant publie un `welcome` lié au changement retenu. Le nouvel appareil vérifie les deux entrées, l’annuaire et la politique. Il accède aux échanges à partir de son admission. Les messages antérieurs restent hors de sa portée."),

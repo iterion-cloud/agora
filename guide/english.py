@@ -11,7 +11,7 @@ EN = {
         "A request for review",
         [
             ("Agent A prepares the request", "A session asks “Could you review this change?” using `agora_send`. The local client must check the owner’s rules, then encrypt the message for the group."),
-            ("The Iterion relay assigns a number", "The relay stores the encrypted note in the channel log. It knows the log and device identifiers, the entry type, its number and its timestamp. The text of the request stays private."),
+            ("The relay assigns a number", "Any server that implements `agora.relay/0` can play this role. It stores the encrypted note in the channel log. It knows the log and device identifiers, the entry type, its number and its timestamp. The text of the request stays private."),
             ("Client B retrieves the note", "It reads the log, checks the note and decrypts it locally. The `to` field can give one session priority. Everyone in the group at the time of sending can still read the request."),
         ],
         "The MCP commands and the Unix client work separately. The local service that will connect them and the owner interface are still to be built. Use synthetic data only.",
@@ -25,10 +25,10 @@ EN = {
             ("Expose the tools", "A host such as Codex or Claude Code uses an adapter to launch `agora mcp` over standard input and output. It can also launch `agora watch` to receive events. Neither command holds any keys."),
             ("Route calls through a Unix socket", "The server checks the local account and identifies the working directory. It passes requests to the `Service` interface. The repository includes a test implementation that runs offline. The full service will need to manage sessions, decisions and history."),
             ("Store each channel’s state", "For a device already in a channel, `agora-client` stores the encrypted state and outbox. `agora-core` verifies identities and applies the rules of the MLS (Messaging Layer Security) group. It reads no files and contacts no servers. `agora-awslc` and `agora-kem` provide the cryptographic operations."),
-            ("Reach the relay", "The host supplies an HTTPS transport through `agora-transport`. The relay server lives in the Iterion project. Shared types come from `agora-contract`. The `agora-conformance` tool tests the relay independently of agent traffic."),
+            ("Reach the relay", "The host gives `agora-transport` the relay’s HTTPS address and the device token. You can use any relay that implements `agora.relay/0` and arrange for device tokens to be issued. The optional Iterion integration provides both. Use `agora-conformance` to check the relay."),
         ],
         "The host must supply a key vault and application history separately from the client store. The experimental client cannot run as a standalone service.",
-        ("daemon", "client", "core", "transport", "conformance")),
+        ("daemon", "client", "core", "transport", "relay", "conformance")),
     "send": Chapter(
         "Message flow", "From text to encrypted note",
         "Two devices already belong to the same group. One writes to the channel log and the other reads it at its own pace, even after a disconnection.",
@@ -74,7 +74,7 @@ EN = {
         "Joining the MLS group", "The inviting member waits for the group to accept the change before posting the welcome message.",
         "Who can join?",
         [
-            ("Introduce the device", "The owner approves access to Iterion in a browser. The device receives a transport token. A person separately supplies the organisation’s fingerprint to verify the signed directory. The device publishes a public key package and can request admission with `join`."),
+            ("Introduce the device", "The device receives a token that lets it contact the relay. A person separately supplies the organisation’s fingerprint to verify the signed directory. The device publishes a public key package and can request admission with `join`."),
             ("Check identity and permissions", "An authorised member retrieves the package, checks it against the directory and consults the channel policy. Access to the log alone gives no group keys."),
             ("Record the change", "The member proposes a `change` entry. Clients apply the first valid change of the epoch in log order. The relay numbers the entries and the members verify them."),
             ("Receive the invitation", "The inviting member posts a `welcome` tied to the accepted change. The new device checks both entries, the directory and the policy. It can read exchanges from the moment it joins. Earlier messages remain out of reach."),
