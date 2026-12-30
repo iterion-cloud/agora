@@ -84,6 +84,7 @@ impl Group {
         snapshot: Snapshot<'_>,
     ) -> Result<Option<EntryNumber>, Error> {
         self.local(id, snapshot.ledger)?;
+        self.check_position(snapshot.point)?;
         snapshot.owner(id.device, id.pair.key.as_bytes())?;
         Ok(self.oldest_revoked(snapshot))
     }

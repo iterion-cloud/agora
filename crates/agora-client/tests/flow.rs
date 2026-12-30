@@ -7,7 +7,7 @@ use agora_awslc::AwsLc;
 use agora_client::{Error, Transport};
 use agora_contract::{
     Fields,
-    frame::Detail,
+    frame::{Detail, Frame},
     ids::{Number, Payload},
     policy::Writers,
     relay::{Chain, Code, Entry, Kind, Page, Progress, Slot},
@@ -820,7 +820,8 @@ fn a_queued_note_waits_until_the_revoked_device_is_out() {
     let client = alice.client.as_mut().unwrap();
     let removed = client.remove(&alice.id, old, &g.member.id);
     let queued = client.queue(&alice.id, old, b"no");
-    for older in [removed, queued, client.flush_one(old, &link).map(|_| note)] {
+    let announced = client.announce(&alice.id, old).map(|_| note.clone());
+    for older in [removed, queued, announced, client.flush_one(old, &link).map(|_| note)] {
         assert!(matches!(older, Err(Error::Group(group::Error::OlderDirectory))));
     }
 }
@@ -893,6 +894,8 @@ fn no_note_leaves_for_a_device_that_the_directory_revokes() {
     // The relay refuses the announcement for good.
     let refused_one = alice.announce().unwrap().unwrap();
     assert_eq!(declined(&mut alice, &link, Some((413, TOO_LARGE))), refused_one);
+    // The log may have it.
+    assert!(matches!(alice.client().withdraw(&refused_one), Err(Error::Pending)));
     alice.read(&link);
     alice.client().withdraw(&refused_one).unwrap();
     is_held(&mut alice);
@@ -914,6 +917,29 @@ fn no_note_leaves_for_a_device_that_the_directory_revokes() {
     assert_eq!(alice.read(&link).1, ["change"]);
     let left_behind = alice.flush_one(&link);
     assert!(matches!(left_behind, Err(Error::Stale(_))));
+}
+/// The log learns of each of them, the oldest line first.
+#[test]
+fn every_member_that_the_directory_revokes_is_announced() {
+    let g = Grown::new();
+    let (mut alice, mut bob) = turned(&g);
+    let link = Link::new(&g, &g.admin.id);
+    bob.invite_agent();
+    alice.read(&link);
+    let lines = [&g.machine.id, &g.member.id].map(|target| {
+        revoke(&g, &mut alice.ledger, target);
+        Grown::point(&alice.ledger).number
+    });
+    for line in lines {
+        alice.announce().unwrap().unwrap();
+        alice.flush_one(&link).unwrap().unwrap();
+        assert_eq!(alice.read(&link).1, ["revocation"]);
+        let entry = g.world.page(&g.admin.id, &alice.log, 0).unwrap().pop().unwrap();
+        let said = Frame::read(&alice.log, &entry).unwrap().header.detail;
+        assert_eq!(said, Detail::Revocation { statement: line });
+    }
+    assert_eq!(alice.announce().unwrap(), None);
+    assert_eq!(alice.client().shut_out().unwrap().len(), 2);
 }
 fn only_group(error: Error) -> group::Error {
     match error {
