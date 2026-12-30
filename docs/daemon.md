@@ -105,6 +105,88 @@ reads another `format` says which one it speaks, and the program has to be start
 `ask` is the name of a tool, or `next` with `session` and `after`. The answer is one of
 `{"done":…}`, `{"refused":…}` with a `Refusal`, `{"failed":"…"}` and `"toolong"`.
 
+## The keeper of a channel
+
+The daemon has two halves. **A keeper holds the keys of one channel**, on a thread of its own, and is
+the only one that touches its [client](client.md). The desk holds the rest, for every channel, and
+decides what leaves. They speak through `Desk`, in `crates/agora/src/room.rs`. A keeper never judges
+a text, and the desk sees no key.
+
+`Keeper::turn` does one whole turn and never sleeps:
+
+1. Read the directory to its end, before anything else: nothing else tells who was revoked.
+2. Say who let this device in, once.
+3. Read the log to its end. Each entry goes to `Desk::came` inside the transaction that settles it.
+4. Tell the desk which notes will not leave, with `Desk::dropped`.
+5. Do what the group asks: post a welcome that is owed, announce a revocation, take a device out. For
+   the last two, wait up to 10 seconds first, drawn at random, and read again. **While a member is to
+   be taken out, the desk is not asked and no note leaves.**
+6. Follow the orders of `Desk::next` until it has none, then send.
+
+It answers `Again`, `Wait` with the longest time to wait, or `Stop`. Without news, a log is read again
+after 5 minutes, and the desk is asked once a minute: what it holds back passes with time.
+
+**What stops a turn is tried again, more and more rarely, from 1 second up to 5 minutes**, or 1 minute
+when the relay does not answer. What may pass on its own is told once three turns in a row ended
+badly. The rest is told at once.
+
+| `Standing` | When |
+|---|---|
+| `Follows` | The log is read to its end |
+| `Away` | No answer, a relay that stops, or a ceiling of its rate |
+| `Paused` | The owner has something to do: the words say what stops this device, and which entry |
+| `Over` | This device was removed or revoked, or the channel is closed. The keeper ends |
+
+- **`Over` is the last word on a channel**, and only `entered` opens it again. So a keeper says it once
+  it is sure: a relay that says that a log is closed is asked twice more, and a log that this account
+  no longer sees is `Paused`. After a start, a keeper finds out again that it is over before it says
+  anything else. The notes that waited in a closed channel are given back first.
+- **These words are those of the program.** Neither the text of a refusal nor a name goes in them.
+- **`Keeper::decide` does what only the owner decides**: `Forget` what the relay announced and does not
+  show, or `Skip` an entry. See [the client](client.md#reading).
+- A note given back to the desk may still come: the desk then hears `Sent`. Once, a member may have
+  read it and this device never will: when the relay put it twice where this device had already read.
+  The [message identifier](message.md) tells readers that it is the same one.
+- **`Keeper::invite` lets devices in.** The turns that follow post the change and its welcome. Nobody
+  calls it yet: whom to let in is for the [policy](policy.md) and the owner.
+- **A member whose welcome never came is not taken out by itself**: it may only have asked between the
+  change and its welcome. See [letting others in](client.md#letting-others-in).
+- When several members write after a change that this device does not have, it says so and goes on. An
+  entry in a format of a later version counts for nothing, and is not told.
+
+### What surrounds the keepers
+
+`up` runs one agent of a machine, that is in the [directory](directory.md) already. **A process calls
+it once for each agent**, with a folder and a `Control` for each: they share nothing, and one that
+stops or fails leaves the others. It takes the way to open the
+[vault](vault.md), where enrolment left three entries: `seed`, `key` and `token`. The vault is named
+`device <identifier>`. The caller gives the fingerprint of the organisation and the log of its
+directory, makes the way to the relay from the token, and calls `Control::stop` when the system asks.
+
+| In the folder of the agent | |
+|---|---|
+| `vault/` | The secrets, and the key of every store below |
+| `directory/<log>/` | The lines as the relay gave them twice alike, one file for each reading. They are checked again at each start |
+| `arrivals/` | The key packages by which others let this device in |
+| `channels/<log>/<n>/` | One store for each time that this device came in. The last one serves |
+
+- **One thread waits for all the logs**, the directory among them: a line there wakes every keeper. A
+  wait names 256 logs at most. Beyond that, each wait takes another part of them. A channel that is
+  new here is read every 5 seconds until a wait names it.
+- **Every minute, one thread looks for new channels**, and in each one for a welcome. A channel that
+  has not moved is not read again. It publishes key packages at the start, then every day.
+- **A machine that slept reads everything again**: two clocks are compared, and one of them stops
+  meanwhile.
+- `Control::stir` gives the desk what it calls to wake the keeper of a channel, and that returns at
+  once. `Control::troubles` says what
+  keeps this machine out of a channel, or of all of them.
+- A keeper that panics is started again after a minute, or sooner with news, and its owner is told.
+- **A stop waits for the turns under way**, so for the requests that they make. The wait for news is
+  left alone: it holds nothing.
+- The stores of a channel that this device left stay on the disk, with their keys.
+- When the relay was restored, its directory is another log. The daemon does not follow it by itself:
+  the owner [compares it with a person](directory.md#after-a-restore) first.
+
 ## What is not written yet
 
 **Which sessions are open, which one a message wakes, and what a watch that begins still has to
@@ -118,3 +200,5 @@ hear.** These rules come with the daemon, in the change that also runs them.
 - A program that changes folder after it started `agora mcp` is still known by the first one.
 - On macOS, the account and the folder come from other calls of the system. That code compiles,
   and has not run yet.
+- **The half of the daemon that holds the keys was never compiled for macOS.** It is behind the
+  feature `daemon`, on by default, and the check from Linux leaves it out.

@@ -1,0 +1,930 @@
+//! What a keeper owes to its channel, one promise at a time, then histories drawn from a
+//! seed with all of it at once.
+#![cfg(feature = "daemon")]
+mod bench;
+#[path = "../../agora-core/tests/common/mod.rs"]
+mod common;
+#[path = "../../agora-client/tests/crowd/mod.rs"]
+mod crowd;
+#[path = "../../agora-client/tests/pair/mod.rs"]
+mod pair;
+use agora::{
+    follow::Follow,
+    keeper::{Decision, Keeper, Next, REREAD},
+    room::Standing,
+};
+use agora_client::Client;
+use agora_contract::{
+    directory::Target,
+    ids::{DeviceId, RequestId},
+    policy::Writers,
+    relay::{Kind, Page, Slot},
+};
+use agora_core::{directory::By, group::Snapshot};
+use bench::{BEHIND, Death, HOSTILE, Heard, Home, Player, State, homes, inside};
+use common::Grown;
+use crowd::{AGENT, CAROL, Crowd};
+use pair::{
+    Dice, changed,
+    lie::{LIES, Lie},
+    now, root,
+};
+use std::{sync::atomic::Ordering::Relaxed, time::Duration};
+
+const TEN: Duration = Duration::from_secs(10);
+
+fn revoke(g: &Grown, target: &DeviceId) {
+    let mut ledger = g.reader(&g.admin.id);
+    let by = By::Organisation(&g.organisation);
+    let line = ledger.revoke(&agora_awslc::AwsLc, &g.admin.id, by, Target::Device(target.clone()));
+    common::kept(line, &g.world, &mut ledger, &g.admin.id);
+}
+/// What the client can do and a keeper does not. It leaves with the next turn.
+fn by_hand<T>(player: &mut Player, how: impl FnOnce(&mut Client, Snapshot<'_>) -> T) -> T {
+    player.settle();
+    player.keeper = None;
+    let place = &player.home.place;
+    let device = player.device().clone();
+    let mut client = Client::open(&place.root, place.key, device, place.log.clone()).unwrap();
+    while client.pull(&player.way).unwrap() != agora_contract::relay::Progress::CaughtUp {}
+    let ledger = player.home.follow.ledger();
+    let done = how(&mut client, now(&ledger));
+    drop(client);
+    player.keeper = Some(Keeper::new(&player.home.machine, &player.home.follow, place.clone()));
+    done
+}
+fn kinds(player: &Player) -> Vec<Kind> {
+    let g = player.way.g;
+    let all = g.world.page(&g.admin.id, &player.home.place.log, 0).unwrap();
+    all.iter().map(|entry| entry.kind).collect()
+}
+fn follows(player: &Player) -> bool {
+    player.standing() == Some(Standing::Follows)
+}
+/// Alice lets this one in, up to its first turn.
+fn let_in(alice: &mut Player, to: &mut Player) {
+    alice.settle();
+    let to_device = [to.device().clone()];
+    alice.keeper.as_mut().unwrap().invite(&alice.way, &to_device).unwrap().unwrap();
+    alice.settle();
+    to.knock();
+    assert!(to.keeper.is_some(), "it stays outside");
+}
+
+#[test]
+fn what_one_says_the_other_hears_in_order() {
+    let crowd = Crowd::new();
+    let [a, b] = homes(&crowd);
+    let (mut alice, mut bob) = (inside(&crowd.g, &a), inside(&crowd.g, &b));
+    alice.desk.say("one");
+    alice.desk.say("two");
+    assert_eq!(alice.settle(), Next::Wait(REREAD));
+    bob.desk.say("three");
+    bob.settle();
+    alice.restart();
+    alice.settle();
+    assert_eq!(bob.desk.book().notes(), ["one", "two"]);
+    assert_eq!(alice.desk.book().notes(), ["three"]);
+    assert_eq!(alice.desk.book().stands, [Standing::Follows, Standing::Follows]);
+    assert!(alice.desk.book().is_done() && bob.desk.book().is_done());
+    // The room comes with the entries: its policy, and whose each device is.
+    assert_eq!(bob.desk.book().members, [a.machine.id.clone(), b.machine.id.clone()].into());
+    assert_eq!(bob.desk.book().name, "team");
+}
+
+#[test]
+fn a_revoked_device_is_taken_out_before_anything_is_said() {
+    let crowd = Crowd::new();
+    let [a, b] = homes(&crowd);
+    let (mut alice, mut bob) = (inside(&crowd.g, &a), inside(&crowd.g, &b));
+    alice.settle();
+    bob.settle();
+    let before = kinds(&alice).len();
+    revoke(&crowd.g, bob.device());
+    alice.desk.say("secret");
+    // Others may announce it too.
+    let Next::Wait(wait) = alice.settle() else { panic!("no wait") };
+    assert!(wait <= TEN);
+    assert_eq!(kinds(&alice).len(), before);
+    alice.later();
+    alice.later();
+    alice.settle();
+    assert_eq!(kinds(&alice)[before..], [Kind::Revocation, Kind::Change, Kind::Note]);
+    assert_eq!(alice.desk.book().members, [a.machine.id.clone()].into());
+    assert_eq!(bob.settle(), Next::Stop);
+    assert!(bob.desk.book().notes().is_empty());
+    assert_eq!(bob.why(), "this device was revoked");
+}
+
+#[test]
+fn members_leave_each_other_time_to_take_a_device_out() {
+    let crowd = Crowd::new();
+    let [a, b] = homes(&crowd);
+    let c = Home::new(&crowd, AGENT, &a.place.log);
+    let (mut alice, mut bob) = (inside(&crowd.g, &a), inside(&crowd.g, &b));
+    let mut agent = Player::outside(&crowd.g, &c);
+    let_in(&mut alice, &mut agent);
+    bob.settle();
+    agent.settle();
+    revoke(&crowd.g, agent.device());
+    alice.settle();
+    bob.settle();
+    // It does not wait for the others to say it.
+    assert_eq!(agent.settle(), Next::Stop);
+    assert_eq!(agent.why(), "this device was revoked");
+    // The others go on, and it starts again: what they say is not for it.
+    alice.desk.say("not for the agent");
+    agent.start();
+    assert_eq!(agent.settle(), Next::Stop);
+    assert!(agent.desk.book().refused.is_empty());
+    let before = bob.way.posts();
+    (0..3).for_each(|_| _ = alice.later());
+    (0..3).for_each(|_| _ = bob.later());
+    assert_eq!(bob.way.posts(), before, "what is done is not done again");
+    assert_eq!(bob.desk.book().members.len(), 2);
+}
+
+#[test]
+fn a_device_comes_in_and_its_owner_sees_who_opened() {
+    let crowd = Crowd::new();
+    let [a, _b] = homes(&crowd);
+    let c = Home::new(&crowd, AGENT, &a.place.log);
+    let mut alice = inside(&crowd.g, &a);
+    let mut agent = Player::outside(&crowd.g, &c);
+    alice.desk.say("before");
+    let_in(&mut alice, &mut agent);
+    alice.desk.say("after");
+    alice.settle();
+    // It dies before the desk stored it, then after.
+    for done in [false, true] {
+        *agent.desk.dies.lock().unwrap() = Some(Death { calls: 0, done });
+        agent.turn();
+        assert!(agent.is_dead());
+        assert_eq!(agent.desk.book().entered.len(), usize::from(done));
+        agent.restart();
+    }
+    agent.desk.say("hello");
+    agent.settle();
+    assert_eq!(agent.desk.book().entered, [alice.device().clone(), alice.device().clone()]);
+    agent.restart();
+    agent.settle();
+    assert_eq!(agent.desk.book().entered.len(), 2, "it is said once it is known");
+    assert_eq!(agent.desk.book().notes(), ["after"]);
+    alice.settle();
+    assert_eq!(alice.desk.book().notes(), ["hello"]);
+    // Those that are in are left out of the next invitation.
+    let again = [agent.device().clone()];
+    let none = alice.keeper.as_mut().unwrap().invite(&alice.way, &again).unwrap();
+    assert_eq!(none, None);
+}
+
+/// Only the author of the change can make the welcome.
+#[test]
+fn a_welcome_is_owed_after_a_crash() {
+    let crowd = Crowd::new();
+    let [a, _b] = homes(&crowd);
+    let c = Home::new(&crowd, AGENT, &a.place.log);
+    let mut alice = inside(&crowd.g, &a);
+    let mut agent = Player::outside(&crowd.g, &c);
+    alice.settle();
+    let to = [agent.device().clone()];
+    alice.keeper.as_mut().unwrap().invite(&alice.way, &to).unwrap().unwrap();
+    // The change reaches the log, and the process ends before it reads the answer.
+    for calls in 0.. {
+        alice.way.dies.set(Some(Death { calls, done: true }));
+        alice.turn();
+        alice.restart();
+        if kinds(&alice).last() == Some(&Kind::Change) {
+            break;
+        }
+    }
+    alice.way.heal();
+    alice.restart();
+    alice.settle();
+    assert_eq!(kinds(&alice).last(), Some(&Kind::Welcome));
+    agent.knock();
+    assert!(agent.keeper.is_some());
+}
+
+#[test]
+fn notes_from_before_a_change_are_written_again_in_order() {
+    let crowd = Crowd::new();
+    let [a, b] = homes(&crowd);
+    let c = Home::new(&crowd, AGENT, &a.place.log);
+    let (mut alice, mut bob) = (inside(&crowd.g, &a), inside(&crowd.g, &b));
+    let mut agent = Player::outside(&crowd.g, &c);
+    bob.settle();
+    bob.desk.say_all(&["one", "two"]);
+    bob.way.refuse("POST", 503, "draining");
+    bob.turn();
+    assert!(bob.desk.book().drafts.iter().all(|d| matches!(d.state, State::Queued(_))));
+    let_in(&mut alice, &mut agent);
+    bob.way.heal();
+    bob.desk.say("three");
+    // It dies between the client and the desk, each time that a note is given back.
+    for calls in 0..60 {
+        *bob.desk.dies.lock().unwrap() = (calls < 30).then_some(Death { calls, done: false });
+        bob.settle();
+        bob.restart();
+        if bob.desk.book().is_done() {
+            break;
+        }
+    }
+    assert!(bob.desk.book().is_done(), "{}", bob.trace());
+    bob.settle();
+    alice.settle();
+    assert_eq!(alice.desk.book().notes(), ["one", "two", "three"]);
+}
+
+#[test]
+fn a_note_that_is_recalled_does_not_leave() {
+    let crowd = Crowd::new();
+    let [a, b] = homes(&crowd);
+    let (mut alice, mut bob) = (inside(&crowd.g, &a), inside(&crowd.g, &b));
+    bob.desk.say_all(&["one", "two"]);
+    bob.way.refuse("POST", 503, "draining");
+    bob.turn();
+    bob.desk.cancel();
+    bob.way.heal();
+    // The client lets go of it, and the desk does not hear.
+    *bob.desk.dies.lock().unwrap() = Some(Death { calls: 1, done: false });
+    bob.turn();
+    assert_eq!(bob.desk.book().trace.last().unwrap(), "dies, done false: dropped");
+    bob.restart();
+    bob.settle();
+    let states: Vec<_> = bob.desk.book().drafts.iter().map(|d| d.state.clone()).collect();
+    assert_eq!(states, [State::Cancelled, State::Sent]);
+    // One that the client has not is answered too.
+    let nobody: RequestId = common::request();
+    bob.desk.say("never queued");
+    let last = bob.desk.book().drafts.len() - 1;
+    bob.desk.book().drafts[last].state = State::Queued(nobody);
+    bob.desk.book().drafts[last].cancelled = true;
+    bob.settle();
+    assert_eq!(bob.desk.book().drafts[last].state, State::Cancelled);
+    alice.settle();
+    assert_eq!(alice.desk.book().notes(), ["two"]);
+}
+
+#[test]
+fn a_closed_channel_is_over_and_a_false_closure_passes() {
+    let crowd = Crowd::new();
+    let [a, b] = homes(&crowd);
+    let (mut alice, mut bob) = (inside(&crowd.g, &a), inside(&crowd.g, &b));
+    // Said once, on the list of the logs, it is not believed.
+    let said = std::cell::Cell::new(false);
+    let log = &a.place.log;
+    let list =
+        format!(r#"{{"logs":[{{"log":"{log}","audience":"members","last":1,"closed":true}}]}}"#);
+    *bob.way.rule.borrow_mut() = Some(Box::new(move |_, path| {
+        (path == "/v0/logs" && !said.replace(true)).then(|| (200, list.clone()))
+    }));
+    bob.settle();
+    assert!(follows(&bob));
+    bob.way.heal();
+    // Nor said twice of a note, when the list says otherwise.
+    bob.way.lie.set(Some((Lie::Closed, 2)));
+    bob.desk.say("one");
+    bob.settle();
+    assert!(bob.desk.book().is_done() && follows(&bob));
+    let path = format!("/v0/logs/{}", a.place.log);
+    let closed = crowd.g.world.send(&crowd.g.admin.id, "DELETE", &path, None).unwrap();
+    assert_eq!(closed.status, 204);
+    bob.desk.say_all(&["two", "three"]);
+    assert_eq!(bob.settle(), Next::Stop);
+    let over = "this channel was closed: nobody can write there any more";
+    assert_eq!(bob.why(), over);
+    // Its texts are the desk's again.
+    let states = |bob: &Player| bob.desk.book().drafts.iter().map(|d| d.state.clone()).collect();
+    let all: Vec<_> = states(&bob);
+    assert_eq!(all, [State::Sent, State::Ready, State::Ready]);
+    // After a start, it says so again, and nothing else.
+    bob.start();
+    assert_eq!(bob.settle(), Next::Stop);
+    assert!(bob.desk.book().refused.is_empty());
+    alice.settle();
+    assert_eq!(alice.desk.book().notes(), ["one"]);
+}
+
+#[test]
+fn a_note_too_large_for_the_relay_goes_back_and_the_owner_hears() {
+    let crowd = Crowd::new();
+    let [_a, b] = homes(&crowd);
+    let mut bob = inside(&crowd.g, &b);
+    // Said once, it is asked again at once.
+    bob.way.lie.set(Some((Lie::TooLarge, 1)));
+    bob.desk.say("one");
+    assert_eq!(bob.settle(), Next::Wait(REREAD));
+    assert_eq!(bob.desk.book().stands, [Standing::Follows]);
+    bob.way.refuse("/entries", 200, "none");
+    *bob.way.rule.borrow_mut() = Some(Box::new(|method, path| {
+        let refusal = r#"{"error_code":"entry_too_large","error":"","setting":"entry_bytes"}"#;
+        (method == "POST" && path.ends_with("/entries")).then(|| (413, refusal.to_owned()))
+    }));
+    bob.desk.say("two");
+    let mut waits = vec![];
+    for _ in 0..12 {
+        let Next::Wait(wait) = bob.settle() else { panic!("no wait") };
+        assert_eq!(bob.why(), "the relay does not take an entry of that size");
+        waits.push(wait);
+    }
+    assert!(waits[0] <= Duration::from_secs(1) && waits[11] >= REREAD / 2, "{waits:?}");
+    assert_eq!(bob.desk.book().drafts[1].state, State::Ready);
+    bob.way.heal();
+    bob.settle();
+    assert!(bob.desk.book().is_done() && follows(&bob));
+}
+
+#[test]
+fn what_the_relay_announced_and_does_not_show_waits_for_the_owner() {
+    let crowd = Crowd::new();
+    let [_a, b] = homes(&crowd);
+    let mut bob = inside(&crowd.g, &b);
+    bob.settle();
+    bob.way.lie.set(Some((Lie::Acknowledged, 1)));
+    bob.desk.say("one");
+    // A server that lags would say the same for a moment.
+    (0..2).for_each(|_| _ = bob.settle());
+    assert!(follows(&bob));
+    bob.settle();
+    assert_eq!(bob.why(), BEHIND);
+    bob.desk.say("two");
+    bob.settle();
+    assert_eq!(bob.desk.book().drafts[1].state, State::Ready);
+    let keeper = bob.keeper.as_mut().unwrap();
+    keeper.decide(&bob.desk, Decision::Forget).unwrap();
+    assert_eq!(bob.settle(), Next::Wait(REREAD));
+    assert!(bob.desk.book().is_done() && follows(&bob));
+}
+
+/// The relay gives twice a number that was already passed.
+#[test]
+fn a_note_in_the_wrong_place_is_written_again() {
+    for late in [false, true] {
+        let crowd = Crowd::new();
+        let [a, b] = homes(&crowd);
+        let (mut alice, mut bob) = (inside(&crowd.g, &a), inside(&crowd.g, &b));
+        bob.settle();
+        bob.desk.say("mine");
+        bob.way.refuse("POST", 503, "draining");
+        bob.turn();
+        let cited = kinds(&bob).len() as u64;
+        alice.desk.say_all(&["one", "two"]);
+        alice.settle();
+        // After what the note cites, or before.
+        let number = if late { cited + 1 } else { 1 };
+        *bob.way.rule.borrow_mut() = Some(Box::new(move |method, path| {
+            let answer = format!(r#"{{"number":{number},"time":1}}"#);
+            (method == "POST" && path.ends_with("/entries")).then_some((200, answer))
+        }));
+        bob.settle();
+        assert_eq!(bob.why(), "the relay gave an entry a number that had already served");
+        assert_eq!(bob.desk.book().drafts[0].state, State::Ready);
+        bob.way.heal();
+        bob.settle();
+        assert!(bob.desk.book().is_done() && follows(&bob));
+        alice.settle();
+        assert_eq!(alice.desk.book().notes(), ["mine"]);
+    }
+}
+
+#[test]
+fn each_refusal_has_its_words_and_none_of_the_relay() {
+    let crowd = Crowd::new();
+    let [_a, b] = homes(&crowd);
+    let mut bob = inside(&crowd.g, &b);
+    let sends = "the relay refuses what this program sends";
+    let away = "the relay does not answer";
+    for (words, status, code, at_once, said) in [
+        ("GET", 401, "token_refused", true, "the relay refuses the token of this device"),
+        ("GET", 403, "not_enabled", true, "Agora is off for this organisation"),
+        ("POST", 507, "volume_exceeded", true, "the relay takes nothing more from this account"),
+        ("POST", 409, "request_reused", false, sends),
+        ("POST", 403, "not_allowed", false, sends),
+        ("GET", 400, "malformed", false, sends),
+        (
+            "POST",
+            404,
+            "unknown_log",
+            false,
+            "the relay no longer shows this channel to this account",
+        ),
+        (
+            "GET",
+            404,
+            "unknown_log",
+            false,
+            "the relay does not have the directory of this organisation",
+        ),
+        ("GET", 429, "rate_exceeded", false, away),
+        ("GET", 503, "draining", false, away),
+        ("GET /v", 502, "no code of the relay", false, away),
+        (
+            "GET /versions",
+            404,
+            "no code of the relay",
+            false,
+            "the relay does not answer as a relay does",
+        ),
+    ] {
+        bob.settle();
+        assert!(follows(&bob), "before {code}");
+        bob.desk.say(code);
+        bob.way.refuse(words, status, code);
+        for turn in 0..3 {
+            assert_eq!(follows(&bob), turn == 0 || !at_once, "{code}, turn {turn}");
+            assert!(matches!(bob.settle(), Next::Wait(wait) if wait <= Duration::from_secs(4)));
+        }
+        match bob.standing().unwrap() {
+            Standing::Away => assert_eq!(said, away, "{code}"),
+            Standing::Paused(why) => assert_eq!(why, said, "{code}"),
+            other => panic!("{code}: {other:?}"),
+        }
+        bob.way.heal();
+    }
+    bob.settle();
+    assert!(follows(&bob) && bob.desk.book().is_done());
+    assert!(!format!("{:?}", bob.desk.book().stands).contains(HOSTILE));
+}
+
+#[test]
+fn a_relay_of_another_version_or_for_another_device_is_told_at_once() {
+    let crowd = Crowd::new();
+    let [a, b] = homes(&crowd);
+    let mut bob = inside(&crowd.g, &b);
+    let log = &crowd.g.log;
+    let device = &a.machine.id;
+    let other = format!(
+        r#"{{"account":"a","device":"{device}","directory":"{log}","limits":{{"entry_bytes":9,"wait_seconds":9,"retention_days":9}}}}"#
+    );
+    for (at, body, said) in [
+        (
+            "/versions",
+            format!(r#"{{"relay":["{HOSTILE}"]}}"#),
+            "the relay speaks no version that this program knows: update it",
+        ),
+        ("/v0/relay", other, "the token is the one of another device"),
+    ] {
+        *bob.way.rule.borrow_mut() =
+            Some(Box::new(move |_, path| (path == at).then(|| (200, body.clone()))));
+        bob.settle();
+        assert_eq!(bob.why(), said);
+        bob.way.heal();
+        bob.settle();
+        assert!(follows(&bob));
+    }
+}
+
+#[test]
+fn a_device_that_was_removed_stops_for_good() {
+    let crowd = Crowd::new();
+    let [a, b] = homes(&crowd);
+    let (mut alice, mut bob) = (inside(&crowd.g, &a), inside(&crowd.g, &b));
+    let id = alice.id();
+    by_hand(&mut alice, |client, at| client.remove(&id, at, bob.device()).unwrap());
+    alice.desk.say("secret");
+    alice.settle();
+    // It has to say so before it stops.
+    let calls = 1;
+    *bob.desk.dies.lock().unwrap() = Some(Death { calls, done: false });
+    assert_ne!(bob.settle(), Next::Stop, "{}", bob.trace());
+    bob.restart();
+    assert_eq!(bob.settle(), Next::Stop);
+    assert_eq!(bob.why(), "this device was removed from this channel");
+    assert!(bob.desk.book().notes().is_empty());
+    let last = bob.desk.book().heard.last().unwrap().1.clone();
+    assert_eq!(last, Heard::Control(alice.device().clone(), Kind::Change));
+    // After a start, it says so again, and nothing else.
+    bob.start();
+    assert_eq!(bob.settle(), Next::Stop);
+    assert!(bob.desk.book().refused.is_empty(), "{:?}", bob.desk.book().refused);
+}
+
+/// Only its arrival opens the channel again for the desk.
+#[test]
+fn a_device_that_comes_back_says_first_that_it_is_in() {
+    let crowd = Crowd::new();
+    let [a, _b] = homes(&crowd);
+    let (first, second) = (Home::new(&crowd, AGENT, &a.place.log), root());
+    let mut alice = inside(&crowd.g, &a);
+    let mut agent = Player::outside(&crowd.g, &first);
+    let_in(&mut alice, &mut agent);
+    alice.desk.say("one");
+    alice.settle();
+    agent.settle();
+    let id = alice.id();
+    by_hand(&mut alice, |client, at| client.remove(&id, at, agent.device()).unwrap());
+    alice.desk.say("while it is out");
+    alice.settle();
+    // Its text waits for its return.
+    agent.desk.say("two");
+    assert_eq!(agent.settle(), Next::Stop);
+    agent.outside_again(second);
+    let_in(&mut alice, &mut agent);
+    alice.desk.say("three");
+    alice.settle();
+    agent.settle();
+    alice.settle();
+    let book = agent.desk.book();
+    assert_eq!(book.entered.len(), 2);
+    assert_eq!(book.notes(), ["one", "three"]);
+    assert!(book.refused.is_empty() && book.is_done(), "{:?}", book.refused);
+    assert_eq!(alice.desk.book().notes(), ["two"]);
+}
+
+#[test]
+fn who_may_not_write_is_told_and_goes_on_reading() {
+    let crowd = Crowd::new();
+    let [a, b] = homes(&crowd);
+    let (mut alice, mut bob) = (inside(&crowd.g, &a), inside(&crowd.g, &b));
+    let id = alice.id();
+    by_hand(&mut alice, |client, at| {
+        let how = |policy: &mut agora_contract::policy::Policy| policy.writers = Writers::Admins;
+        let policy = client.group(|group| changed(&crowd.g.admin, group, how)).unwrap();
+        client.change_policy(&id, at, &policy).unwrap();
+    });
+    alice.settle();
+    bob.desk.say("no");
+    bob.settle();
+    assert_eq!(bob.why(), "this account may not write in this channel");
+    alice.desk.say("read me");
+    alice.settle();
+    bob.settle();
+    assert_eq!(bob.desk.book().notes(), ["read me"]);
+}
+
+/// Between two turns, without a word to the relay.
+#[test]
+fn the_desk_is_asked_again_with_time() {
+    let crowd = Crowd::new();
+    let [_a, b] = homes(&crowd);
+    let mut bob = inside(&crowd.g, &b);
+    let asked = |bob: &mut Player| bob.keeper.as_mut().unwrap().is_asked(&bob.desk).unwrap();
+    assert!(!asked(&mut bob), "it has read nothing yet");
+    bob.settle();
+    assert!(!asked(&mut bob));
+    bob.desk.say("one");
+    bob.way.asked.borrow_mut().clear();
+    assert!(asked(&mut bob) && asked(&mut bob));
+    assert!(bob.way.asked.borrow().is_empty());
+    bob.settle();
+    assert_eq!(bob.desk.book().drafts[0].at.len(), 1);
+    // While the last turn failed, the next one asks.
+    bob.desk.say("two");
+    bob.way.refuse("GET", 503, "draining");
+    bob.settle();
+    assert!(!asked(&mut bob));
+}
+
+/// The last line of the directory is hidden, that an entry of the channel cites.
+#[test]
+fn an_entry_ahead_of_the_directory_waits_for_it() {
+    let crowd = Crowd::new();
+    let [a, b] = homes(&crowd);
+    let (mut alice, mut bob) = (inside(&crowd.g, &a), inside(&crowd.g, &b));
+    alice.settle();
+    bob.settle();
+    revoke(&crowd.g, crowd.id(CAROL).device);
+    alice.desk.say("one");
+    alice.settle();
+    let hide = |from: u32| {
+        let asked = std::cell::Cell::new(0);
+        move |page: &mut Page| {
+            asked.set(asked.get() + 1);
+            if asked.get() <= from && page.entries.pop().is_some() {
+                page.last = (page.last.get() - 1).try_into().unwrap();
+            }
+        }
+    };
+    let directory = &crowd.g.log;
+    *bob.way.pages.borrow_mut() = Some((directory.clone(), Box::new(hide(99))));
+    (0..2).for_each(|_| _ = bob.settle());
+    assert!(follows(&bob));
+    bob.settle();
+    let said = bob.why();
+    assert!(said.starts_with("an entry names a line that the directory does not have"), "{said}");
+    assert!(said.contains(&alice.device().as_str()[..8]), "{said}");
+    // It comes while the channel is read.
+    *bob.way.pages.borrow_mut() = Some((directory.clone(), Box::new(hide(2))));
+    assert_eq!(bob.turn(), Next::Wait(REREAD));
+    assert!(follows(&bob));
+    assert_eq!(bob.desk.book().notes(), ["one"]);
+}
+
+#[test]
+fn a_directory_that_does_not_count_lets_nothing_leave() {
+    let crowd = Crowd::new();
+    let [_a, b] = homes(&crowd);
+    let nobody = crowd.g.member.key.key.fingerprint();
+    let follow = Follow::open(&root(), nobody, crowd.g.log.clone()).unwrap();
+    let mut bob = inside(&crowd.g, &b);
+    bob.keeper = Some(Keeper::new(&b.machine, &follow, b.place.clone()));
+    bob.desk.say("one");
+    (0..3).for_each(|_| _ = bob.settle());
+    assert!(matches!(bob.standing(), Some(Standing::Paused(_))));
+    assert_eq!(bob.way.posts(), 0);
+}
+
+/// The relay shows Bob something else in the place of a change.
+#[test]
+fn a_device_that_missed_a_change_tells_its_owner_and_can_go_past_an_entry() {
+    let crowd = Crowd::new();
+    let [a, b] = homes(&crowd);
+    let c = Home::new(&crowd, AGENT, &a.place.log);
+    let (mut alice, mut bob) = (inside(&crowd.g, &a), inside(&crowd.g, &b));
+    let mut agent = Player::outside(&crowd.g, &c);
+    bob.settle();
+    *bob.way.pages.borrow_mut() = Some((
+        a.place.log.clone(),
+        Box::new(|page: &mut Page| {
+            for slot in &mut page.entries {
+                if let Slot::Entry(entry) = slot
+                    && entry.kind == Kind::Change
+                {
+                    entry.payload = vec![1].try_into().unwrap();
+                }
+            }
+        }),
+    ));
+    let_in(&mut alice, &mut agent);
+    alice.desk.say("one");
+    alice.settle();
+    bob.settle();
+    assert!(follows(&bob), "one member may lie: {:?}", bob.standing());
+    agent.desk.say("two");
+    agent.settle();
+    bob.settle();
+    assert!(bob.why().starts_with("several members write after a change"));
+
+    // This one was made for a group that Alice does not have.
+    alice.settle();
+    let entry = kinds(&alice).len() as u64 + 1;
+    let log = a.place.log.clone();
+    let mine = alice.id();
+    *alice.way.pages.borrow_mut() = Some((
+        log,
+        Box::new(move |page: &mut Page| {
+            if let Some(Slot::Entry(last)) = page.entries.last_mut() {
+                last.device = mine.device.clone();
+                last.kind = Kind::Note;
+            }
+        }),
+    ));
+    agent.desk.say("three");
+    agent.settle();
+    alice.settle();
+    let said = alice.why();
+    assert!(said.contains(&format!("(entry {entry}, of the device ")), "{said}");
+    let keeper = alice.keeper.as_mut().unwrap();
+    let wrong = Decision::Skip(common::at(entry + 1));
+    assert!(keeper.decide(&alice.desk, wrong).is_err());
+    keeper.decide(&alice.desk, Decision::Skip(common::at(entry))).unwrap();
+    assert_eq!(alice.desk.book().heard.last().unwrap(), &(entry, Heard::Nothing));
+    alice.way.heal();
+    alice.settle();
+    assert!(follows(&alice));
+}
+
+#[test]
+fn a_store_that_does_not_open_is_told() {
+    let crowd = Crowd::new();
+    let [_a, b] = homes(&crowd);
+    let mut bob = inside(&crowd.g, &b);
+    let mut place = b.place.clone();
+    place.key = [7; 32];
+    bob.keeper = Some(Keeper::new(&b.machine, &b.follow, place));
+    bob.settle();
+    assert_eq!(bob.why(), "the store of this channel does not open with the key of this device");
+    // What the desk does not store is asked again, and nothing is lost.
+    bob.restart();
+    bob.desk.say("one");
+    *bob.desk.dies.lock().unwrap() = Some(Death { calls: 9, done: false });
+    for _ in 0..12 {
+        bob.settle();
+        bob.desk.dead.store(false, Relaxed);
+    }
+    assert!(bob.desk.book().is_done() && follows(&bob));
+}
+
+struct Story<'a> {
+    crowd: &'a Crowd,
+    players: Vec<Player<'a>>,
+    dice: Dice,
+    told: Lie,
+    /// Who is lied to, and at which step.
+    victim: usize,
+    revoked: Vec<usize>,
+    /// How many texts each one had written when a device was revoked.
+    since: Vec<Vec<usize>>,
+    invited: Vec<usize>,
+    trace: Vec<String>,
+}
+const STEPS: u64 = 40;
+impl Story<'_> {
+    fn act(&mut self, step: u64) {
+        let any = self.dice.roll(4) as usize;
+        if self.players[any].over {
+            return;
+        }
+        let what = self.dice.roll(16);
+        self.trace.push(format!("{step}: {any} does {what}"));
+        let dice = &mut self.dice;
+        let player = &mut self.players[any];
+        match what {
+            0..=2 if player.keeper.is_some() => player.desk.say(format!("{any} at {step}")),
+            3 => player.desk.cancel(),
+            4 => player.way.lose.set(true),
+            5 => player.way.lags.set(true),
+            6 | 7 => *player.desk.dies.lock().unwrap() = Some(bench::death(dice, 6)),
+            8 => player.way.dies.set(Some(bench::death(dice, 12))),
+            9 if dice.roll(3) == 0 => player.restart(),
+            10 => {
+                let who = [AGENT_AT, CAROL_AT][dice.roll(2) as usize];
+                let to = [self.players[who].device().clone()];
+                let alice = &mut self.players[0];
+                if let Some(keeper) = &mut alice.keeper
+                    && keeper.invite(&alice.way, &to).is_ok_and(|sent| sent.is_some())
+                {
+                    self.invited.push(who);
+                }
+            }
+            11 if step > 12 && self.revoked.len() < 2 && dice.roll(2) == 0 => {
+                let who = 1 + dice.roll(2) as usize;
+                if !self.revoked.contains(&who) {
+                    revoke(&self.crowd.g, self.players[who].device());
+                    self.trace.push(format!("{who} is revoked"));
+                    self.revoked.push(who);
+                    let written = self.players.iter().map(|p| p.desk.book().drafts.len());
+                    self.since.push(written.collect());
+                }
+            }
+            _ => (),
+        }
+        let player = &mut self.players[any];
+        player.now += Duration::from_millis(self.dice.roll(6000));
+        for _ in 0..=self.dice.roll(2) {
+            let next = player.turn();
+            self.trace.push(format!("{step}: {any} turns, {next:?}"));
+            if player.is_dead() {
+                player.restart();
+            }
+        }
+    }
+    /// All is honest from here on, and the owners decide what they are asked.
+    fn finish(&mut self) {
+        for player in &mut self.players {
+            player.way.heal();
+            *player.desk.dies.lock().unwrap() = None;
+            player.restart();
+        }
+        for (who, player) in self.players.iter().enumerate() {
+            if player.keeper.is_some() {
+                player.desk.say(format!("{who}, the last"));
+            }
+        }
+        let mut quiet = 0;
+        for _ in 0..40 {
+            let mut still = true;
+            for (who, player) in self.players.iter_mut().enumerate() {
+                let before = player.desk.book().trace.len();
+                let next = player.later();
+                self.trace.push(format!("{who} rests, {next:?}, {:?}", player.standing()));
+                if player.standing() == Some(Standing::Paused(BEHIND.to_owned())) {
+                    let keeper = player.keeper.as_mut().unwrap();
+                    keeper.decide(&player.desk, Decision::Forget).unwrap();
+                }
+                // A member that has someone to take out waits for less.
+                let done = next == Next::Wait(REREAD) && follows(player);
+                let rests = player.keeper.is_none() || done;
+                still &= rests && player.desk.book().trace.len() <= before + 1;
+            }
+            quiet = if still { quiet + 1 } else { 0 };
+            if quiet == 2 {
+                return;
+            }
+        }
+        panic!("it never ends well");
+    }
+    fn check(&self) {
+        // A welcome that the relay refused for good is not made again.
+        let unwelcome = self.victim == 0 && !self.told.is_on_a_page();
+        let room = self.players[0].desk.book().members.clone();
+        let refused = matches!(self.told, Lie::Acknowledged | Lie::TooLarge | Lie::Closed);
+        for (who, player) in self.players.iter().enumerate() {
+            let first = self.players[0].desk.book().digests.clone();
+            let book = player.desk.book();
+            let member = room.contains(player.device());
+            assert!(!member || !self.revoked.contains(&who), "{who} is still there");
+            assert_eq!(member, player.keeper.is_some() || (member && unwelcome), "{who}");
+            assert!(book.refused.is_empty(), "{who} speaks of a channel that is over");
+            if player.keeper.is_some() {
+                assert!(book.is_done(), "{who} still has something to say");
+                assert_eq!(book.members, room);
+            }
+            let mut last = 0;
+            for draft in &book.drafts {
+                assert!(draft.at.len() <= 1, "{} is there twice", draft.text);
+                assert!(draft.cancelled || draft.state != State::Cancelled);
+                if let Some(at) = draft.at.first() {
+                    let late = refused && self.victim == who;
+                    assert!(late || *at > last, "{} is out of order", draft.text);
+                    last = *at;
+                }
+            }
+            if who == AGENT_AT || who == CAROL_AT {
+                let by = self.players[0].device();
+                assert!(book.entered.iter().all(|one| one == by));
+                assert!(book.heard.is_empty() || !book.entered.is_empty());
+            }
+            for (n, digest) in &book.digests {
+                assert!(first.get(n).is_none_or(|first| first == digest), "at {n}");
+            }
+            drop(book);
+            self.check_reader(who);
+        }
+    }
+    /// What others wrote between its first entry and its last: all of it, once, in order.
+    fn check_reader(&self, who: usize) {
+        let book = self.players[who].desk.book();
+        let (Some((from, _)), Some((to, _))) = (book.heard.first(), book.heard.last()) else {
+            return;
+        };
+        let (from, to) = (*from, *to);
+        for (other, author) in self.players.iter().enumerate().filter(|(other, _)| *other != who) {
+            let of = |(n, heard): &(u64, Heard)| match heard {
+                Heard::Note(device, text) if device == author.device() => Some((*n, text.clone())),
+                _ => None,
+            };
+            let read: Vec<_> = book.heard.iter().filter_map(of).collect();
+            if author.keeper.is_some() {
+                let theirs = author.desk.book();
+                let all = theirs.drafts.iter().flat_map(|d| d.at.iter().map(|n| (*n, &d.text)));
+                let mut sent: Vec<_> = all.map(|(n, text)| (n, text.clone())).collect();
+                sent.sort();
+                sent.retain(|(n, _)| (from..=to).contains(n));
+                assert_eq!(read, sent, "what {who} reads of {other}");
+            }
+            for (revoked, written) in self.revoked.iter().zip(&self.since) {
+                if *revoked == who {
+                    let secret = author.desk.book().drafts[written[other]..].to_vec();
+                    let knows = |d: &bench::Draft| read.iter().any(|(_, text)| *text == d.text);
+                    assert!(!secret.iter().any(knows), "{who} reads what came after it");
+                }
+            }
+        }
+    }
+}
+const AGENT_AT: usize = 2;
+const CAROL_AT: usize = 3;
+
+fn history(seed: u64) {
+    let crowd = Crowd::new();
+    let [a, b] = homes(&crowd);
+    let log = a.place.log.clone();
+    let homes = [a, b, Home::new(&crowd, AGENT, &log), Home::new(&crowd, CAROL, &log)];
+    let g = &crowd.g;
+    let players = homes.iter().enumerate();
+    let players =
+        players.map(|(i, home)| if i < 2 { inside(g, home) } else { Player::outside(g, home) });
+    let mut dice = Dice::new(seed);
+    let told = LIES[seed as usize % LIES.len()];
+    // Every fourth history has an honest relay.
+    let honest = dice.roll(4) == 0;
+    let (when, victim) = (8 + dice.roll(STEPS - 8), dice.roll(2) as usize);
+    let again = matches!(told, Lie::TooLarge | Lie::Closed | Lie::TakenTooLarge | Lie::TakenClosed);
+    let times = if again { 1 + dice.roll(2) as u8 } else { 1 };
+    let mut story = Story {
+        crowd: &crowd,
+        players: players.collect(),
+        dice,
+        told,
+        victim,
+        revoked: vec![],
+        since: vec![],
+        invited: vec![],
+        trace: vec![format!("seed {seed}, {told:?} to {victim} at {when}, honest {honest}")],
+    };
+    let all = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        for step in 0..STEPS {
+            if step == when && !honest {
+                story.players[victim].way.lie.set(Some((told, times)));
+            }
+            story.act(step);
+        }
+        story.finish();
+        story.check();
+    }));
+    if let Err(why) = all {
+        println!("{}", story.trace.join("\n"));
+        for (who, player) in story.players.iter().enumerate() {
+            println!("--- {who}\n{}", player.trace());
+        }
+        std::panic::resume_unwind(why);
+    }
+}
+
+/// `AGORA_SEED` and `AGORA_HISTORIES` draw others.
+#[test]
+fn nothing_is_lost_doubled_or_out_of_order() {
+    pair::histories(4, history);
+}

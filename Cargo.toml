@@ -42,3 +42,15 @@ hpke-rs-crypto = "0.8"
 opt-level = 3
 [profile.dev.package.blake2]
 opt-level = 3
+# Each step of a client reads and writes its whole store, and the tests take thousands of them.
+# What is generic there is compiled in the crate that calls it.
+[profile.dev.package.agora]
+opt-level = 2
+[profile.dev.package.agora-client]
+opt-level = 2
+[profile.dev.package.serde_json]
+opt-level = 2
+[profile.dev.package.openmls]
+opt-level = 2
+[profile.dev.package.openmls_memory_storage]
+opt-level = 2

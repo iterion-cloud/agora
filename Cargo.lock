@@ -41,8 +41,16 @@ dependencies = [
 name = "agora"
 version = "0.0.0"
 dependencies = [
+ "agora-awslc",
+ "agora-client",
+ "agora-conformance",
  "agora-contract",
+ "agora-core",
+ "agora-transport",
+ "agora-vault",
+ "log",
  "nix",
+ "openmls_traits",
  "serde",
  "serde_json",
  "sysinfo",
