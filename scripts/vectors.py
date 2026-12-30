@@ -1261,7 +1261,7 @@ def harness_cases():
     yield "tool, Done, blank text", "Done", {**flat["Done"], "text": " "}, bad
     yield "tool, Done, text cleaned", "Done", {**flat["Done"], "text": "Shipped\u200b."}, ok, None, {**flat["Done"], "text": "Shipped."}
 
-    room = {"channel": "release-room", "class": "internal", "can_write": True, "members": ["camille", "robin/helper"]}
+    room = {"channel": "release-room", "class": "internal", "can_write": True, "members": ["camille", "robin/helper"], "more": False}
     head = {"message": name, "kind": "action", "from": helper, "standing": "information"}
     letter = {**head, "to": ["robin/helper:release-7k3q"], "answers": "release-room#120", "text": "Review it, please.", "taken": {"by": helper, "until": 1798300800}}
     held = {"state": "held", "draft": 3, "why": ["wider_audience"]}

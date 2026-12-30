@@ -173,14 +173,15 @@
       }
     },
     "Channel": {
-      "description": "can_write is false when the policy of the channel, or a limit of the owner, forbids it.",
+      "description": "can_write is false when the policy of the channel, or a limit of the owner, forbids it. members: up to 100, the ones who wrote last first. more: others are there too, and can be named.",
       "type": "object",
-      "required": ["channel", "class", "can_write", "members"],
+      "required": ["channel", "class", "can_write", "members", "more"],
       "properties": {
         "channel": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,31}(\\.[0-9a-f]{4,32})?$" },
         "class": { "enum": ["public", "internal", "restricted"] },
         "can_write": { "type": "boolean" },
-        "members": { "type": "array", "items": {"$ref": "#/$defs/Address"} }
+        "members": { "type": "array", "items": {"$ref": "#/$defs/Address"} },
+        "more": { "type": "boolean" }
       }
     },
     "Waiting": {

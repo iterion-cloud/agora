@@ -68,7 +68,8 @@ impl Watch {
                 Ok(Err(refusal)) => return End::Refused(refusal),
                 Err(broken) => {
                     if away.is_none() {
-                        eprintln!("agora watch: {broken}. It tries again.");
+                        // Nobody may read it: that is no reason to stop.
+                        _ = writeln!(io::stderr(), "agora watch: {broken}. It tries again.");
                     }
                     if away.get_or_insert_with(Instant::now).elapsed() >= self.patience {
                         return End::Gone(broken);

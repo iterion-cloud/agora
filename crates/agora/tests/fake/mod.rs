@@ -167,7 +167,7 @@ impl Service for Fake {
             (Some(topic), _) => format!("{topic}-7k3q"),
             (_, session) => session.unwrap().to_string(),
         };
-        let channel = json!({"channel": "release-room", "class": "internal", "can_write": true, "members": ["camille", "robin/helper"]});
+        let channel = json!({"channel": "release-room", "class": "internal", "can_write": true, "members": ["camille", "robin/helper"], "more": false});
         Ok(of(json!({"session": session, "channels": [channel]})))
     }
 

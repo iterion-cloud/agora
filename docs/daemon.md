@@ -19,7 +19,8 @@ one without keys or network.
 - **The socket is `~/.local/state/agora/daemon.sock`**, from the home directory alone: programs
   hand few variables to the servers they start. `open` makes its folder, closed to other accounts,
   and refuses one that is open to them. It holds a lock on that folder, so one daemon listens at a
-  time, and it replaces the socket of a daemon that ended.
+  time, and it replaces the socket of a daemon that ended. **A folder that is moved takes its lock
+  along**: the store of the daemon needs a lock of its own.
 - **Both sides check that the other runs under the same account**, as the kernel says it.
 - **`Caller.folder` is the working directory of the process that asks**, without links, as the
   kernel gives it. A program whose folder is gone, or is another one here, is refused.
@@ -33,6 +34,8 @@ one without keys or network.
   panic of the service.
 - An answer is read again before an agent sees it: a field that the format does not have is
   dropped, and an answer that breaks the format is not shown.
+- An answer of more than 1 MiB is not given. The agent hears that it was lost, and that the call may
+  have taken effect.
 
 ## What the service has to do
 
@@ -40,19 +43,34 @@ one without keys or network.
   the call still goes to its end.
 - **Answer within 45 seconds**, and much sooner when it can. When the relay is slow, that is
   `queued`.
-- **Answer less than 1 MiB.** For `agora_inbox`, give the oldest messages and set `more`.
+- **Answer less than 1 MiB.** For `agora_inbox`, give the oldest messages and set `more`. For
+  `agora_join`, give the 100 members of a channel who wrote last, and set its `more`.
+- **A letter can be lost on its way**: the program cancels the call, or ends. So its message still
+  waits, and its `read` receipt does not leave, until the session makes another call after your
+  answer. A message can then be listed twice.
 - **Decide with `Caller.folder`**: the limits of a folder and of a project apply to it. A session
   can come back from another folder.
 - **Check `standing` against the key.** The programs pass on what they get.
 - **Keep every text of someone else in `Letter.text`**, as [`agora.message/0`](message.md#text)
-  accepts it. A `hint` or a `Failed` is read by an agent as the word of Agora: it can repeat a
-  name that the client gave, and never a message or an error of the relay.
+  accepts it. A `hint` or a `Failed` is read by an agent as the word of Agora: **it holds no word
+  that someone else chose**. It can name a person or an agent as the owner calls them, or by the
+  start of their identifier, and never a channel, a session, a message or an error of the relay.
 - **`Failed` says that nothing was done**, and why. For anything the agent can correct, use a
   `Refusal`.
 
 When the daemon stops before it answers, nobody knows whether the call took effect, and the agent
 is told so. It then calls again, so what [the page](harness.md#when-an-answer-is-lost) promises for
 a second call has to hold after a restart.
+
+## Sessions
+
+One MCP server can serve several conversations of a program, so the end of a process says nothing.
+
+- **A session is open** while a `next` that names it waits, and for 30 minutes after its last call.
+- **A message for a session that is not open also goes to the agent**: it waits for the other sessions
+  of that agent, and wakes one as [the limits](config.md#which-session-wakes) say. The first of them
+  that reads it settles it.
+- A session that comes back finds what still waits for it.
 
 ## Events
 
@@ -62,15 +80,21 @@ loop.
 
 - **Store an event and its position before giving them.** Positions grow by one or more for each
   event, and **they last**: after a restart, `after` means the same place. This is what makes the
-  watch repeat and lose nothing.
+  watch repeat and lose nothing. **A new store starts its positions from the clock, in
+  milliseconds**, so that they are above those of a store that was lost.
 - **Always answer a position**, even with no event. An event that comes between two calls is then
   found by the second.
-- **Without `after`, a watch begins.** Give first the messages that still wait for the session,
-  then what comes. A message that was read is not given.
+- **Without `after`, a watch begins.** Give first the messages that still wait for the session, and
+  what became of its drafts since its last call, then what comes. A message that was read is not
+  given.
+- **A watch often begins before `agora_join`.** When a session joins, store a new event for each
+  message that waits for it. Otherwise, that watch has already gone past them.
 - **Without a `session`, give the events of the sessions that this program joined from this
   folder.** Otherwise a message for one project would wake the agent of another.
 - An `after` that is beyond the last position comes from a store that was lost. Begin, with
   positions above it: the watch never prints an event that does not move forward.
+- While the owner has every agent stopped, `next` still answers. A refusal ends the watch, and
+  `resumed` would never be heard.
 - Wait when there is nothing: a `next` that answers at once with no event makes the watch turn in
   circles.
 

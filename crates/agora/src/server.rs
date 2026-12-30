@@ -22,6 +22,7 @@ use std::{
         fs::{DirBuilderExt, FileTypeExt, MetadataExt},
         net::{UnixListener, UnixStream},
     },
+    panic::{AssertUnwindSafe, catch_unwind},
     path::{Path, PathBuf},
     sync::atomic::{AtomicUsize, Ordering::Relaxed},
     thread,
@@ -49,8 +50,8 @@ pub struct Caller {
 pub enum Fault {
     /// The agent can do something about it.
     Refused(Refusal),
-    /// The daemon could not. The agent reads this text: it holds no word that
-    /// someone else chose.
+    /// The daemon could not, and did nothing. The agent reads this text, as it reads a
+    /// hint: it holds no word that someone else chose.
     Failed(String),
 }
 
@@ -157,7 +158,9 @@ impl Server {
                     let _place = place;
                     let reply = match full {
                         true => Some(Reply::Failed("too many programs ask at once".into())),
-                        false => answer(&stream, service),
+                        // A service that panics ends its own answer, and not `run`.
+                        false => catch_unwind(AssertUnwindSafe(|| answer(&stream, service)))
+                            .unwrap_or(None),
                     };
                     if let Some(reply) = reply {
                         // A program that left does not need its answer.
@@ -206,7 +209,7 @@ fn answer(stream: &UnixStream, service: &impl Service) -> Option<Reply> {
     };
     let caller = &Caller { folder, program: ask.program };
     let given = &ask.arguments;
-    let reply = match ask.ask.as_str() {
+    match ask.ask.as_str() {
         "agora_join" => tool(given, |r| service.join(caller, r)),
         "agora_inbox" => tool(given, |r| service.inbox(caller, r)),
         "agora_read" => tool(given, |r| service.read(caller, r)),
@@ -215,17 +218,16 @@ fn answer(stream: &UnixStream, service: &impl Service) -> Option<Reply> {
         "agora_done" => tool(given, |r| service.done(caller, r)),
         NEXT => match relay::read::<Next>(given.get().as_bytes()) {
             Ok(next) => reply(service.next(caller, next.session.as_ref(), next.after, WAIT)),
-            Err(e) => Reply::Failed(e.to_string()),
+            Err(e) => failed(e.to_string()),
         },
-        _ => Reply::Failed("it does not know this question".into()),
-    };
-    Some(reply)
+        _ => failed("it does not know this question".into()),
+    }
 }
 
 fn tool<Q: Request, A: Serialize>(
     given: &RawValue,
     act: impl FnOnce(Q) -> Result<A, Fault>,
-) -> Reply {
+) -> Option<Reply> {
     let refused = |error| Fault::Refused(Refusal { error, hint: hint(error).into() });
     reply(read(given.get().as_bytes()).map_err(refused).and_then(act))
 }
@@ -241,16 +243,14 @@ fn hint(error: Error) -> &'static str {
     }
 }
 
-fn reply(result: Result<impl Serialize, Fault>) -> Reply {
+/// Nothing for an answer that cannot be given: it may be the one of a call that took
+/// effect, so the program must not hear that nothing was done.
+fn reply(result: Result<impl Serialize, Fault>) -> Option<Reply> {
     let (raw, wrap): (_, fn(_) -> _) = match &result {
         Ok(done) => (to_raw_value(done), Reply::Done),
         Err(Fault::Refused(refusal)) => (to_raw_value(refusal), Reply::Refused),
-        Err(Fault::Failed(why)) => return Reply::Failed(why.clone()),
+        Err(Fault::Failed(why)) => return Some(Reply::Failed(why.clone())),
     };
-    match raw {
-        // What wraps the document in its line takes a few bytes.
-        Ok(raw) if raw.get().len() < ANSWER_BYTES - 64 => wrap(raw),
-        Ok(_) => Reply::Failed("the answer is too long".into()),
-        Err(e) => Reply::Failed(e.to_string()),
-    }
+    // What wraps the document in its line takes a few bytes.
+    raw.ok().filter(|raw| raw.get().len() < ANSWER_BYTES - 64).map(wrap)
 }

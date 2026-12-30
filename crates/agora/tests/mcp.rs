@@ -77,7 +77,7 @@ fn a_program_that_opens_with_a_handshake_is_served() {
         let hello = raw("initialize", json!({"protocolVersion": asked, "capabilities": {}}));
         assert_eq!(hello["protocolVersion"], given);
         assert_eq!(hello["serverInfo"]["name"], "agora");
-        assert_eq!(raw("ping", json!({}))["resultType"], "complete");
+        assert_eq!(raw("ping", json!({})), json!({}));
         assert_eq!(raw("tools/list", json!({}))["tools"].as_array().unwrap().len(), 6);
         let read = json!({"name": "agora_read", "arguments": serde_json::from_str::<Value>(READ).unwrap(), "_meta": {"progressToken": 1}});
         assert_eq!(raw("tools/call", read)["structuredContent"]["standing"], "information");
@@ -97,7 +97,10 @@ fn the_tools_are_those_of_the_schema() {
     assert_eq!(tools.len(), TOOLS.len());
     for (listed, tool) in tools.iter().zip(TOOLS) {
         assert_eq!(listed["name"], tool.name);
-        assert_eq!(listed["annotations"], json!({"readOnlyHint": tool.reads_only}));
+        assert_eq!(
+            listed["annotations"],
+            json!({"readOnlyHint": tool.reads_only, "destructiveHint": false, "openWorldHint": false})
+        );
         let mut whole = listed["inputSchema"].clone();
         whole["description"] = listed["description"].clone();
         assert_eq!(whole, schema["$defs"][tool.request], "{}", tool.name);
@@ -269,7 +272,8 @@ fn a_refusal_or_a_failure_of_the_daemon_reaches_the_agent() {
         text(&result).to_owned()
     };
     assert!(read("fails").contains("its disk is full"));
-    assert!(read("long").contains("too long"));
+    // It took effect all the same.
+    assert!(read("long").contains("may be done already"));
     assert!(read("panics").contains("stopped before it answered"));
     assert_eq!(mcp.call("agora_read", READ)["isError"], false);
 }
@@ -355,6 +359,32 @@ fn calls_that_wait_are_counted() {
     }
     let answer = mcp.ask("tools/call", r#""name":"agora_inbox","arguments":{}"#);
     assert_eq!(answer["error"]["code"], -32603);
+    // The daemon still has a question that was cancelled.
+    let notice =
+        json!({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": 1}});
+    mcp.write(notice.to_string().as_bytes());
+    let answer = mcp.ask("tools/call", r#""name":"agora_inbox","arguments":{}"#);
+    assert_eq!(answer["error"]["code"], -32603);
+}
+
+/// Some programs close the error output, or never read it.
+#[test]
+fn an_answer_does_not_wait_for_the_error_output() {
+    let home = Home::new();
+    let inbox = r#"{"session":"release-7k3q"}"#;
+    let mut closed = mcp(&home);
+    drop(closed.child.stderr.take());
+    for _ in 0..70 {
+        assert!(text(&closed.call("agora_inbox", inbox)).contains("nothing was done"));
+    }
+    // More than a pipe holds.
+    let mut unread = mcp(&home);
+    for _ in 0..1500 {
+        assert!(text(&unread.call("agora_inbox", inbox)).contains("nothing was done"));
+    }
+    home.serve();
+    assert_eq!(closed.call("agora_inbox", inbox)["isError"], false);
+    assert_eq!(unread.call("agora_inbox", inbox)["isError"], false);
 }
 
 /// Nobody asks the agent where it works: the kernel tells.

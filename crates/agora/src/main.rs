@@ -9,6 +9,7 @@ use agora_contract::ids::{Program, Session};
 use nix::{
     errno::Errno,
     poll::{PollFd, PollFlags, PollTimeout, poll},
+    unistd::getppid,
 };
 use std::{
     env,
@@ -16,6 +17,7 @@ use std::{
     os::fd::AsFd,
     process::{self, ExitCode},
     thread,
+    time::Duration,
 };
 
 const USAGE: &str = "\
@@ -53,6 +55,19 @@ fn options(watch: bool, mut args: impl Iterator<Item = String>) -> Result<Option
     Ok(options)
 }
 
+/// Ends the watch when the program that started it ends. When it writes to a file, no
+/// reader leaves.
+fn end_with_the_program() -> io::Result<()> {
+    let program = getppid();
+    thread::Builder::new().spawn(move || {
+        while getppid() == program {
+            thread::sleep(Duration::from_secs(2));
+        }
+        process::exit(0);
+    })?;
+    Ok(())
+}
+
 /// Ends the watch when its reader leaves. Without an event, nothing else shows it.
 fn end_with_the_reader() -> io::Result<()> {
     thread::Builder::new().spawn(|| {
@@ -71,7 +86,7 @@ fn run(watch: bool, options: Options) -> Result<(), String> {
     if !watch {
         return mcp::serve(link, stdin().lock(), stdout()).map_err(|e| e.to_string());
     }
-    end_with_the_reader().map_err(|e| e.to_string())?;
+    end_with_the_reader().and_then(|()| end_with_the_program()).map_err(|e| e.to_string())?;
     let watch = Watch { session: options.session, json: options.json, patience: PATIENCE };
     match watch.run(&link, &mut stdout()) {
         End::Closed(_) => Ok(()),

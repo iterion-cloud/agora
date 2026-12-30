@@ -10,8 +10,9 @@ use fake::{Home, Program, question, until};
 use serde_json::{Value, json};
 use std::{
     fs,
-    io::Write,
+    io::{BufRead, BufReader, Write},
     path::Path,
+    process::{Command, Stdio},
     time::{Duration, Instant},
 };
 
@@ -131,6 +132,38 @@ fn it_says_when_the_daemon_stays_away() {
     assert!(matches!(watch.run(&link, &mut out), End::Gone(_)));
     assert!(start.elapsed() >= Duration::from_millis(300));
     assert_eq!(out, b"");
+}
+
+#[test]
+fn it_goes_on_without_an_error_output() {
+    let home = Home::new();
+    let mut watch = watch(&home, &["--json"]);
+    drop(watch.child.stderr.take());
+    // It has tried by then, and had something to say.
+    std::thread::sleep(Duration::from_millis(500));
+    home.serve();
+    home.event(&note(1));
+    assert_eq!(number(&watch.line()), 1);
+}
+
+/// It writes to a file, so no reader leaves.
+#[test]
+fn it_ends_with_the_program_that_started_it() {
+    let home = Home::new();
+    let daemon = home.serve();
+    let watch = home.agora(&["watch"]);
+    let mut shell = Command::new("/bin/sh");
+    shell.args(["-c", "\"$0\" watch > lines & echo $!; read _"]).arg(watch.get_program());
+    shell.env_clear().env("HOME", home.path()).current_dir(home.path());
+    let mut shell = shell.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    let mut id = String::new();
+    BufReader::new(shell.stdout.take().unwrap()).read_line(&mut id).unwrap();
+    let runs = || Path::new("/proc").join(id.trim()).exists();
+    until("the question", || !daemon.asked.lock().unwrap().is_empty());
+    assert!(runs());
+    drop(shell.stdin.take());
+    shell.wait().unwrap();
+    until("its end", || !runs());
 }
 
 /// The program that started it is gone, and no event comes to show it.

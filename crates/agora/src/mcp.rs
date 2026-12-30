@@ -19,7 +19,10 @@ use serde_json::{
 use std::{
     collections::{BTreeMap, HashMap},
     io::{self, BufRead, Read, Write},
-    sync::{Arc, Mutex, MutexGuard},
+    sync::{
+        Arc, Mutex, MutexGuard,
+        atomic::{AtomicBool, Ordering::Relaxed},
+    },
     thread,
     time::Duration,
 };
@@ -37,7 +40,7 @@ const LINE_BYTES: usize = 4 * 1024 * 1024;
 /// How many calls wait for the daemon at once.
 const CALLS: usize = 64;
 
-/// How long a call waits for the daemon. Codex gives up after a minute.
+/// How long a call waits for the daemon. Some programs give up after a minute.
 const PATIENCE: Duration = Duration::from_secs(45);
 
 /// How long a program may keep the list of tools, in milliseconds.
@@ -156,6 +159,8 @@ struct Shared {
     /// The calls that wait for the daemon, by their `id`, with a number of ours: a
     /// program may use an `id` again after it cancelled the call.
     calls: HashMap<String, u64>,
+    /// How many questions the daemon still has, those of the cancelled calls included.
+    waiting: usize,
     last: u64,
 }
 
@@ -172,7 +177,7 @@ pub fn serve(
     mut input: impl BufRead,
     output: impl Write + Send + 'static,
 ) -> io::Result<()> {
-    let shared = Shared { output: Box::new(output), calls: HashMap::new(), last: 0 };
+    let shared = Shared { output: Box::new(output), calls: HashMap::new(), waiting: 0, last: 0 };
     let mcp = Arc::new(Mcp { link, tools: tools()?, shared: Mutex::new(shared) });
     let (mut line, mut legacy) = (Vec::new(), false);
     loop {
@@ -215,7 +220,13 @@ fn tools() -> io::Result<Box<RawValue>> {
                 required: of.required,
                 additional_properties: of.additional_properties,
             },
-            annotations: json!({ "readOnlyHint": tool.reads_only }),
+            // Nothing is erased, and only the members of a channel are reached. Without
+            // these, a program supposes the worst and asks its user for each call.
+            annotations: json!({
+                "readOnlyHint": tool.reads_only,
+                "destructiveHint": false,
+                "openWorldHint": false,
+            }),
         })
     });
     Ok(to_raw_value(&list.collect::<Result<Vec<_>, serde_json::Error>>()?)?)
@@ -318,7 +329,11 @@ impl Mcp {
             return Ok(Err(e));
         }
         let body = match method {
-            "ping" if *legacy => json!({}),
+            // The versions that have it want an empty result, and their clients check it.
+            "ping" if *legacy => {
+                let pong = json!({ "jsonrpc": "2.0", "id": id, "result": {} });
+                return Self::write(&mut self.shared(), &pong).map(Ok);
+            }
             "server/discover" => json!({
                 "supportedVersions": VERSIONS,
                 "capabilities": { "tools": {} },
@@ -353,42 +368,56 @@ impl Mcp {
         if shared.calls.contains_key(&id.to_string()) {
             return Ok(Err(wrong(INVALID_REQUEST, "another call has this id")));
         }
-        if shared.calls.len() >= CALLS {
+        if shared.waiting >= CALLS {
             return Ok(Err(wrong(INTERNAL, "too many calls wait at once")));
         }
         shared.last += 1;
+        shared.waiting += 1;
         let ours = shared.last;
         shared.calls.insert(id.to_string(), ours);
         drop(shared);
         let (mcp, to) = (self.clone(), id.clone());
-        thread::Builder::new().spawn(move || {
-            let called = mcp.ask(tool, arguments);
+        let started = thread::Builder::new().spawn(move || {
+            let (called, note) = mcp.ask(tool, arguments);
             let mut shared = mcp.shared();
+            shared.waiting -= 1;
             // Nothing goes out for a call that was cancelled.
             if shared.calls.get(&to.to_string()) == Some(&ours) {
                 shared.calls.remove(&to.to_string());
-                if let Err(e) = Self::give(&mut shared, &to, called) {
-                    eprintln!("agora mcp: the program does not read its answers: {e}");
-                }
+                // When it does not read its answers, there is nobody to tell.
+                _ = Self::give(&mut shared, &to, called);
             }
-        })?;
+            drop(shared);
+            // After the answer: the error output may be closed, or nobody may read it.
+            if let Some(line) = note {
+                tell(&line);
+            }
+        });
+        if started.is_err() {
+            let mut shared = self.shared();
+            shared.waiting -= 1;
+            shared.calls.remove(&id.to_string());
+            return Ok(Err(wrong(INTERNAL, "this machine has no thread left for this call")));
+        }
         Ok(Ok(()))
     }
 
-    fn ask(&self, tool: &Tool, arguments: Box<RawValue>) -> Called {
+    /// The answer for the agent, and a line for the error output.
+    fn ask(&self, tool: &Tool, arguments: Box<RawValue>) -> (Called, Option<String>) {
         // What wraps the arguments in the question takes a few bytes.
         if arguments.get().len() > REQUEST_BYTES - 256 {
             let hint = "These arguments are far too long: a text takes up to 16 KiB.".into();
-            return refused(&Refusal { error: Error::TextTooLong, hint });
+            return (refused(&Refusal { error: Error::TextTooLong, hint }), None);
         }
-        match self.link.ask(tool.name, arguments, PATIENCE) {
+        let mut note = None;
+        let called = match self.link.ask(tool.name, arguments, PATIENCE) {
             Ok(Ok(document)) => match again(tool, document.get().as_bytes()) {
                 Some(document) => called(document, false),
                 None => said(format!("Agora gave an answer that cannot be read. {}", after(tool))),
             },
             Ok(Err(refusal)) => refused(&refusal),
             Err(Broken::Unreachable(e)) => {
-                eprintln!("agora mcp: {}: {e}", self.link.path.display());
+                note = Some(format!("{}: {e}", self.link.path.display()));
                 said(
                     "Agora is not running on this machine: nothing was done. Go on with your \
                      work, and try again later."
@@ -396,11 +425,21 @@ impl Mcp {
                 )
             }
             Err(Broken::Lost(e)) => {
-                eprintln!("agora mcp: {e}");
+                note = Some(e.to_string());
                 said(format!("Agora stopped before it answered. {}", after(tool)))
             }
             Err(Broken::Failed(why)) => said(format!("Agora could not do it: {why}.")),
-        }
+        };
+        (called, note)
+    }
+}
+
+/// One line at a time on the error output: when nobody reads it, the others are dropped.
+fn tell(line: &str) {
+    static BUSY: AtomicBool = AtomicBool::new(false);
+    if !BUSY.swap(true, Relaxed) {
+        _ = writeln!(io::stderr(), "agora mcp: {line}");
+        BUSY.store(false, Relaxed);
     }
 }
 

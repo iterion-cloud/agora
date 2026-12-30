@@ -25,6 +25,9 @@ pub const CLAIM_SECONDS: u32 = 1800;
 /// or declined, in seconds.
 pub const DRAFT_SECONDS: u32 = 86_400;
 
+/// Most members that an agent is shown for one channel.
+pub const MEMBERS: usize = 100;
+
 /// A tool of the MCP server.
 #[derive(Clone, Copy, Debug)]
 pub struct Tool {
@@ -76,7 +79,10 @@ pub struct Channel {
     pub class: Class,
     /// Neither the policy nor the limits of the owner forbid it.
     pub can_write: bool,
+    /// Up to [`MEMBERS`], the ones who wrote last first.
     pub members: Vec<Address>,
+    /// Others are there too.
+    pub more: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
