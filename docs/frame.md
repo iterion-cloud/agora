@@ -136,9 +136,12 @@ counted: rule 5 makes this cover every device shut out before.
 5. When it adds a device, it also removes every member that a `revocation` with a lower number
    shut out, and its `directory` shows as revoked every device shut out so far, member or not.
    A newcomer has not read those revocations, and would judge without them.
-6. MLS accepts it for the current epoch. The lifetime of the key of a device it adds is judged
-   **at the time of the entry**, never at the clock of the reader, and its author judges it
-   too. A member keeps its key past that lifetime.
+6. MLS accepts it for the current epoch, and something can be encrypted to each key of the tree
+   that it leaves: those of the members, and those above them, which its author draws. Otherwise
+   nobody could change the group any more, and MLS alone does not say so to every member. The
+   lifetime of the key of a device it adds is judged **at the time of the
+   entry**, never at the clock of the reader, and its author judges it too. A member keeps its
+   key past that lifetime.
 
 **A change that counts and that this device cannot open** has cut it off: its author made it
 so, or the device lost its state. The device stops sending, says so with the author's name,
@@ -146,8 +149,8 @@ and comes back as a new device. Ignoring the change would split the group in sil
 
 **Its own change.** A device neither replaces nor withdraws a change it has prepared, until
 the log has settled the epoch, or shows that this change counts for nothing. It also lets go
-of one that the relay refused for good, once the log, read to its end since then, does not
-show it. One that finds in the log an entry of its own that it does not remember was
+of one that the relay refused for good, or that cites a directory its owner has let go of,
+once the log, read to its end since then, does not show it. One that finds in the log an entry of its own that it does not remember was
 restored from an old state: it stops sending, and comes back as a new device.
 
 **A revocation** counts when the line it names revokes, by the directory's own rules. Anyone
@@ -165,7 +168,8 @@ in line see who waits, and one of them lets it in if [the policy](policy.md) all
   asks its owner. The client of an agent does so for a device of an administrator, and does
   nothing for another one, since the policy would refuse it.
 - **A request serves once.** It ends with the change that lets the device in. A device that was
-  removed later asks again.
+  removed later asks again. The relay can also show an old request again: to keep a device out,
+  [revoke](directory.md) it.
 - A request from a device that the directory does not have, or has as revoked, counts for
   nothing. So does one from a device that is in the group.
 - **Members who answer at once spend a key package each.** So a client waits for a moment drawn
@@ -179,7 +183,9 @@ the fingerprint that a person gave it, and takes the rest from the member who in
 
 - the group and its policy, in the `Welcome`;
 - the number of that change and the digest of the log there, in the header of the `welcome`.
-  It computes the digest from that point on.
+  **It computes that digest itself**, from the position that the change cites, which its author
+  signed, and refuses the welcome when they differ. Neither the time nor the place of an entry
+  is signed, so a digest that was only copied would prove nothing.
 
 It checks that this change is in the log at that number, comes from the author of the
 welcome, and follows rule 4 for itself and for that author. It checks [the
