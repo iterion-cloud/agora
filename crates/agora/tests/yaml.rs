@@ -407,12 +407,32 @@ fn a_name_shows_all_that_it_holds() {
         got.why
     };
     for c in [
-        '\u{a0}', '\u{202f}', '\u{3000}', '\u{61c}', '\u{200c}', '\u{200d}', '\u{200e}',
-        '\u{200f}', '\u{2800}', '\u{fe0e}', '\u{fe0f}', '\t',
+        '\u{a0}',
+        '\u{202f}',
+        '\u{3000}',
+        '\u{61c}',
+        '\u{200c}',
+        '\u{200d}',
+        '\u{200e}',
+        '\u{200f}',
+        '\u{2800}',
+        '\u{fe0e}',
+        '\u{fe0f}',
+        '\u{13441}',
+        '\u{13442}',
+        '\u{1d159}',
+        '\t',
     ] {
         let code = u32::from(c);
+        let escape =
+            if code > 0xffff { format!("\\U{code:08x}") } else { format!("\\u{code:04x}") };
+        // Without its variation, a name is another one that looks the same.
+        let instead = match c {
+            '\u{fe0e}' | '\u{fe0f}' => "",
+            _ => "put a usual space or nothing there, or ",
+        };
         let why = format!(
-            "U+{code:04X} does not show in this name: put a usual space or nothing there, or write `\\u{code:04x}` between double quotes if the folder has it"
+            "U+{code:04X} does not show in this name: {instead}write `{escape}` between double quotes if the folder has it"
         );
         let quoted = [format!("\"~/a{c}\""), format!("'{c}~/a'"), format!("~/a{c}b")];
         assert!(quoted.iter().all(|name| on_line_8(name) == why), "{why}");
@@ -422,7 +442,7 @@ fn a_name_shows_all_that_it_holds() {
         if c != '\t' {
             assert_eq!(on_line_8(&format!("{c}~/a")), why);
             // The same character as it is, right after the name, is not in it.
-            let escaped = format!("{before}    \"~/a\\u{code:04x}\": #{c}\n      {{}}\n");
+            let escaped = format!("{before}    \"~/a{escape}\": #{c}\n      {{}}\n");
             assert!(folders(&escaped).unwrap().contains(&format!("~/a{c}")), "{escaped:?}");
         }
     }
@@ -438,11 +458,24 @@ fn a_name_shows_all_that_it_holds() {
 /// Elsewhere than between double quotes, an escape would be a folder that is not there.
 #[test]
 fn a_backslash_in_a_name_is_an_escape() {
-    let why = "a `\\` in a name is read between double quotes only: `\\\\` there is a backslash";
-    for name in [r"'~/my\u00a0work'", r"~/my\u00a0work", r"~/a\b"] {
+    let why = r"a `\` in a name: take it out if a shell or Markdown put it there. If the folder has it, use double quotes, where `\\` is a backslash and `\u00a0` a no-break space";
+    // Each name, what it is without the backslash, and with it between double quotes.
+    for (name, without, kept) in [
+        (r"~/my\_project", "~/my_project", r"~/my\_project"),
+        (r"~/Projet\ \(2026\)", "~/Projet (2026)", r"~/Projet\ \(2026\)"),
+    ] {
+        for written in [name.to_owned(), format!("'{name}'")] {
+            refuses(&format!("limits:\n  projects:\n    {written}: {{}}\n"), 4, why);
+            let out = written.replace('\\', "");
+            assert_eq!(folders(&format!("    {out}: {{}}\n")).unwrap(), [without]);
+        }
+        let quoted = format!("\"{}\"", name.replace('\\', r"\\"));
+        assert_eq!(folders(&format!("    {quoted}: {{}}\n")).unwrap(), [kept]);
+    }
+    for name in [r"'~/my\u00a0work'", r"~/my\u00a0work"] {
         refuses(&format!("limits:\n  projects:\n    {name}: {{}}\n"), 4, why);
     }
-    assert_eq!(folders("    \"~/a\\\\b\": {}\n").unwrap(), [r"~/a\b"]);
+    assert_eq!(folders("    \"~/my\\u00a0work\": {}\n").unwrap(), ["~/my\u{a0}work"]);
 }
 
 /// The parser counts it with the name.
@@ -463,9 +496,19 @@ fn what_follows_a_quoted_name_is_not_in_it() {
 /// Two folders without the comma between them would make one that is neither.
 #[test]
 fn a_name_holds_on_one_line() {
-    let why = "a name holds on one line: put it on one line, or add the comma that is missing";
+    let why = "a name holds on one line: add the comma that is missing between two names, or write this one whole on one line";
     refuses("limits: { projects: {\n  ~/a\n  ~/b: { send: never } } }\n", 3, why);
     refuses("limits: { projects: { \"~/a\n  b\": {} } }\n", 2, why);
+    // With the comma, the first one still has to say its limits.
+    let comma = "limits: { projects: {\n  ~/a,\n  ~/b: { send: never } } }\n";
+    refuses(comma, 3, "expected names, each with its value");
+    // A long name, as some tools write it, then whole.
+    let long = format!("~/{}end", "a long name ".repeat(12));
+    let (start, end) = long.split_at(90);
+    let cut = |end: &str| format!("    ? {start}{end}\n    : {{ send: never }}\n");
+    let got = folders(&cut(&end.replacen(' ', "\n      ", 1))).unwrap_err();
+    assert_eq!((got.line, got.why.as_str()), (4, why));
+    assert_eq!(folders(&cut(end)).unwrap(), [long.as_str()]);
     // A value may take several lines.
     let text = format!("{START}preset:\n  quiet\nwake: [\n  {{ do:\n    \"ke\\\n    ep\" }} ]\n");
     assert_eq!(config(text.as_bytes()).unwrap()["wake"][0]["do"], "keep");

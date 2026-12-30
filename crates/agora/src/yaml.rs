@@ -113,11 +113,24 @@ fn code(c: char) -> String {
     format!("U+{:04X}", u32::from(c))
 }
 
+/// As a text between double quotes writes it.
+fn escape(c: char) -> String {
+    match u32::from(c) {
+        code @ ..=0xffff => format!("\\u{code:04x}"),
+        code => format!("\\U{code:08x}"),
+    }
+}
+
+/// They choose between a text and an emoji. Without them, a name is another one that looks the same.
+const VARIATION_15: char = '\u{fe0e}';
+const VARIATION_16: char = '\u{fe0f}';
+
 /// Whether a person who reads the file takes it for a space, or does not see it. The contract takes
 /// these in a folder, and refuses the others that do not show.
 fn hidden(c: char) -> bool {
     c.is_whitespace() && c != ' '
-        || matches!(c, '\u{61c}' | '\u{200c}'..='\u{200f}' | '\u{2800}' | '\u{fe0e}' | '\u{fe0f}')
+        || matches!(c, '\u{61c}' | '\u{200c}'..='\u{200f}' | VARIATION_15 | VARIATION_16)
+        || matches!(c, '\u{2800}' | '\u{13441}' | '\u{13442}' | '\u{1d159}')
 }
 
 /// What a JSON document can say, and the line where it starts.
@@ -182,20 +195,24 @@ fn document(text: &str) -> Result<Node, Refused> {
             if span.end.line() > line {
                 return refused(
                     line,
-                    "a name holds on one line: put it on one line, or add the comma that is missing",
+                    "a name holds on one line: add the comma that is missing between two names, or write this one whole on one line",
                 );
             }
             // For the parser, the spaces and the comment after a quote belong to the name.
             if let Some(c) = within(&hidden, span).filter(|c| text.contains(*c)) {
+                let instead = match c {
+                    VARIATION_15 | VARIATION_16 => "",
+                    _ => "put a usual space or nothing there, or ",
+                };
                 let why = format!(
-                    "{} does not show in this name: put a usual space or nothing there, or write `\\u{:04x}` between double quotes if the folder has it",
+                    "{} does not show in this name: {instead}write `{}` between double quotes if the folder has it",
                     code(c),
-                    u32::from(c)
+                    escape(c)
                 );
                 return refused(line, why);
             }
             if *style != ScalarStyle::DoubleQuoted && text.contains('\\') {
-                let why = "a `\\` in a name is read between double quotes only: `\\\\` there is a backslash";
+                let why = "a `\\` in a name: take it out if a shell or Markdown put it there. If the folder has it, use double quotes, where `\\\\` is a backslash and `\\u00a0` a no-break space";
                 return refused(line, why);
             }
         }
