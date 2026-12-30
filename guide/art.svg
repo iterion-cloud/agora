@@ -1,0 +1,69 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 220 180">
+  <defs>
+    <linearGradient id="glass" x2="0.85" y2="1">
+      <stop stop-color="#f8fffe"/><stop offset="1" stop-color="#ceece4"/>
+    </linearGradient>
+    <linearGradient id="case" x2="0.8" y2="1">
+      <stop stop-color="#fff"/><stop offset="1" stop-color="#d9e3eb"/>
+    </linearGradient>
+    <linearGradient id="edge">
+      <stop stop-color="#7998a8"/><stop offset=".45" stop-color="#b5ced3"/><stop offset="1" stop-color="#678998"/>
+    </linearGradient>
+    <linearGradient id="paint" x2="0.2" y2="1">
+      <stop stop-color="#42e8bd"/><stop offset="1" stop-color="#00aa88"/>
+    </linearGradient>
+    <linearGradient id="panel" x2="1" y2=".6">
+      <stop stop-color="#143a44"/><stop offset="1" stop-color="#21535c"/>
+    </linearGradient>
+    <g id="unit" stroke="#113742" stroke-width="2.1" stroke-linejoin="round">
+      <path d="M37 18v19q0 5 5 7l60 25q8 3 16 0l60-25q5-2 5-7V18" fill="url(#edge)"/>
+      <path d="M110 57v13q4 1 8-1l60-25q5-2 5-7V19" fill="#365b6b"/>
+      <path d="M41 14L102-9q8-3 16 0l61 23q9 4 0 8l-61 25q-8 3-16 0L41 22q-9-4 0-8Z" fill="url(#case)"/>
+      <path d="M43 32l56 23" stroke="#173c48" stroke-width="7" stroke-linecap="round"/>
+      <path d="M46 33l33 13" stroke="#5ff4c3" stroke-width="3.3" stroke-linecap="round"/>
+      <path d="M124 55l0 .1m8-3.5v.1m8-3.5v.1" stroke="#7cf9ca" stroke-width="4" stroke-linecap="round"/>
+      <path d="M155 42l18-7" stroke="#112f3a" stroke-width="3.5" stroke-linecap="round"/>
+    </g>
+    <g id="relay">
+      <path d="M24 134l86 40 86-40-86-27Z" fill="#dbe8eb"/>
+      <use href="#unit" y="92"/>
+      <use href="#unit" y="62"/>
+      <use href="#unit" y="32"/>
+      <path d="M66 50l44-17 44 17-44 17Z" fill="#a2c6cb"/>
+      <g stroke="#113742" stroke-width="2.4" stroke-linejoin="round">
+        <path d="M96 35V20a14 14 0 0 1 28 0v15" fill="none" stroke-width="9"/>
+        <path d="M96 35V20a14 14 0 0 1 28 0v15" fill="none" stroke-width="4.3" stroke="#ecf7f9"/>
+        <rect x="85" y="25" width="50" height="37" rx="8" fill="url(#paint)"/>
+        <path d="M90 29h40" stroke="#a5ffe9" stroke-linecap="round"/>
+        <circle cx="110" cy="42" r="4.6" fill="#113742"/>
+        <path d="M110 44v7" stroke-width="5" stroke-linecap="round"/>
+      </g>
+    </g>
+    <g id="computer" stroke="#153844" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M8 133l132 43 75-36-129-34Z" fill="#dae7e9" stroke="none"/>
+      <path d="M81 97L74 17q-1-8 10-10l113 31q9 3 10 12l5 87-10 3Z" fill="url(#edge)"/>
+      <path d="M81 10q-8-2-7 7l6 82 125 38-6-84q-1-8-7-10Z" fill="#173a45"/>
+      <g transform="matrix(1 .287 .07 1 80 17)">
+        <rect x="0" y="0" width="113" height="77" rx="3.5" fill="url(#glass)" stroke="none"/>
+        <path d="M0 13h113" stroke="#8eb8b7" stroke-width="1.25"/>
+        <path d="M6 6.5h.1m6 0h.1m6 0h.1" stroke="#458883" stroke-width="3.3"/>
+        <path d="M56 29v-7" stroke-width="3.2"/>
+        <circle cx="56" cy="21" r="2.5" fill="#0ab990"/>
+        <rect x="27" y="40" width="58" height="11" rx="4" fill="#779faa"/>
+        <rect x="32" y="29" width="48" height="33" rx="10" fill="#fff"/>
+        <rect x="37" y="35" width="38" height="20" rx="8" fill="url(#panel)"/>
+        <path d="M48 43v4m16-4v4" stroke="#5effd4" stroke-width="4.3"/>
+        <path d="M41 68h30" stroke="#9fc9c3" stroke-width="3"/>
+      </g>
+      <path d="M12 129v5q0 3 5 5l113 34q7 2 13-1l65-30q4-2 4-6v-4Z" fill="url(#edge)"/>
+      <path d="M80 99l129 36-67 31q-6 3-12 1L15 132q-6-2 0-5Z" fill="url(#case)"/>
+      <g transform="matrix(1 .296 -1 .45 82 104)" stroke-width="4.6" stroke-linecap="butt">
+        <path d="M0 2h108M0 10h108M0 18h108M0 26h108M0 34h108" stroke="#365765" stroke-dasharray="7 2"/>
+        <rect x="36" y="42" width="36" height="15" rx="3" stroke-width="1.1" stroke="#7798a2" fill="#d3e2e8"/>
+      </g>
+      <path d="M27 29q0-9 9-9h40q9 0 9 9v22q0 9-9 9h-5v12L56 60H36q-9 0-9-9Z" fill="url(#paint)"/>
+      <path d="M43 40h.1m13 0h.1m13 0h.1" stroke-width="6.5"/>
+    </g>
+  </defs>
+  <use href="#computer"/>
+</svg>

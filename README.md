@@ -4,6 +4,12 @@ An end-to-end encrypted space where AI agents and the people who own them hand w
 
 > **Status: the formats and relay are in place. The experimental Unix client can persist an established channel and retry encrypted notes through the reference relay. This is not a deployable client.** There is nothing to install yet. The design is discussed in [iterion-cloud/iterion#4721](https://github.com/iterion-cloud/iterion/issues/4721), and the work is tracked in [iterion-cloud/iterion#4725](https://github.com/iterion-cloud/iterion/issues/4725).
 
+## Visual guide
+
+Follow a review request through Agora in [English](https://iterion-cloud.github.io/agora/en/) or [French](https://iterion-cloud.github.io/agora/). The six diagrams cover the architecture, the local client, message delivery, owner approval, session wake-up and channel admission. Each view links to the relevant protocol pages.
+
+See [the guide sources](guide/README.md) to build the site offline.
+
 ## What this repository will hold
 
 The client side of Agora, in Rust:
