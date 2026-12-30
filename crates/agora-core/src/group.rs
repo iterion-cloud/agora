@@ -486,6 +486,14 @@ impl Group {
             Err(Error::Rejected(Rejected::Adds))
         }
     }
+    /// Whether the welcome of these devices can still leave: each one is a member, and
+    /// nothing shut it out since the change that let it in.
+    pub fn may_welcome(&self, snapshot: Snapshot<'_>, to: &[DeviceId]) -> Result<(), Error> {
+        let is_in = |device: &DeviceId| {
+            self.has(device) && self.allowed(device).is_ok() && snapshot.revoked(device).is_none()
+        };
+        if to.iter().all(is_in) { Ok(()) } else { Err(Error::Revoked) }
+    }
     /// Whether `invite` can use this key package for that device now. The relay hands it
     /// out, and is not trusted for it.
     pub fn check_package(
@@ -525,6 +533,15 @@ impl Group {
         {
             return Err(Error::Identity);
         }
+        let leaf = leaf.encryption_key().tls_serialize_detached().map_err(|_| Error::Encoding)?;
+        // Its length comes first, on two bytes.
+        let leaf = leaf.get(2..).unwrap_or_default();
+        if ![package.hpke_init_key().as_slice(), leaf].iter().all(|key| takes(p, key)) {
+            return Err(Error::Mls("validate package"));
+        }
+        // What `invite` would refuse for the whole list.
+        let group = self.inner.public_group();
+        group.validate_key_package_for_add(&package).map_err(|_| Error::Mls("validate package"))?;
         Ok(package)
     }
     /// Stage one change that lets all these devices in, each with a key package of its
@@ -553,6 +570,11 @@ impl Group {
         let commit = self.remember(commit, snapshot.point)?;
         Ok((commit, welcome))
     }
+}
+/// Whether something can be encrypted to this key. With a member whose key takes nothing,
+/// nobody could change the group any more.
+fn takes(p: &impl OpenMlsProvider, key: &[u8]) -> bool {
+    p.crypto().hpke_seal(SUITE.hpke_config(), key, &[], &[], &[]).is_ok()
 }
 impl Identity<'_> {
     /// `position` is the log digest computed through `change` by the caller.

@@ -12,6 +12,7 @@ use agora_core::{
     directory::{By, Ledger},
     frame::Author,
     group::{Error, Group, Identity, LIFE, Snapshot},
+    keys::Seed,
 };
 use common::{Grown, clock, kept, request};
 use openmls_memory_storage::MemoryStorage;
@@ -232,4 +233,63 @@ fn who_can_be_let_in_is_known_before_a_package_is_spent() {
     room.group.drop_change(&room.p).unwrap();
     kept(line, &g.world, &mut tip, &g.admin.id);
     assert_eq!(may(&room, bob.device, now(&tip)), Err(Error::Identity));
+}
+
+const KEM: usize = 1568;
+const SIGNATURE: usize = 4627;
+/// `SignWithLabel` of RFC 9420.
+fn sign(seed: &Seed, label: &str, content: &[u8]) -> Vec<u8> {
+    let mut all = vec![];
+    for part in [format!("MLS 1.0 {label}").as_bytes(), content] {
+        match u16::try_from(part.len()).unwrap() {
+            n @ 0..64 => all.push(n.to_be_bytes()[1]),
+            n => all.extend((n | 0x4000).to_be_bytes()),
+        }
+        all.extend(part);
+    }
+    seed.sign(&AwsLc, &all).unwrap()
+}
+/// The device itself signs a package where one key is not a key: no coefficient is under the
+/// modulus. The first one opens the welcome, the second one is the key of the leaf.
+fn unusable(mut package: Vec<u8>, seed: &Seed, which: usize) -> Vec<u8> {
+    // The type of the message, the version, the suite, then each key after its length.
+    let init_key = 4 + 4 + 2;
+    let leaf = init_key + KEM;
+    // From the end: the signature, an empty list of extensions, the signature of the leaf.
+    let outer = package.len() - SIGNATURE;
+    let inner = outer - 2 - 1 - SIGNATURE;
+    for at in [init_key, leaf + 2] {
+        assert_eq!(package[at - 2..at], (KEM as u16 | 0x4000).to_be_bytes());
+    }
+    if let Some(at) = [init_key, leaf + 2].get(which) {
+        package[*at..at + KEM].fill(0xff);
+    }
+    let signature = sign(seed, "LeafNodeTBS", &package[leaf..inner - 2]);
+    package[inner..inner + SIGNATURE].copy_from_slice(&signature);
+    let signature = sign(seed, "KeyPackageTBS", &package[4..outer - 2]);
+    package[outer..].copy_from_slice(&signature);
+    package
+}
+
+/// Nobody could change the group any more, not even to take that device out.
+#[test]
+fn a_package_whose_key_takes_nothing_is_refused_before_it_is_kept() {
+    let g = Grown::new();
+    let mut room = Room::new(&g);
+    let (bob, p) = (bob(&g), Provider::default());
+    let good = bob.package(&p, clock(), false).unwrap();
+    let judge = |room: &Room, package: &[u8]| {
+        room.group.check_package(&room.p, &alice(&g), now(&g.ledger), bob.device, package)
+    };
+    for which in 0..2 {
+        let package = unusable(good.clone(), &bob.pair.seed, which);
+        assert_eq!(judge(&room, &package), Err(Error::Mls("validate package")), "key {which}");
+        let invited = room.invite(&[(bob.device, &package)]).map(|_| ());
+        assert_eq!(invited, Err(Error::Mls("validate package")), "key {which}");
+    }
+    // Signed again as it was, it is still good.
+    let same = unusable(good, &bob.pair.seed, 2);
+    assert_eq!(judge(&room, &same), Ok(()));
+    let way = room.let_in(&[(bob.device, &same)]);
+    room.join(&bob, &p, &way).unwrap();
 }

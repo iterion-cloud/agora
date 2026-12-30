@@ -7,15 +7,16 @@ mod pair;
 use agora_awslc::AwsLc;
 use agora_client::{Arrival, Arrivals, Error};
 use agora_contract::{
+    frame::{Detail, Point},
     ids::{DeviceId, LogId},
-    relay::{Code, Progress, Slot, Take, Taken},
+    relay::{Append, Code, Progress, Slot, Take, Taken},
 };
 use agora_core::{
     directory::{Ledger, Sight},
     group::{self, Identity},
 };
 use common::{Grown, clock, request};
-use crowd::{AGENT, CAROL, Crowd, Member};
+use crowd::{AGENT, CAROL, Crowd, LAPTOP, Member};
 use openmls_traits::random::OpenMlsRand;
 use pair::{Host, Link, Pair, now, only_group, pair, revoke, root, turned};
 use std::{fs, path::PathBuf};
@@ -206,6 +207,105 @@ fn who_comes_in_keeps_how_far_it_had_read_the_directory() {
     assert_eq!(inside.queue(b"no").map_err(only_group), Err(group::Error::OlderDirectory));
     inside.ledger = whole;
     assert_eq!(inside.queue(b"no").map_err(only_group), Err(group::Error::Revoked));
+}
+
+/// `enter` ended, and the host stopped before it wrote that down.
+#[test]
+fn a_host_that_stopped_as_its_device_came_in_finds_its_client() {
+    let crowd = Crowd::new();
+    let (_, mut bob) = start(&crowd);
+    let link = Link::new(&crowd.g, &crowd.g.member.id);
+    let mut agent = Guest::new(&crowd, AGENT, &bob.log);
+    let_in(&mut bob, &link, agent.id.device);
+    for _ in 0..3 {
+        let found = agent.knock().unwrap();
+        assert!(
+            matches!(&found, Arrival::In { by, .. } if by == bob.id.device),
+            "{}",
+            tell(&found)
+        );
+        drop(found);
+        agent.reopen();
+    }
+    // Another key does not open it: the host has to know.
+    let key = std::mem::replace(&mut agent.key, [1; 32]);
+    assert!(matches!(agent.knock(), Err(Error::Authentication)));
+    agent.key = key;
+    let mut inside = agent.enter();
+    inside.read(&agent.link);
+    inside.queue(b"in").unwrap();
+    inside.flush(&agent.link);
+    assert_eq!(bob.read(&link).1, ["in"]);
+    // Once it has read on, it is no news any more.
+    drop(inside);
+    assert_eq!(tell(&agent.knock().unwrap()), "waits CaughtUp");
+}
+
+/// Its author wrote it, and somebody changed one bit. Whoever may write in the log can post it.
+fn forged(append: Append) -> Append {
+    let mut bytes = append.payload.as_bytes().to_vec();
+    *bytes.last_mut().unwrap() ^= 1;
+    Append { payload: bytes.try_into().unwrap(), ..append }
+}
+
+/// It needs an entry that the retention took. The relay is honest.
+#[test]
+fn a_welcome_that_nobody_signed_closes_the_door_to_nobody() {
+    let crowd = Crowd::new();
+    let (mut alice, mut bob) = start(&crowd);
+    let link = Link::new(&crowd.g, &crowd.g.member.id);
+    let mut agent = Guest::new(&crowd, AGENT, &bob.log);
+    let here = Grown::point(&crowd.g.ledger);
+    // A line that nobody has would make it wait for the directory.
+    for directory in [here, Point { number: common::at(999), ..here }] {
+        alice.read();
+        let change = alice.post(&forged(alice.sign(Detail::Change, vec![1])));
+        alice.read();
+        let change = Point { number: change.number, digest: here.digest };
+        let detail = Detail::Welcome { to: vec![agent.id.device.clone()], change };
+        alice.post(&forged(alice.sign_at(directory, detail, vec![1])));
+    }
+    let_in(&mut bob, &link, agent.id.device);
+    agent.link.emptied.set(1);
+    let mut inside = agent.enter();
+    inside.read(&agent.link);
+    inside.queue(b"in").unwrap();
+    inside.flush(&agent.link);
+    assert_eq!(bob.read(&link).1, ["in"]);
+}
+
+/// The one who invites was away between the change and its welcome.
+#[test]
+fn a_welcome_whose_change_was_emptied_is_passed() {
+    let crowd = Crowd::new();
+    let (mut alice, mut bob) = start(&crowd);
+    let link = Link::new(&crowd.g, &crowd.g.member.id);
+    let mut agent = Guest::new(&crowd, AGENT, &bob.log);
+    let_in(&mut bob, &link, agent.id.device);
+    agent.link.emptied.set(bob.client().position().unwrap().number.get() - 1);
+    assert_eq!(tell(&agent.knock().unwrap()), "refused Invitation");
+    assert_eq!(tell(&agent.knock().unwrap()), "waits CaughtUp");
+    alice.read();
+    alice.remove(agent.id.device);
+    bob.read(&link);
+    let_in(&mut bob, &link, agent.id.device);
+    agent.enter();
+}
+
+/// The members refuse it at once, whatever it cites, and so does a newcomer.
+#[test]
+fn a_device_shut_out_makes_no_newcomer_wait() {
+    let crowd = Crowd::new();
+    let (mut alice, _) = start(&crowd);
+    crowd.open(&alice.log);
+    let mut laptop = alice.let_in(crowd.id(LAPTOP));
+    laptop.read();
+    let mut agent = Guest::new(&crowd, AGENT, &alice.log);
+    let here = Grown::point(&crowd.g.ledger);
+    let detail = Detail::Welcome { to: vec![agent.id.device.clone()], change: here };
+    laptop.post(&laptop.sign_at(Point { number: common::at(999), ..here }, detail, vec![1]));
+    revoke(&crowd.g, &mut agent.ledger, laptop.id.device);
+    assert_eq!(tell(&agent.knock().unwrap()), "refused Revoked");
 }
 
 /// A page that is false once does not make a device miss its welcome.

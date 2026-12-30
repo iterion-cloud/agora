@@ -177,7 +177,9 @@ impl Client {
         let number = EntryNumber::try_from(1).map_err(|_| Error::Protocol)?;
         let change = Point { number, digest: state.settled.digest };
         let detail = Detail::Welcome { to: to.to_vec(), change };
-        let sample = self.sign(id, snapshot, state.settled, detail, welcome.clone())?;
+        // It cites that change: the log may still be empty.
+        let cites = Position { number: number.into(), digest: change.digest };
+        let sample = self.sign(id, snapshot, cites, detail, welcome.clone())?;
         let largest = append.payload.as_bytes().len().max(sample.payload.as_bytes().len() + DIGITS);
         if u64::try_from(largest).map_or(true, |size| size > state.invitations.entry_bytes) {
             return Err(Error::TooLarge);

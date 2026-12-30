@@ -9,7 +9,7 @@ use agora_contract::{
     frame::{Detail, Envelope, Header, Point},
     ids::{DeviceId, LogId, RequestId},
     policy::{Class, Policy, Writers},
-    relay::{Appended, Chain, Code, Entry, Page, Position, Progress, Relay},
+    relay::{Appended, Chain, Code, Entry, Page, Position, Progress, Relay, Slot},
 };
 use agora_core::{
     directory::{By, Ledger, Sight},
@@ -42,12 +42,15 @@ pub struct Link<'a> {
     twist: Cell<Option<Twist<'a>>>,
     /// The largest payload, in place of what the relay says.
     pub entry_bytes: Cell<Option<u64>>,
+    /// The retention took the entries up to this one.
+    pub emptied: Cell<u64>,
 }
 impl<'a> Link<'a> {
     pub fn new(g: &'a Grown, device: &'a DeviceId) -> Self {
         let (lose, posts, instead) = (Cell::default(), Cell::default(), Cell::default());
         let (taken, twist, entry_bytes) = (Cell::default(), Cell::default(), Cell::default());
-        Self { g, device, lose, posts, instead, taken, twist, entry_bytes }
+        let emptied = Cell::default();
+        Self { g, device, lose, posts, instead, taken, twist, entry_bytes, emptied }
     }
     /// Nothing false is said any more.
     pub fn heal(&self) {
@@ -89,11 +92,15 @@ impl Transport for Link<'_> {
         if post && self.lose.replace(false) {
             return Err(Error::Transport);
         }
-        if path.contains("/entries?after=")
-            && let Some(twist) = self.twist.take()
-        {
-            let mut page = serde_json::from_slice(&answer.body).unwrap();
-            twist(&mut page);
+        if path.contains("/entries?after=") && answer.status == 200 {
+            let mut page: Page = serde_json::from_slice(&answer.body).unwrap();
+            let emptied = self.emptied.get();
+            for slot in page.entries.iter_mut().filter(|slot| slot.number().get() <= emptied) {
+                *slot = Slot::Emptied(slot.number());
+            }
+            if let Some(twist) = self.twist.take() {
+                twist(&mut page);
+            }
             return Ok((200, serde_json::to_vec(&page).unwrap()));
         }
         if let ("/v0/relay", Some(most)) = (path, self.entry_bytes.get()) {
@@ -163,10 +170,9 @@ pub struct Pair {
     pub b: Provider,
     pub second: Group,
 }
-pub fn pair(g: &Grown) -> Pair {
-    let (log, mut chain) = g.channel();
-    let (a, b) = (Provider::default(), Provider::default());
-    let (alice, bob) = people(g);
+/// A channel that Alice has just made: its log is empty.
+pub fn made(g: &Grown) -> (LogId, Chain, Provider, Group) {
+    let ((log, chain), a) = (g.channel(), Provider::default());
     let bytes = Policy {
         channel: log.clone(),
         name: "team".to_owned().try_into().unwrap(),
@@ -180,7 +186,13 @@ pub fn pair(g: &Grown) -> Pair {
     .write()
     .unwrap();
     let policy = g.admin.authority().policy(&AwsLc, &bytes).unwrap();
-    let mut first = alice.create(&a, &log, now(&g.ledger), &policy).unwrap();
+    let first = people(g).0.create(&a, &log, now(&g.ledger), &policy).unwrap();
+    (log, chain, a, first)
+}
+pub fn pair(g: &Grown) -> Pair {
+    let (log, mut chain, a, mut first) = made(g);
+    let b = Provider::default();
+    let (alice, bob) = people(g);
     let package = bob.package(&b, clock(), false).unwrap();
     let (change, welcome) =
         first.invite(&a, &alice, now(&g.ledger), &[(bob.device, &package)]).unwrap();

@@ -17,7 +17,7 @@ use agora_core::{
 };
 use common::{Grown, clock, request};
 use crowd::{AGENT, CAROL, Crowd, LAPTOP, Member};
-use pair::{Host, Link, Pair, declined, pair, revoke};
+use pair::{Host, Link, Pair, declined, made, pair, revoke};
 use std::sync::atomic::Ordering::Relaxed;
 
 /// Alice administers, without the client. Bob has it. Nobody else can read the log.
@@ -86,6 +86,67 @@ fn role(g: &Grown, log: &LogId, account: &str) -> Option<Role> {
 fn restart(host: &mut Host, link: &Link) {
     host.reopen();
     host.read(link);
+}
+
+/// Its log is empty: nothing can be cited yet.
+#[test]
+fn the_first_change_of_a_channel_can_be_an_invitation() {
+    let crowd = Crowd::new();
+    let g = &crowd.g;
+    let (log, chain, p, group) = made(g);
+    let mut alice = pair::host(g, crowd.id(0), log.clone(), &chain, p, group);
+    let link = Link::new(g, &g.admin.id);
+    let carol = Newcomer::new(&crowd, CAROL);
+    let to = [carol.publish().id.device.clone()];
+    alice.read(&link);
+    alice.take(&link, &to[0]).unwrap();
+    alice.invite(&to).unwrap();
+    alice.flush(&link);
+    assert_eq!(alice.read(&link).1, ["change"]);
+    alice.welcome().unwrap().unwrap();
+    alice.queue(b"hello").unwrap();
+    alice.flush(&link);
+    assert_eq!(carol.enter(&log).unwrap(), [b"hello"]);
+}
+
+/// It would open every note since the change that let it in.
+#[test]
+fn no_welcome_leaves_for_a_device_that_is_out() {
+    for revoked in [true, false] {
+        let crowd = Crowd::new();
+        let (mut alice, mut bob) = start(&crowd);
+        let link = Link::new(&crowd.g, &crowd.g.member.id);
+        let (agent, carol) = (Newcomer::new(&crowd, AGENT), Newcomer::new(&crowd, CAROL));
+        let both = [agent.id.device.clone(), carol.id.device.clone()];
+        for newcomer in [&agent, &carol] {
+            bob.take(&link, newcomer.publish().id.device).unwrap();
+        }
+        bob.invite(&both).unwrap();
+        bob.flush(&link);
+        bob.read(&link);
+        // It is signed first, and the rest comes before it leaves.
+        let welcome = bob.welcome().unwrap().unwrap();
+        if revoked {
+            revoke(&crowd.g, &mut bob.ledger, &both[0]);
+        } else {
+            alice.read();
+            alice.remove(&both[0]);
+            bob.read(&link);
+        }
+        let posts = link.posts.get();
+        for _ in 0..2 {
+            let held = bob.flush_one(&link);
+            assert!(matches!(held, Err(Error::Unwelcome(request)) if request == welcome));
+        }
+        assert_eq!(link.posts.get(), posts);
+        // The log may have it, from before.
+        assert!(matches!(bob.client().withdraw(&welcome), Err(Error::Pending)));
+        bob.read(&link);
+        bob.client().withdraw(&welcome).unwrap();
+        assert_eq!(bob.welcome().unwrap(), None);
+        // Nothing of that invitation is in the way of the next one.
+        assert!(matches!(bob.invite(&both), Err(Error::NotTaken(device)) if device == both[0]));
+    }
 }
 
 #[test]

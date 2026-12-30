@@ -3,7 +3,7 @@
 use agora_awslc::AwsLc;
 use agora_contract::{
     Fields,
-    frame::{Detail, Envelope, Header, Point},
+    frame::{Detail, Envelope, Frame, Header, Point},
     ids::{DeviceId, EntryNumber, LogId, Number, RequestId},
     relay::{
         Append, Appended, BadPage, Chain, Code, Cursor, Entry, FORMAT, Kind, Page, Position,
@@ -67,6 +67,9 @@ pub enum Error {
     /// `forget_directory`. It does not leave: the others would stop at it, or wait for
     /// those lines. Read the directory further, or `withdraw` it.
     OtherDirectory(RequestId),
+    /// A device that this welcome lets in was revoked or removed since. It leaves for none of
+    /// them: `withdraw` it, then remove those who are still members, and invite them again.
+    Unwelcome(RequestId),
     Pending,
     /// `take` a key package of this device first.
     NotTaken(DeviceId),
@@ -297,6 +300,8 @@ enum Last {
     Misplaced(EntryNumber),
     /// It cites lines that the directory given does not have.
     OtherDirectory,
+    /// It would give the keys of the group to a device that is out.
+    Unwelcome,
 }
 impl Last {
     fn error(&self, request: RequestId) -> Error {
@@ -304,6 +309,7 @@ impl Last {
             Self::Declined(code) => Error::Declined(request, *code),
             Self::Misplaced(_) => Error::Misplaced(request),
             Self::OtherDirectory => Error::OtherDirectory(request),
+            Self::Unwelcome => Error::Unwelcome(request),
         }
     }
 }
@@ -573,13 +579,22 @@ impl Client {
         if state.is_stale(&state.outbox[next]) {
             return Err(Error::Stale(request));
         }
-        let elsewhere = snapshot.follows(state.outbox[next].directory).is_err();
-        match self.refused.as_ref().filter(|(refused, _)| *refused == request) {
+        let out = &state.outbox[next];
+        let why = if snapshot.follows(out.directory).is_err() {
+            Some(Last::OtherDirectory)
+        } else if out.is(Kind::Welcome)
+            && group.may_welcome(snapshot, &self.lets_in(&out.append)?).is_err()
+        {
+            Some(Last::Unwelcome)
+        } else {
+            None
+        };
+        match (self.refused.as_ref().filter(|(refused, _)| *refused == request), why) {
             // The directory was read further since.
-            Some((_, Last::OtherDirectory)) if !elsewhere => self.refused = None,
-            Some((_, last)) => return Err(last.error(request)),
-            None if elsewhere => return Err(self.refuse(request, Last::OtherDirectory)),
-            None => (),
+            (Some((_, Last::OtherDirectory)), None) => self.refused = None,
+            (Some((_, last)), _) => return Err(last.error(request)),
+            (None, Some(last)) => return Err(self.refuse(request, last)),
+            (None, None) => (),
         }
         connect(t, &self.device)?;
         let before = self.answer.take();
@@ -625,6 +640,18 @@ impl Client {
         self.store.commit(&state)?;
         Ok(Some(ack))
     }
+    /// The devices that a welcome of this device names.
+    fn lets_in(&self, append: &Append) -> Result<Vec<DeviceId>, Error> {
+        let Append { request, kind, cites, payload } = append.clone();
+        // Neither its place nor its time is known, and nothing here depends on them.
+        let number = EntryNumber::try_from(cites.number.get() + 1).map_err(|_| Error::Protocol)?;
+        let (device, time) = (self.device.clone(), Number::default());
+        let entry = Entry { number, time, device, request, kind, cites, payload };
+        match Frame::read(&self.log, &entry).map(|frame| frame.header.detail) {
+            Ok(Detail::Welcome { to, .. }) => Ok(to),
+            _ => Err(Error::StorageFormat),
+        }
+    }
     fn is_sure(
         &mut self,
         request: &RequestId,
@@ -643,10 +670,11 @@ impl Client {
         last.error(request)
     }
     /// Let go of a note that a change left behind, or of a request that `flush_one` saw
-    /// refused for good, misplaced before what it cites, or signed for another directory. Such a request is let go once
-    /// the log, read since the refusal, does not have it: a note would leave twice, and
-    /// the author of a change that counts would be cut off. The text is not kept: the
-    /// caller queues it again if it still matters.
+    /// refused for good, misplaced before what it cites, signed for another directory, or
+    /// welcoming a device that is out. Such a request is let go once the log, read since the
+    /// refusal, does not have it: a note would leave twice, and the author of a change that
+    /// counts would be cut off. The text is not kept: the caller queues it again if it still
+    /// matters.
     pub fn withdraw(&mut self, request: &RequestId) -> Result<(), Error> {
         let mut state = self.store.read()?;
         let at = state.find(request)?;

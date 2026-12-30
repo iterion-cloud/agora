@@ -7,13 +7,14 @@ use agora_contract::{
     relay::{Append, Appended, Chain, Cursor, Entry, Kind, Page, Position, Progress, Slot},
 };
 use agora_core::{
-    directory::Ledger,
-    frame::Author,
+    directory::{Ledger, Sight},
+    frame::{self, Author},
     group::{self, Group, Identity, Snapshot, Verdict},
     ids,
+    keys::Key,
 };
 use serde::{Deserialize, Serialize};
-use std::path::Path;
+use std::{io::ErrorKind, path::Path};
 
 /// Where this device stands in front of one channel.
 #[derive(Default, Serialize, Deserialize)]
@@ -23,6 +24,9 @@ pub(crate) struct Door {
     /// Nothing for this device up to there. It stays once the device is in: an old welcome
     /// could still be opened by the package of last resort.
     after: Number,
+    /// Where the last call that let this device in put its client, and who let it in. The host
+    /// may have stopped before it knew.
+    came_in: Option<(Position, DeviceId)>,
 }
 
 /// What `enter` found.
@@ -76,6 +80,21 @@ fn change(entry: &Entry, log: &LogId, device: &DeviceId) -> Option<Point> {
     }
 }
 
+/// Whether its author did not sign it. Anyone who can write in the log can post such an entry:
+/// nothing is fetched for it, and it makes nobody wait.
+fn is_forged(entry: &Entry, log: &LogId, ledger: &Ledger) -> bool {
+    let Ok(read) = Frame::read(log, entry) else { return true };
+    let point = read.header.directory;
+    let known = ledger.sight(point) == Sight::There;
+    // A device keeps its key for good: the lines that are read tell it, whatever it cites.
+    let last = EntryNumber::try_from(ledger.position().number.get()).unwrap_or(point.number);
+    match ledger.key(&entry.device, last.min(point.number)).map(Key::from_bytes) {
+        Some(Ok(key)) => frame::open(&AwsLc, log, entry, &key).is_err(),
+        // Nobody that this directory names, as far as it is read.
+        _ => known,
+    }
+}
+
 impl Arrivals {
     /// Sign a request to come in, and keep it until the log shows it. `enter` sends it. The
     /// same one is given again until then.
@@ -121,13 +140,29 @@ impl Arrivals {
         connect(t, &self.device)?;
         let mut state = self.store.read()?;
         let door = state.doors.entry(log.clone()).or_default();
+        if let Some((at, by)) = &door.came_in {
+            match Client::open(root, key, self.device.clone(), log.clone()) {
+                Ok(mut client) if client.position()? == *at => {
+                    client.follow(Snapshot::last(ledger)?)?;
+                    return Ok(Arrival::In { client: client.into(), by: by.clone() });
+                }
+                // It went on from there, or the host has it, or this is a place for another
+                // stay.
+                Ok(_) => (),
+                Err(Error::Io(why))
+                    if matches!(why.kind(), ErrorKind::NotFound | ErrorKind::WouldBlock) => {}
+                Err(why) => return Err(why),
+            }
+        }
         let (entries, progress) = twice(t, log, door.after)?;
         let mut found = None;
         let mut moved = false;
         for slot in entries {
             let number = slot.number();
             if let Slot::Entry(entry) = slot {
-                if let Some(change) = change(&entry, log, &self.device) {
+                if let Some(change) = change(&entry, log, &self.device)
+                    && !is_forged(&entry, log, ledger)
+                {
                     found = Some((entry, change));
                     break;
                 }
@@ -154,8 +189,20 @@ impl Arrivals {
         };
 
         let by = welcome.device.clone();
-        let Some((entry, at)) = self.find(t, log, change)? else {
-            return Ok(Arrival::Waits(Progress::More));
+        if ledger.revoked(&by).is_some() {
+            // Whatever it cites: a device shut out makes nobody wait.
+            self.pass(log, welcome.number)?;
+            return Ok(Arrival::Refused { by, why: group::Error::Revoked });
+        }
+        let (entry, at) = match self.find(t, log, change) {
+            Ok(Some(found)) => found,
+            Ok(None) => return Ok(Arrival::Waits(Progress::More)),
+            Err(Error::Emptied(_)) => {
+                // What it needs does not come back.
+                self.pass(log, welcome.number)?;
+                return Ok(Arrival::Refused { by, why: group::Error::Invitation });
+            }
+            Err(why) => return Err(why),
         };
         let mut why = group::Error::Mls("stage welcome");
         if at.digest != change.digest {
@@ -174,7 +221,8 @@ impl Arrivals {
                             state.kept.remove(i);
                         }
                         let after = welcome.number.into();
-                        state.doors.insert(log.clone(), Door { ask: None, after });
+                        let came_in = Some((at, by.clone()));
+                        state.doors.insert(log.clone(), Door { ask: None, after, came_in });
                         self.store.commit(&state)?;
                         return Ok(Arrival::In { client: client.into(), by });
                     }
