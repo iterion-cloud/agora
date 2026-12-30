@@ -411,7 +411,7 @@ fn a_request_to_come_in_ends_when_the_device_is_in_or_revoked() {
     alice.announce();
     bob.read(&link);
     let after = std::mem::replace(&mut bob.ledger, before);
-    assert_eq!(bob.asking(), [carol.clone()]);
+    assert_eq!(bob.asking().iter().collect::<Vec<_>>(), [carol]);
     bob.ledger = after;
     alice.let_in(crowd.id(CAROL));
     bob.read(&link);
