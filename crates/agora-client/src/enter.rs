@@ -206,6 +206,17 @@ impl Arrivals {
         }
         self.pass(log, number)
     }
+    /// This device was in the channel as far as that, and is out: the welcomes up to there have
+    /// served, whatever a crash hid. For a host that comes in again.
+    pub fn was_in(&mut self, log: &LogId, last: Number) -> Result<(), Error> {
+        let mut state = self.store.read()?;
+        let door = state.doors.entry(log.clone()).or_default();
+        if last <= door.after {
+            return Ok(());
+        }
+        door.after = last;
+        self.store.commit(&state)
+    }
     fn pass(&mut self, log: &LogId, number: EntryNumber) -> Result<(), Error> {
         let mut state = self.store.read()?;
         state.doors.entry(log.clone()).or_default().after = number.into();

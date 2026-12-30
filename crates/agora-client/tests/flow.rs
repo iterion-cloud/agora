@@ -238,8 +238,19 @@ fn a_note_let_go_is_told_until_the_host_knows() {
     bob.flush(&link);
     assert!(bob.client().dropped().unwrap().is_empty());
     assert_eq!(bob.read(&link).1, ["change", "PastEpoch"]);
-    assert_eq!(bob.client().dropped().unwrap(), [late]);
+    assert_eq!(bob.client().dropped().unwrap(), std::slice::from_ref(&late));
     assert!(bob.client().waiting().unwrap().is_empty());
+    // The relay shows junk in the place of this one, which still waits.
+    bob.client().know_dropped(&late).unwrap();
+    let waits = bob.queue(b"waits").unwrap();
+    bob.flush(&link);
+    for _ in 0..2 {
+        link.twist(|page| entry_of(page).payload = junk());
+        bob.client().pull(&link).unwrap();
+    }
+    assert_eq!(bob.consume().unwrap().unwrap(), "Encoding");
+    assert_eq!(bob.client().waiting().unwrap(), [waits]);
+    assert!(bob.client().dropped().unwrap().is_empty());
 }
 
 /// A member can post changes that count for nothing, one after the other.

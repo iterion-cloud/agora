@@ -82,6 +82,8 @@ A device that is not in a channel has only its `Arrivals`. To come in:
 
 `let_in_by` names the author of the welcome again, until you call `know_who_let_in`: a crash may come before you have shown it.
 
+**A device that comes in again calls `was_in` first**, with how far its former store went: a crash may have hidden that the first welcome had served.
+
 The first call reads the log from its start, once. Nothing before the change that lets this device in can be opened.
 
 ## Letting others in
