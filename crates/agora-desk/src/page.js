@@ -128,6 +128,8 @@ function turn(words = "") {
 function forget(words) {
   token = null;
   kept?.removeItem("session");
+  // The next session shows nothing of this one, not even for a moment.
+  at("screen").replaceChildren();
   turn(words);
 }
 

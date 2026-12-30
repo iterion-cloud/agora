@@ -16,7 +16,7 @@ page.serve(&vault, &program, browser)?;
 - **The directory**: made already, 0700, on a local disk. It holds `port`, and one launch at a time. A second launch finds it locked, reads the port, and has `browser` open that page. The port of a run that ended is never used.
 - **`browser`** opens an address and comes back at once. The address holds no secret, since other accounts can read the command line of a program.
 - **`Vault::opens`** says whether a passphrase opens the vault. It is asked again at each unlocking, also while the vault is open. An error is not a wrong passphrase, and costs no wait.
-- **`Program`** answers the requests of the page, from several threads, for as long as a session is open. `act` has no bound of time. `news` is asked twice a second while a page waits, and a session starts at the mark 0: give then all that a screen has to show.
+- **`Program`** answers the requests of the page, from several threads, for as long as a session is open. `act` has no bound of time. `news` is asked twice a second while a page waits, and a session starts at the mark 0: give then all that a screen has to show. **The mark goes forward each time that bytes leave**: news under the mark that the page has, or under an older one, are not given.
 
 **The page sends the passphrase in UTF-8, in the form NFC.** A terminal that asks for it has to give the vault the same form, or an accented passphrase opens in one place and not in the other.
 
@@ -85,7 +85,7 @@ So close the session with the button before an agent uses this browser, and when
 
 ## What it does not protect against
 
-- **A program of the same account.** It can read the passphrase as it is typed, or the memory of the browser.
+- **A program of the same account.** It can read the passphrase as it is typed, or the memory of the browser. It needs only to read files to get the token of the session: Chrome and Firefox write `sessionStorage` on the disk. With it, it does all that the page does until the session ends. The passphrase is not there.
 - **An agent that drives the browser** while a session is open: it does all that the page does, [approvals included](#what-an-approval-is-worth).
 - **An extension of the browser** that may read every page.
 - **Another account that floods the machine with connections.** Each new one is checked in its turn, in a list of all those of the machine: 0.1 to 3 ms on a quiet one, 30 ms with 20 000 connections open. So a few hundred new ones each second can be enough. A flood makes the page slow for as long as it lasts.
@@ -98,6 +98,8 @@ So close the session with the button before an agent uses this browser, and when
 - Put every text in both languages of the table in `page.js`, and in the document through `textContent`.
 - A state shows by a word or a shape, never by its colour alone. The text keeps a contrast of 4.5 to 1, and an edge 3 to 1, in light and in dark.
 - `task test:page` runs `page.js` against a false document and a false server. It does not see the layout, the colours or what a screen reader says: look at those.
+- **One long request at a time**, besides the wait for news. A browser opens about six connections to one address: more requests that last would hold back the button that closes the session.
+- A screen draws inside `#screen`, which is emptied when the session ends.
 - Everything works with the keyboard. When a view takes the place of another, the focus goes to its title or to its first field.
 
 ## Dependencies

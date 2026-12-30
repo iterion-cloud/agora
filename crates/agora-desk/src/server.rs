@@ -181,6 +181,8 @@ impl<'a, V: Vault, P: Program> Server<'a, V, P> {
             let news = loop {
                 let turn = end.min(Instant::now() + TURN);
                 let news = self.program.news(after, turn);
+                // The page would ask again at once for a mark that does not go forward.
+                let news = news.map(|news| news.filter(|(mark, _)| *mark > after));
                 // It may have ended while the page waited, too.
                 self.lock.check(token)?;
                 let last = turn == end || self.over.load(Relaxed);

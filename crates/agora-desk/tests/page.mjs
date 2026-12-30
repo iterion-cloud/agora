@@ -12,19 +12,29 @@ const HTML = read("page.html");
 const settle = () => new Promise((done) => setImmediate(done));
 
 class Element {
-  constructor(tab, attributes) {
+  constructor(tab, parent, tag, attributes) {
+    this.parent = parent;
     this.attributes = attributes;
     this.id = attributes.get("id") ?? "";
     this.hidden = attributes.has("hidden");
     this.value = this.textContent = "";
     this.dataset = {};
+    this.children = [];
     if (attributes.has("data-text")) this.dataset.text = attributes.get("data-text");
     this.classList = { toggle() {} };
-    this.focus = () => (tab.focus = this.id);
+    // A browser gives the focus to nothing that is hidden, nor to a text that has no `tabindex`.
+    const takes = ["input", "button"].includes(tag) || attributes.has("tabindex");
+    this.focus = () => void (takes && this.shown && (tab.focus = this.id));
     this.addEventListener = (_, act) => (this.act = act);
+  }
+  get shown() {
+    return !this.hidden && (this.parent?.shown ?? true);
   }
   getAttribute(name) {
     return this.attributes.get(name) ?? null;
+  }
+  replaceChildren(...children) {
+    this.children = children;
   }
   setAttribute(name, value) {
     this.attributes.set(name, value);
@@ -41,12 +51,19 @@ class Tab {
     this.timers = [];
     this.asked = [];
     this.stored = new Map(session ? [["session", session]] : []);
-    this.elements = [...HTML.matchAll(/<[a-z][a-z0-9]*((?:\s+[a-z-]+(?:="[^"]*")?)*)\s*>/g)].map(
-      ([, all]) => {
-        const attributes = [...all.matchAll(/([a-z-]+)(?:="([^"]*)")?/g)];
-        return new Element(this, new Map(attributes.map(([, name, value]) => [name, value ?? ""])));
-      },
-    );
+    this.elements = [];
+    let parent = null;
+    for (const [, end, tag, all] of HTML.matchAll(/<(\/?)([a-z][a-z0-9]*)((?:\s+[a-z-]+(?:="[^"]*")?)*)\s*>/g)) {
+      if (end) {
+        parent = parent.parent;
+        continue;
+      }
+      const attributes = [...all.matchAll(/([a-z-]+)(?:="([^"]*)")?/g)];
+      const named = new Map(attributes.map(([, name, value]) => [name, value ?? ""]));
+      const element = new Element(this, parent, tag, named);
+      this.elements.push(element);
+      if (!["meta", "link", "input"].includes(tag)) parent = element;
+    }
     this.document = {
       documentElement: {},
       getElementById: (id) => this.at(id),
@@ -74,9 +91,14 @@ class Tab {
   at(id) {
     return this.elements.find((element) => element.id === id);
   }
-  fetch(route, { headers, body, signal }) {
+  fetch(route, { method, headers, body, signal }) {
+    const name = headers["Agora-Do"] ?? "news";
+    // Without these, the server refuses the request.
+    const asks = [method, route, headers["Content-Type"]];
+    const right = ["POST", name === "news" ? "/api/news" : "/api/do", "application/octet-stream"];
+    assert.deepEqual(asks, right);
     return new Promise((done, fail) => {
-      const request = { name: headers["Agora-Do"] ?? "news", route, headers, body, done, fail };
+      const request = { name, headers, body, done, fail };
       this.asked.push(request);
       if (signal) {
         this.timers.push({ at: signal.at, act: () => (this.drop(request), fail(new Error("late"))) });
@@ -135,7 +157,7 @@ class Tab {
   }
   /** The view that shows, and where the focus is. */
   get view() {
-    const shown = ["lock", "room", "leaving"].filter((id) => !this.at(id).hidden);
+    const shown = ["lock", "room", "leaving"].filter((id) => this.at(id).shown);
     return `${shown.join("+")} ${this.focus}`;
   }
 }
@@ -173,10 +195,12 @@ test("a session opens, listens and closes", async () => {
   assert.equal(first.headers["Agora-Wait"], undefined);
   assert.equal(first.headers["Agora-Mark"], "0");
   assert.equal(tab.waits("news").headers["Agora-Mark"], "4");
+  tab.at("screen").children = ["what this session showed"];
   await tab.close();
   await tab.answer("close", 200);
   assert.equal(tab.view, "lock phrase");
   assert.equal(tab.stored.size, 0);
+  assert.deepEqual(tab.at("screen").children, []);
 });
 
 test("the page speaks French to a browser that asks for it", async () => {
@@ -294,6 +318,34 @@ test("a new session listens at once, from the start", async () => {
   assert.equal(tab.view, "room title");
   const { headers } = tab.waits("news");
   assert.deepEqual([headers["Agora-Session"], headers["Agora-Mark"]], ["token-2", "0"]);
+});
+
+test("a late answer to a closing leaves the next session alone", async () => {
+  const tab = await opened();
+  await tab.close();
+  await tab.answer("news", 401);
+  await tab.submit("a phrase");
+  await tab.answer("unlock", 200, "token-2");
+  await tab.answer("close", 401);
+  assert.equal(tab.view, "room title");
+  assert.equal(tab.stored.get("session"), "token-2");
+});
+
+test("the lock keeps its words and the focus while the page asks", async () => {
+  const tab = new Tab();
+  await tab.answer("news", 401);
+  await tab.submit("a phrase");
+  await tab.answer("unlock", 422);
+  tab.focus = "unlock";
+  await tab.answer("news", 401);
+  assert.equal(tab.said, "This is not the right passphrase.");
+  assert.equal(tab.focus, "unlock");
+});
+
+test("every text is in both languages", () => {
+  const [, texts] = SCRIPT.match(/const TEXTS = (\{[\s\S]*?\n\});/);
+  const { fr, en } = vm.runInNewContext(`(${texts})`);
+  assert.deepEqual(Object.keys(fr), Object.keys(en));
 });
 
 test("a page that is loaded again keeps its session", async () => {
