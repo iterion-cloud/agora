@@ -13,7 +13,10 @@ use crate::{
     policy::Class,
     present,
 };
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde::{
+    Deserialize, Deserializer, Serialize,
+    de::{DeserializeOwned, Error as _},
+};
 use std::{collections::BTreeSet, num::NonZeroU32};
 
 pub const FORMAT: &str = "agora.harness/0";
@@ -24,6 +27,9 @@ pub const CLAIM_SECONDS: u32 = 1800;
 /// How long what became of a draft stays in `drafts`, once the message is sent
 /// or declined, in seconds.
 pub const DRAFT_SECONDS: u32 = 86_400;
+
+/// Most members that an agent is shown for one channel.
+pub const MEMBERS: usize = 100;
 
 /// A tool of the MCP server.
 #[derive(Clone, Copy, Debug)]
@@ -76,7 +82,19 @@ pub struct Channel {
     pub class: Class,
     /// Neither the policy nor the limits of the owner forbid it.
     pub can_write: bool,
+    /// Up to [`MEMBERS`], the ones who wrote last first.
+    #[serde(deserialize_with = "members")]
     pub members: Vec<Address>,
+    /// Others are there too.
+    pub more: bool,
+}
+
+fn members<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<Address>, D::Error> {
+    let members = Vec::deserialize(d)?;
+    if members.len() > MEMBERS {
+        return Err(D::Error::custom("more members than an agent is shown"));
+    }
+    Ok(members)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

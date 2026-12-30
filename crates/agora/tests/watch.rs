@@ -1,0 +1,238 @@
+//! `agora watch`, by its real output.
+
+mod fake;
+
+use agora::{
+    link::Link,
+    watch::{End, Watch},
+};
+use fake::{Home, Program, question, until};
+use serde_json::{Value, json};
+use std::{
+    fs,
+    io::{Read, Write},
+    path::Path,
+    process::{Command, Stdio},
+    time::{Duration, Instant},
+};
+
+daemon!();
+
+fn note(number: u32) -> Value {
+    json!({"event": "message", "session": "release-7k3q", "message": format!("release-room#{number}"), "kind": "note"})
+}
+
+fn watch(home: &Home, args: &[&str]) -> Program {
+    Program::start(home.agora(&[&["watch"], args].concat()))
+}
+
+fn number(line: &str) -> u64 {
+    let event: Value = serde_json::from_str(line).unwrap();
+    event["message"].as_str().unwrap().split_once('#').unwrap().1.parse().unwrap()
+}
+
+#[test]
+fn every_event_of_the_contract() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../agora-contract/vectors/events.json");
+    let cases: Vec<Value> = serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
+    let home = Home::new();
+    home.serve();
+    let (lines, documents) = (watch(&home, &[]), watch(&home, &["--json"]));
+    for case in &cases {
+        // Each line comes at once, while the watch goes on.
+        home.event(&case["event"]);
+        assert_eq!(lines.line(), case["line"].as_str().unwrap());
+        assert_eq!(serde_json::from_str::<Value>(&documents.line()).unwrap(), case["event"]);
+    }
+    assert_eq!(cases.len(), 8);
+}
+
+#[test]
+fn it_asks_for_its_session() {
+    let home = Home::new();
+    let daemon = home.serve();
+    let _one = watch(&home, &["--session", "release-7k3q", "--program", "codex"]);
+    until("the question", || !daemon.asked.lock().unwrap().is_empty());
+    let asked = daemon.last();
+    assert_eq!(asked.request, json!({"session": "release-7k3q", "after": null}));
+    assert_eq!(asked.caller.program.unwrap().as_str(), "codex");
+    assert_eq!(asked.caller.folder, home.path().canonicalize().unwrap());
+
+    let mut gone = watch(&home, &["--session", "gone-0000"]);
+    let (code, said) = gone.end();
+    assert_eq!(code, Some(1));
+    assert!(said.contains("Call agora_join"), "{said}");
+    assert_eq!(gone.rest(), [""; 0]);
+}
+
+/// The daemon is killed three times while the watch listens. Events come before,
+/// during and after.
+#[test]
+fn a_daemon_that_starts_again_repeats_and_loses_nothing() {
+    let home = Home::new();
+    let mut daemon = home.daemon();
+    let watch = watch(&home, &["--json"]);
+    let mut last = 0;
+    let mut one = || {
+        last += 1;
+        home.event(&note(last));
+    };
+    let mut seen = vec![];
+    for _ in 0..3 {
+        one();
+        one();
+        seen.extend([number(&watch.line()), number(&watch.line())]);
+        drop(daemon);
+        one();
+        daemon = home.daemon();
+        one();
+        seen.extend([number(&watch.line()), number(&watch.line())]);
+    }
+    assert_eq!(seen, (1..=12).collect::<Vec<_>>());
+    drop(daemon);
+}
+
+/// The answer is cut in its middle: the watch asks from the same place, and prints
+/// an event once.
+#[test]
+fn it_goes_on_from_the_last_event_it_printed() {
+    let home = Home::new();
+    let daemon = home.listen();
+    let watch = watch(&home, &["--json"]);
+    let reply = |after: Value, reply: &str| {
+        let (mut stream, _) = daemon.accept().unwrap();
+        assert_eq!(question(&stream)["arguments"].get("after").unwrap_or(&Value::Null), &after);
+        stream.write_all(reply.as_bytes()).unwrap();
+    };
+    let heard = |position: u32, event: Value| {
+        format!("{}\n", json!({"done": {"position": position, "event": event}}))
+    };
+    // Nothing came yet, and it has a place to go on from all the same.
+    reply(Value::Null, "{\"done\":{\"position\":4}}\n");
+    let five = heard(5, note(5));
+    reply(json!(4), &five[..five.len() / 2]);
+    reply(json!(4), &five[..five.len() - 1]);
+    reply(json!(4), &five);
+    // A daemon with a defect gives it again, then something older, then no event.
+    reply(json!(5), &five);
+    reply(json!(5), &heard(3, note(3)));
+    reply(json!(5), "{\"done\":{\"position\":2}}\n");
+    reply(json!(5), &heard(9, json!({"event": "later", "session": "release-7k3q"})));
+    reply(json!(5), &heard(6, note(6)));
+    reply(json!(6), &heard(7, note(7)));
+    assert_eq!([(); 3].map(|()| number(&watch.line())), [5, 6, 7]);
+}
+
+#[test]
+fn it_says_when_the_daemon_stays_away() {
+    let home = Home::new();
+    let link = Link { path: home.socket(), program: None };
+    let watch = Watch { session: None, json: false, patience: Duration::from_millis(300) };
+    let (mut out, start) = (vec![], Instant::now());
+    assert!(matches!(watch.run(&link, &mut out), End::Gone(_)));
+    assert!(start.elapsed() >= Duration::from_millis(300));
+    assert_eq!(out, b"");
+}
+
+/// The daemon may forget an event once its line is out, and not when it gave it.
+#[test]
+fn an_event_is_heard_once_it_is_printed() {
+    let home = Home::new();
+    let daemon = home.serve();
+    let watch = watch(&home, &["--json"]);
+    for n in 1..=2 {
+        home.event(&note(n));
+        assert_eq!(number(&watch.line()), u64::from(n));
+    }
+    until("both", || *daemon.heard.lock().unwrap() == [1, 2]);
+
+    // Nothing can be written there.
+    let home = Home::new();
+    let daemon = home.listen();
+    let full = fs::File::options().write(true).open("/dev/full").unwrap();
+    let mut watch = home.agora(&["watch"]).stdout(full).spawn().unwrap();
+    let (mut stream, _) = daemon.accept().unwrap();
+    question(&stream);
+    let event = json!({"done": {"position": 1, "event": note(1)}});
+    stream.write_all(format!("{event}\n").as_bytes()).unwrap();
+    let mut said = String::new();
+    stream.read_to_string(&mut said).unwrap();
+    assert_eq!(said, "");
+    watch.wait().unwrap();
+}
+
+/// The error output is closed, or nobody reads it.
+#[test]
+fn it_goes_on_and_ends_when_nobody_hears_its_errors() {
+    for closed in [true, false] {
+        let home = Home::new();
+        let daemon = home.listen();
+        daemon.set_nonblocking(true).unwrap();
+        let mut watch = watch(&home, &["--json"]);
+        if closed {
+            drop(watch.child.stderr.take());
+        }
+        let reply = |reply: Value| {
+            let mut came = None;
+            until("a question", || {
+                came = daemon.accept().ok();
+                came.is_some()
+            });
+            let (mut stream, _) = came.unwrap();
+            stream.set_nonblocking(false).unwrap();
+            question(&stream);
+            stream.write_all(format!("{reply}\n").as_bytes()).unwrap();
+        };
+        // It says each time that it tries again: more than a pipe holds.
+        for position in 1..=9 {
+            reply(json!({"failed": "a".repeat(20_000)}));
+            reply(json!({"done": {"position": position}}));
+        }
+        reply(json!({"done": {"position": 10, "event": note(10)}}));
+        assert_eq!(number(&watch.line()), 10);
+        reply(json!({"refused": {"error": "unknown_session", "hint": "Call agora_join."}}));
+        let mut code = None;
+        until("its end", || {
+            code = watch.child.try_wait().unwrap();
+            code.is_some()
+        });
+        assert_eq!(code.unwrap().code(), Some(1));
+    }
+}
+
+/// It writes to a file, so no reader leaves, and the shell that started it is gone.
+#[test]
+fn it_ends_with_the_program_that_it_is_told() {
+    let home = Home::new();
+    let daemon = home.serve();
+    let mut program = Command::new("/bin/cat").stdin(Stdio::piped()).spawn().unwrap();
+    let watch = home.agora(&[]);
+    let line = "\"$0\" watch --until \"$1\" > lines 2> errors & echo $!";
+    let mut shell = Command::new("/bin/sh");
+    shell.args(["-c", line]).arg(watch.get_program()).arg(program.id().to_string());
+    shell.env_clear().env("HOME", home.path()).current_dir(home.path());
+    let id = String::from_utf8(shell.output().unwrap().stdout).unwrap();
+    let runs = || Path::new("/proc").join(id.trim()).exists();
+    until("the question", || !daemon.asked.lock().unwrap().is_empty());
+    // Longer than it takes to look whether the program runs.
+    std::thread::sleep(Duration::from_secs(3));
+    assert!(runs());
+    // It ends, and nobody asks for its code yet: its number is still taken.
+    drop(program.stdin.take());
+    until("its end", || !runs());
+    program.wait().unwrap();
+    let errors = fs::read_to_string(home.path().join("errors")).unwrap();
+    assert!(errors.contains(&format!("process {} has ended", program.id())), "{errors}");
+}
+
+/// The program that started it is gone, and no event comes to show it.
+#[test]
+fn it_ends_with_its_reader() {
+    let home = Home::new();
+    let daemon = home.serve();
+    let mut child = home.agora(&["watch"]).spawn().unwrap();
+    until("the question", || !daemon.asked.lock().unwrap().is_empty());
+    assert!(child.try_wait().unwrap().is_none());
+    drop(child.stdout.take());
+    until("its end", || child.try_wait().unwrap().is_some());
+}

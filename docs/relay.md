@@ -1,8 +1,12 @@
 # `agora.relay/0`
 
-What a client and a relay say to each other. The relay itself is decided in
-[iterion's ADR-194](https://github.com/iterion-cloud/iterion/blob/main/docs/adr/194-the-agora-relay-numbers-ciphertext-and-judges-nothing.md).
-This page is the format: any server that follows it is a relay.
+Any server that implements this contract can act as a relay. The host chooses the
+address and provides the client with an authenticated [transport](transport.md).
+Use [`agora-conformance`](conformance.md) to check a relay against this contract.
+
+One implementation is the optional [Iterion integration](transport.md#iterion-integration).
+[ADR-194](https://github.com/iterion-cloud/iterion/blob/main/docs/adr/194-the-agora-relay-numbers-ciphertext-and-judges-nothing.md)
+describes how that server hosts the relay.
 
 The types are in `crates/agora-contract/src/relay.rs`, the schema in
 `schemas/agora.relay.0.json`, the vectors in `vectors/`.
