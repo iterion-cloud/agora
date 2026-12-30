@@ -146,7 +146,8 @@ fn check_directory(made: &Extensions<GroupContext>, ledger: &Ledger) -> Result<(
     }
 }
 
-/// The directory snapshot cited by the entry, not the latest known tip.
+/// The directory up to one point: the one that an entry cites, to judge that entry, or the
+/// last one that this device has read, to write or to send.
 #[derive(Clone, Copy)]
 pub struct Snapshot<'a> {
     ledger: &'a Ledger,
@@ -161,6 +162,14 @@ impl<'a> Snapshot<'a> {
     }
     pub fn point(&self) -> Point {
         self.point
+    }
+    /// Refuse a view from before this point, which would not know who was revoked since,
+    /// and another directory.
+    pub fn follows(self, before: Point) -> Result<(), Error> {
+        if self.point.number < before.number {
+            return Err(Error::OlderDirectory);
+        }
+        Self::new(self.ledger, before).map(|_| ())
     }
     /// The line that revoked this device, up to the point.
     fn revoked(self, id: &DeviceId) -> Option<EntryNumber> {
@@ -430,7 +439,7 @@ impl Group {
         self.local(id, snapshot.ledger)?;
         let author = snapshot.owner(id.device, id.pair.key.as_bytes())?;
         self.ready_to_send(snapshot)?;
-        self.check_position(snapshot.point)?;
+        self.check_position(snapshot)?;
         self.check_newcomers(snapshot)?;
         self.allowed(to)?;
         let MlsMessageBodyIn::KeyPackage(input) =

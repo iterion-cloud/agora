@@ -47,14 +47,11 @@ impl Group {
             Ok(())
         }
     }
-    pub(super) fn check_position(&self, point: Point) -> Result<(), Error> {
-        let floor = self.membership.floor;
-        if point.number < floor.number
-            || (point.number == floor.number && point.digest != floor.digest)
-        {
-            return Err(Error::OlderDirectory);
-        }
-        Ok(())
+    /// Refuse the directory of another organisation, and one from before the point that the
+    /// last change that counted cites. It only goes forward.
+    pub fn check_position(&self, snapshot: Snapshot<'_>) -> Result<(), Error> {
+        check_directory(self.inner.extensions(), snapshot.ledger)?;
+        snapshot.follows(self.membership.floor)
     }
     /// A newcomer has not read the revocations before it. It sees in the directory,
     /// where its change cites it, every device that they shut out.
@@ -84,7 +81,7 @@ impl Group {
         snapshot: Snapshot<'_>,
     ) -> Result<Option<EntryNumber>, Error> {
         self.local(id, snapshot.ledger)?;
-        self.check_position(snapshot.point)?;
+        self.check_position(snapshot)?;
         snapshot.owner(id.device, id.pair.key.as_bytes())?;
         Ok(self.oldest_revoked(snapshot))
     }
@@ -107,8 +104,7 @@ impl Group {
     /// Refuse to send while the group holds a device that the log shut out, or that the
     /// directory revokes: its reader knows better than the log who must not read this.
     pub fn check_members(&self, snapshot: Snapshot<'_>) -> Result<(), Error> {
-        check_directory(self.inner.extensions(), snapshot.ledger)?;
-        self.check_position(snapshot.point)?;
+        self.check_position(snapshot)?;
         if self.shut_out().next().is_some() || self.oldest_revoked(snapshot).is_some() {
             return Err(Error::Revoked);
         }
@@ -202,7 +198,7 @@ impl Group {
         target: &DeviceId,
     ) -> Result<Vec<u8>, Error> {
         self.local(id, snapshot.ledger)?;
-        self.check_position(snapshot.point)?;
+        self.check_position(snapshot)?;
         if self.membership.pending.is_some() {
             return Err(Error::Pending);
         }
@@ -232,7 +228,7 @@ impl Group {
     ) -> Result<Vec<u8>, Error> {
         self.local(id, snapshot.ledger)?;
         self.ready_to_send(snapshot)?;
-        self.check_position(snapshot.point)?;
+        self.check_position(snapshot)?;
         snapshot.owner(id.device, id.pair.key.as_bytes())?;
         self.judge(p, snapshot, id.device, None, Some(policy))?;
         let mut updated = self.inner.extensions().clone();
@@ -355,8 +351,8 @@ impl Group {
             return Err(Error::NotChange);
         }
         let point = frame.header.directory;
-        self.check_position(point)?;
         let snapshot = Snapshot::new(ledger, point)?;
+        self.check_position(snapshot)?;
         let msg = MlsMessageIn::tls_deserialize_exact_bytes(frame.content)
             .map_err(|_| Error::Encoding)?
             .try_into_protocol_message()

@@ -70,12 +70,14 @@ const CANDIDATES: [(&str, &str, Filter); 7] = [
         "assignment",
         // Between the word and its value, what JSON, Markdown and French put there.
         concat!(
-            r"(?i)(?:passw(?:or)?d|pwd|passphrase|mot de passe|mdp|token|secret(?:[ _-]?key)?",
-            r"|jeton(?: d.{1,3}acc\xc3\xa8s)?",
-            r"|cl\xc3\xa9 (?:d.{1,3})?(?:api|secr\xc3\xa8te|priv\xc3\xa9e|acc\xc3\xa8s)",
+            r"(?i)(?:passw(?:or)?d|pwd|passphrase|mots?[ _-]?de[ _-]?passe|mdp|token",
+            r"|secret(?:[ _-]?key)?",
+            r"|jetons?(?:[ _-](?:d.{1,3})?(?:acc(?:\xc3[\xa8\x88]|e)s|api|session))?",
+            r"|cl(?:\xc3[\xa9\x89]|e)s?[ _-](?:d.{1,3})?(?:api|secr(?:\xc3[\xa8\x88]|e)tes?",
+            r"|priv(?:\xc3[\xa9\x89]|e)es?|acc(?:\xc3[\xa8\x88]|e)s)",
             r"|(?:api|access|private)[ _-]?(?:key|token))",
-            r#"(?:[\s"'`*\\]|\xc2\xa0|\xe2\x80\xaf)*[:=|]"#,
-            r#"(?:[\s"'`*\\]|\xc2\xa0|\xe2\x80\xaf|\xc2\xab|\xe2\x80\x9c)*"#,
+            r#"(?:[\s"'`*\\]|\xc2[\xa0\xbb]|\xe2\x80[\xaf\x9d\x99])*[:=|]"#,
+            r#"(?:[\s"'`*\\]|\xc2[\xa0\xab]|\xe2\x80[\xaf\x9c\x98\x9e])*"#,
             r"([A-Za-z0-9_.-]{8,})"
         ),
         |v| random(v) && !name(v),
