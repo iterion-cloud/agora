@@ -20,7 +20,7 @@ use agora_core::{
 };
 use common::{Grown, clock, request};
 use crowd::{AGENT, CAROL, Crowd, LAPTOP, Member};
-use pair::{Host, Link, Pair, declined, made, pair, revoke};
+use pair::{Host, Link, Pair, declined, made, only_group, pair, revoke};
 use std::sync::atomic::Ordering::Relaxed;
 
 /// Alice administers, without the client. Bob has it. Nobody else can read the log.
@@ -229,6 +229,35 @@ fn no_welcome_leaves_before_a_revocation_is_read() {
     assert!(matches!(held, Err(Error::Pending)), "emptied: {held:?}");
 }
 
+/// The relay said how far the log goes when it took a note. Then a server that lags does not have
+/// all of it.
+#[test]
+fn no_welcome_leaves_before_all_that_the_relay_told_is_read() {
+    let crowd = Crowd::new();
+    let (mut alice, mut bob) = start(&crowd);
+    let link = Link::new(&crowd.g, &crowd.g.member.id);
+    let carol = Newcomer::new(&crowd, CAROL);
+    let to = [carol.publish().id.device.clone()];
+    bob.take(&link, &to[0]).unwrap();
+    bob.invite(&to).unwrap();
+    bob.flush(&link);
+    bob.read(&link);
+    bob.queue(b"hello").unwrap();
+    bob.welcome().unwrap().unwrap();
+    alice.read();
+    revoke(&crowd.g, &mut alice.ledger, crowd.id(LAPTOP).device);
+    alice.announce();
+    assert!(bob.flush_one(&link).unwrap().is_some());
+    let settled = bob.client().position().unwrap().number;
+    link.twist(move |page| {
+        page.entries.clear();
+        page.last = settled;
+    });
+    let held = bob.flush_one(&link);
+    assert!(matches!(held, Err(Error::Pending)), "{held:?}");
+    assert!(link.twisted());
+}
+
 /// Once the change is in the log, its welcome could leave for none of them, and a plain member
 /// cannot take the others out again.
 #[test]
@@ -261,10 +290,9 @@ fn no_change_leaves_for_a_device_that_the_directory_revokes() {
     carol.enter(&bob.log).unwrap();
 }
 
-/// The directory that the owner went back to does not have the line by which the log shut the
-/// newcomer out.
+/// The log shut the newcomer out, and the relay then hides the line that says why.
 #[test]
-fn no_welcome_leaves_when_the_log_alone_shuts_its_device_out() {
+fn no_welcome_leaves_by_a_directory_that_misses_a_revocation() {
     let crowd = Crowd::new();
     let (mut alice, mut bob) = start(&crowd);
     let link = Link::new(&crowd.g, &crowd.g.member.id);
@@ -274,20 +302,17 @@ fn no_welcome_leaves_when_the_log_alone_shuts_its_device_out() {
     bob.invite(&to).unwrap();
     bob.flush(&link);
     bob.read(&link);
-    let welcome = bob.welcome().unwrap().unwrap();
+    bob.welcome().unwrap().unwrap();
     alice.read();
     revoke(&crowd.g, &mut alice.ledger, &to[0]);
     alice.announce();
     let before = std::mem::replace(&mut bob.ledger, alice.ledger.clone());
     bob.read(&link);
     bob.ledger = before;
-    let point = Grown::point(&bob.ledger);
-    bob.client().change_directory(point).unwrap();
     let posts = link.posts.get();
     for _ in 0..2 {
-        let held = bob.flush_one(&link);
-        let is_held = matches!(&held, Err(Error::Unwelcome(request)) if *request == welcome);
-        assert!(is_held, "{held:?}");
+        let held = bob.flush_one(&link).map_err(only_group);
+        assert_eq!(held.map(|_| ()), Err(group::Error::OlderDirectory));
     }
     assert_eq!(link.posts.get(), posts);
 }

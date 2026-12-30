@@ -8,13 +8,20 @@ use openmls_traits::{
         HpkeKeyPair, KemOutput, SignatureScheme,
     },
 };
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+use std::sync::{
+    Mutex,
+    atomic::{AtomicBool, AtomicU64, Ordering::Relaxed},
+};
 
 /// AWS-LC, unless it is asked to lie.
 #[derive(Default)]
 pub struct Liar {
-    /// From 1: how many key pairs from now, one shows a public key that is not a key.
+    /// From 1: how many key pairs from now, one shows another public key.
     pub pair: AtomicU64,
+    /// The one that it shows. Without any, it is not a key.
+    pub shown: Mutex<Option<Vec<u8>>>,
+    /// The public keys that it drew.
+    pub drawn: Mutex<Vec<Vec<u8>>>,
     /// It says that it encrypted to such a key.
     pub seal: AtomicBool,
 }
@@ -78,9 +85,13 @@ impl OpenMlsCrypto for Liar {
             left = now;
         }
         if left == 1 {
-            // No coefficient is under the modulus.
-            pair.public.fill(0xff);
+            match &*self.shown.lock().unwrap() {
+                Some(key) => pair.public.clone_from(key),
+                // No coefficient is under the modulus.
+                None => pair.public.fill(0xff),
+            }
         }
+        self.drawn.lock().unwrap().push(pair.public.clone());
         Ok(pair)
     }
 }

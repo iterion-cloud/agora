@@ -280,7 +280,7 @@ impl<'a> Keeper<'a> {
         match decision {
             Decision::Forget => client.forget(),
             Decision::Directory(to) => {
-                self.follow.change(t, to).map_err(|why| match why {
+                let ledger = self.follow.change(t, to).map_err(|why| match why {
                     follow::Error::Relay(why) => why,
                     follow::Error::Store(why) => why.into(),
                     // The relay does not show it.
@@ -288,7 +288,7 @@ impl<'a> Keeper<'a> {
                         group::Error::Directory(Sight::Ahead).into()
                     }
                 })?;
-                client.change_directory(to)
+                client.change_directory(Snapshot::new(&ledger, to)?)
             }
             Decision::Skip(number) => {
                 let entry = client.oldest()?.filter(|entry| entry.number == number);

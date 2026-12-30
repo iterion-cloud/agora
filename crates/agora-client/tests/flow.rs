@@ -799,8 +799,7 @@ fn a_change_of_this_device_that_the_owner_skips_is_let_go() {
     // It gave this device another directory before: which one is right is for the owner.
     let other = alice.queue(b"goes on");
     assert!(matches!(other, Err(Error::Group(group::Error::Directory(Sight::Another { .. })))));
-    let right = Grown::point(&alice.ledger);
-    alice.client().change_directory(right).unwrap();
+    alice.choose_directory().unwrap();
     alice.queue(b"goes on").unwrap();
 }
 
@@ -863,8 +862,8 @@ fn a_queued_note_waits_until_the_revoked_device_is_out() {
     alice.queue(b"later").unwrap();
     // The group knows it by itself.
     let client = alice.client.as_mut().unwrap();
-    client.change_directory(old).unwrap();
     let old = Snapshot::new(&alice.ledger, old).unwrap();
+    client.change_directory(old).unwrap();
     let removed = client.remove(&alice.id, old, &g.member.id);
     let queued = client.queue(&alice.id, old, b"no");
     let announced = client.announce(&alice.id, old).map(|_| note.clone());
@@ -931,13 +930,12 @@ fn no_note_leaves_for_a_device_that_the_directory_revokes() {
     let mut theirs = other.ledger.clone();
     revoke(&other, &mut theirs, &other.machine.id);
     let another = group::Error::Directory(Sight::Another { mine: theirs.position().digest });
-    // The group knows its own, whatever the client remembers.
-    alice.client().change_directory(Grown::point(&theirs)).unwrap();
+    let chosen = alice.client().change_directory(now(&theirs)).map_err(only_group);
+    assert_eq!(chosen.as_ref(), Err(&another));
     for _ in 0..2 {
         let elsewhere = alice.client().flush_one(now(&theirs), &link);
         assert_eq!(elsewhere.map_err(only_group).as_ref(), Err(&another));
     }
-    alice.client().change_directory(Grown::point(&bob.ledger)).unwrap();
 
     revoke(&g, &mut alice.ledger, &g.member.id);
     let is_held = |alice: &mut Host| {
