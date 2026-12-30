@@ -69,9 +69,7 @@ impl Group {
         if self.membership.pending.is_some() {
             return Err(Error::Pending);
         }
-        self.check_members()?;
-        // Its author knows better than the log who must not read this.
-        if self.oldest_revoked(snapshot).is_some() { Err(Error::Revoked) } else { Ok(()) }
+        self.check_members(snapshot)
     }
     fn oldest_revoked(&self, snapshot: Snapshot<'_>) -> Option<EntryNumber> {
         let ids = self.inner.members().filter_map(|m| device(&m.credential).ok());
@@ -94,9 +92,15 @@ impl Group {
         let ids = self.inner.members().filter_map(|m| device(&m.credential).ok());
         ids.filter(|id| self.membership.barred.contains_key(id))
     }
-    /// Refuse to send while a device that the log shut out is still in the group.
-    pub fn check_members(&self) -> Result<(), Error> {
-        if self.shut_out().next().is_some() { Err(Error::Revoked) } else { Ok(()) }
+    /// Refuse to send while the group holds a device that the log shut out, or that the
+    /// directory revokes: its reader knows better than the log who must not read this.
+    pub fn check_members(&self, snapshot: Snapshot<'_>) -> Result<(), Error> {
+        check_directory(self.inner.extensions(), snapshot.ledger)?;
+        self.check_position(snapshot.point)?;
+        if self.shut_out().next().is_some() || self.oldest_revoked(snapshot).is_some() {
+            return Err(Error::Revoked);
+        }
+        Ok(())
     }
     /// Whether this entry carries the change that this device prepared.
     pub fn prepared(&self, entry: &Entry) -> bool {

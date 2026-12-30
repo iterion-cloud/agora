@@ -18,7 +18,7 @@ use agora_core::{
 };
 use common::Grown;
 use pair::{Host, Link, Peer, both, changed, declined, now, people, post, refused, revoke, turned};
-use std::sync::atomic::Ordering::Relaxed;
+use std::{fs, sync::atomic::Ordering::Relaxed};
 
 const FAR: u64 = (1 << 53) - 1;
 const TOO_LARGE: &str = r#"{"error_code":"entry_too_large","error":"","setting":"entry"}"#;
@@ -41,7 +41,7 @@ fn stale_notes_are_withdrawn_and_written_again_in_order() {
     let one = bob.queue(b"one").unwrap();
     let two = bob.queue(b"two").unwrap();
     alice.rename();
-    assert_eq!(refused(bob.client(), &link), Code::StaleNote);
+    assert_eq!(refused(&mut bob, &link), Code::StaleNote);
     // The refusal alone tells that there is a change to read, not that it is there.
     assert!(matches!(bob.queue(b"early"), Err(Error::Pending)));
     assert!(matches!(bob.client().withdraw(&one), Err(Error::NotRefused)));
@@ -52,7 +52,7 @@ fn stale_notes_are_withdrawn_and_written_again_in_order() {
     assert!(matches!(bob.queue(b"three"), Err(Error::Pending)));
     let posts = link.posts.get();
     for old in [&one, &two] {
-        assert!(matches!(bob.client().flush_one(&link), Err(Error::Stale(r)) if r == *old));
+        assert!(matches!(bob.flush_one(&link), Err(Error::Stale(r)) if r == *old));
         bob.client().withdraw(old).unwrap();
         assert!(matches!(bob.client().withdraw(old), Err(Error::NotWaiting)));
     }
@@ -75,30 +75,30 @@ fn only_a_final_refusal_lets_go_of_a_note() {
 
     // Two refusals that differ do not confirm each other.
     link.answer(409, r#"{"error_code":"log_closed","error":""}"#);
-    assert_eq!(refused(bob.client(), &link), Code::LogClosed);
+    assert_eq!(refused(&mut bob, &link), Code::LogClosed);
     link.answer(413, TOO_LARGE);
-    assert_eq!(refused(bob.client(), &link), Code::EntryTooLarge);
+    assert_eq!(refused(&mut bob, &link), Code::EntryTooLarge);
     for _ in 0..2 {
         link.answer(429, r#"{"error_code":"rate_exceeded","error":"","setting":"rate"}"#);
-        assert_eq!(refused(bob.client(), &link), Code::RateExceeded);
+        assert_eq!(refused(&mut bob, &link), Code::RateExceeded);
     }
     assert!(matches!(bob.client().withdraw(&note), Err(Error::NotRefused)));
     // A code comes with its own status.
     link.answer(502, TOO_LARGE);
-    assert!(matches!(bob.client().flush_one(&link), Err(Error::Protocol)));
+    assert!(matches!(bob.flush_one(&link), Err(Error::Protocol)));
     link.answer(502, "<html>down for a moment</html>");
-    assert!(matches!(bob.client().flush_one(&link), Err(Error::Transport)));
+    assert!(matches!(bob.flush_one(&link), Err(Error::Transport)));
     // Every change up to there was read, and this note cites it.
     link.answer(409, &format!(r#"{{"error_code":"stale_note","error":"","last_change":{cited}}}"#));
-    let same = bob.client().flush_one(&link);
+    let same = bob.flush_one(&link);
     assert!(matches!(same, Err(Error::Protocol)));
     assert!(matches!(bob.client().withdraw(&note), Err(Error::NotRefused)));
     // A ceiling was raised since the refusal: once the store is open again, the note
     // leaves.
-    assert_eq!(declined(bob.client(), &link, Some((413, TOO_LARGE))), note);
+    assert_eq!(declined(&mut bob, &link, Some((413, TOO_LARGE))), note);
     bob.reopen();
     bob.read(&link);
-    assert_eq!(bob.client().flush_one(&link).unwrap().unwrap().number.get(), cited + 1);
+    assert_eq!(bob.flush_one(&link).unwrap().unwrap().number.get(), cited + 1);
     let sent = bob.client().withdraw(&note);
     assert!(matches!(sent, Err(Error::NotRefused)));
     assert!(matches!(bob.queue(b"before the echo"), Err(Error::Pending)));
@@ -107,9 +107,9 @@ fn only_a_final_refusal_lets_go_of_a_note() {
     let small = bob.queue(b"small").unwrap();
     assert!(matches!(bob.client().withdraw(&large), Err(Error::NotRefused)));
 
-    assert_eq!(refused(bob.client(), &link), Code::EntryTooLarge);
+    assert_eq!(refused(&mut bob, &link), Code::EntryTooLarge);
     assert!(matches!(bob.client().withdraw(&large), Err(Error::NotRefused)));
-    let sure = bob.client().flush_one(&link);
+    let sure = bob.flush_one(&link);
     assert!(matches!(sure, Err(Error::Declined(r, Code::EntryTooLarge)) if r == large));
     assert!(matches!(bob.client().withdraw(&small), Err(Error::NotRefused)));
     // The log may have it.
@@ -118,15 +118,15 @@ fn only_a_final_refusal_lets_go_of_a_note() {
     bob.client().withdraw(&large).unwrap();
     let path = format!("/v0/logs/{}", alice.log);
     assert_eq!(g.world.send(&g.admin.id, "DELETE", &path, None).unwrap().status, 204);
-    assert_eq!(declined(bob.client(), &link, None), small);
+    assert_eq!(declined(&mut bob, &link, None), small);
     // The verdict does not outlive the store: the relay is asked again.
     bob.reopen();
     bob.read(&link);
     assert!(matches!(bob.client().withdraw(&small), Err(Error::NotRefused)));
-    assert_eq!(declined(bob.client(), &link, None), small);
+    assert_eq!(declined(&mut bob, &link, None), small);
     bob.read(&link);
     bob.client().withdraw(&small).unwrap();
-    assert!(bob.client().flush_one(&link).unwrap().is_none());
+    assert!(bob.flush_one(&link).unwrap().is_none());
 }
 
 /// The relay took it, the answer was lost, and the ceiling went down.
@@ -137,8 +137,8 @@ fn a_note_that_the_log_has_is_not_withdrawn() {
     let link = Link::new(&g, &g.member.id);
     let note = bob.queue(b"pay the invoice").unwrap();
     link.lose.set(true);
-    assert!(matches!(bob.client().flush_one(&link), Err(Error::Transport)));
-    assert_eq!(declined(bob.client(), &link, Some((413, TOO_LARGE))), note);
+    assert!(matches!(bob.flush_one(&link), Err(Error::Transport)));
+    assert_eq!(declined(&mut bob, &link, Some((413, TOO_LARGE))), note);
     assert!(matches!(bob.client().withdraw(&note), Err(Error::Pending)));
     assert_eq!(bob.read(&link).1, ["sent"]);
     assert!(matches!(bob.client().withdraw(&note), Err(Error::NotWaiting)));
@@ -154,13 +154,13 @@ fn a_request_refused_for_good_is_not_sent_again() {
     let link = Link::new(&g, &g.member.id);
     let large = bob.queue(&vec![7; 1 << 20]).unwrap();
     bob.queue(b"small").unwrap();
-    assert_eq!(declined(bob.client(), &link, None), large);
+    assert_eq!(declined(&mut bob, &link, None), large);
     let posts = link.posts.get();
     let free = (1..5).find(|_| {
         alice.say(b"meanwhile");
         bob.client().pull(&link).unwrap();
         while bob.consume().unwrap().is_some() {}
-        let again = bob.client().flush_one(&link);
+        let again = bob.flush_one(&link);
         assert!(matches!(again, Err(Error::Declined(r, Code::EntryTooLarge)) if r == large));
         bob.client().withdraw(&large).is_ok()
     });
@@ -180,9 +180,9 @@ fn a_note_given_up_is_not_sent_again_and_is_known_when_it_comes_back() {
     let stuck = bob.queue(b"stuck").unwrap();
     let next = bob.queue(b"next").unwrap();
     link.lose.set(true);
-    assert!(matches!(bob.client().flush_one(&link), Err(Error::Transport)));
+    assert!(matches!(bob.flush_one(&link), Err(Error::Transport)));
     link.answer(403, "<html>blocked on the way</html>");
-    assert!(matches!(bob.client().flush_one(&link), Err(Error::Protocol)));
+    assert!(matches!(bob.flush_one(&link), Err(Error::Protocol)));
     for request in [&taken, &stuck] {
         bob.client().abandon(request).unwrap();
         assert!(matches!(bob.client().abandon(request), Err(Error::NotWaiting)));
@@ -209,6 +209,25 @@ fn a_note_given_up_is_not_sent_again_and_is_known_when_it_comes_back() {
     bob.flush(&link);
     alice.catch_up();
     assert_eq!(alice.heard, ["taken", "next", "after"]);
+}
+
+/// A member can post changes that count for nothing, one after the other.
+#[test]
+fn a_note_given_up_leaves_little_behind() {
+    let g = Grown::new();
+    let (mut alice, mut bob) = both(&g);
+    let link = Link::new(&g, &g.member.id);
+    let text = vec![7; 64 << 10];
+    let mut note = bob.queue(&text).unwrap();
+    let size = |host: &Host| fs::metadata(host.dir.join("state")).unwrap().len();
+    let start = size(&bob);
+    for _ in 0..3 {
+        alice.post(Detail::Change, b"\0\x01\0\x02 not a commit".to_vec());
+        assert_eq!(bob.read(&link).1, ["Encoding"]);
+        bob.client().withdraw(&note).unwrap();
+        note = bob.queue(&text).unwrap();
+    }
+    assert!(size(&bob) < start + text.len() as u64);
 }
 
 /// The relay took it, by its word, and lost it. It leaves again after newer ones.
@@ -267,9 +286,10 @@ fn a_note_of_this_device_from_before_a_change_counts_for_nobody() {
     g.world.faults().takes_stale_notes.store(true, Relaxed);
     let (one, two) = (bob.queue(b"one").unwrap(), bob.queue(b"two").unwrap());
     alice.rename();
-    bob.client().flush_one(&link).unwrap().unwrap();
+    bob.flush_one(&link).unwrap().unwrap();
     link.lose.set(true);
-    assert!(matches!(bob.client().flush_one(&link), Err(Error::Transport)));
+    assert!(matches!(bob.flush_one(&link), Err(Error::Transport)));
+    bob.client().abandon(&two).unwrap();
     // Two pages from before both.
     for _ in 0..2 {
         link.twist(|page| {
@@ -279,10 +299,8 @@ fn a_note_of_this_device_from_before_a_change_counts_for_nobody() {
         bob.client().pull(&link).unwrap();
     }
     assert_eq!(bob.consume().unwrap().unwrap(), "change");
-    assert!(matches!(bob.client().flush_one(&link), Err(Error::Stale(r)) if r == two));
-    bob.client().withdraw(&two).unwrap();
     assert_eq!(bob.client().waiting().unwrap(), [one]);
-    // The first is still waited for, and the second is not.
+    // The first is still waited for. The change made this device forget the second.
     assert_eq!(bob.read(&link).1, ["PastEpoch", "PastEpoch"]);
     alice.catch_up();
     assert_eq!(alice.heard, ["PastEpoch", "PastEpoch"]);
@@ -302,7 +320,7 @@ fn a_note_let_go_is_known_when_the_relay_took_it_too_late() {
         alice.post(Detail::Change, b"\0\x01\0\x02 not a commit".to_vec());
     }
     link.lose.set(true);
-    assert!(matches!(bob.client().flush_one(&link), Err(Error::Transport)));
+    assert!(matches!(bob.flush_one(&link), Err(Error::Transport)));
     for _ in 0..2 {
         link.twist(|page| {
             page.entries.truncate(1);
@@ -311,7 +329,7 @@ fn a_note_let_go_is_known_when_the_relay_took_it_too_late() {
         bob.client().pull(&link).unwrap();
     }
     assert_eq!(bob.consume().unwrap().unwrap(), "Encoding");
-    assert!(matches!(bob.client().flush_one(&link), Err(Error::Stale(r)) if r == one));
+    assert!(matches!(bob.flush_one(&link), Err(Error::Stale(r)) if r == one));
     bob.client().withdraw(&one).unwrap();
     bob.queue(b"two").unwrap();
     assert_eq!(bob.read(&link).1, ["Encoding", "sent"]);
@@ -329,7 +347,7 @@ fn a_request_that_the_host_lost_is_found_again() {
     let two = bob.queue(b"two").unwrap();
     bob.reopen();
     assert_eq!(bob.client().waiting().unwrap(), [one, two.clone()]);
-    bob.client().flush_one(&link).unwrap().unwrap();
+    bob.flush_one(&link).unwrap().unwrap();
     // The relay took the first one. It waits until the log shows it.
     assert_eq!(bob.client().waiting().unwrap().len(), 2);
     assert_eq!(bob.read(&link).1, ["sent"]);
@@ -347,15 +365,15 @@ fn an_acknowledgement_is_only_the_word_of_the_relay() {
     let settled = bob.client().position().unwrap().number.get();
     bob.queue(b"one").unwrap();
     link.answer(200, &format!(r#"{{"number":{settled},"time":1}}"#));
-    let impossible = bob.client().flush_one(&link);
+    let impossible = bob.flush_one(&link);
     assert!(matches!(impossible, Err(Error::Protocol)));
     // A number that something else has.
     link.answer(200, &format!(r#"{{"number":{},"time":1}}"#, settled + 1));
-    bob.client().flush_one(&link).unwrap().unwrap();
-    assert!(bob.client().flush_one(&link).unwrap().is_none());
+    bob.flush_one(&link).unwrap().unwrap();
+    assert!(bob.flush_one(&link).unwrap().is_none());
     alice.say(b"hello");
     assert_eq!(bob.read(&link).1, ["hello"]);
-    let again = bob.client().flush_one(&link).unwrap();
+    let again = bob.flush_one(&link).unwrap();
     assert!(again.is_some());
     assert_eq!(bob.read(&link).1, ["sent"]);
     alice.catch_up();
@@ -375,11 +393,11 @@ fn a_false_number_does_not_close_the_channel_for_good() {
                 let body =
                     format!(r#"{{"error_code":"stale_note","error":"","last_change":{FAR}}}"#);
                 link.answer(409, &body);
-                assert_eq!(refused(bob.client(), &link), Code::StaleNote);
+                assert_eq!(refused(&mut bob, &link), Code::StaleNote);
             }
             "acknowledgement" => {
                 link.answer(200, &format!(r#"{{"number":{FAR},"time":1}}"#));
-                bob.client().flush_one(&link).unwrap().unwrap();
+                bob.flush_one(&link).unwrap().unwrap();
             }
             _ => {
                 alice.say(b"hello");
@@ -518,7 +536,7 @@ fn a_channel_that_never_rests_can_be_written_to() {
         while bob.consume().unwrap().is_some() {}
     }
     bob.queue(b"in between").unwrap();
-    bob.client().flush_one(&link).unwrap().unwrap();
+    bob.flush_one(&link).unwrap().unwrap();
     // A note that the relay declines is let go all the same, and so it is when the
     // entries are signed ones that do not change the group.
     let note = bob.queue(b"too large");
@@ -530,13 +548,13 @@ fn a_channel_that_never_rests_can_be_written_to() {
     };
     next(&mut bob, &mut alice);
     let note = bob.queue(b"too large").unwrap();
-    assert_eq!(declined(bob.client(), &link, Some((413, TOO_LARGE))), note);
+    assert_eq!(declined(&mut bob, &link, Some((413, TOO_LARGE))), note);
     next(&mut bob, &mut alice);
     assert!(matches!(bob.client().withdraw(&note), Err(Error::Pending)));
     next(&mut bob, &mut alice);
     bob.client().withdraw(&note).unwrap();
     bob.queue(b"again").unwrap();
-    bob.client().flush_one(&link).unwrap().unwrap();
+    bob.flush_one(&link).unwrap().unwrap();
     alice.catch_up();
     assert_eq!(alice.heard, ["in between", "again"]);
 }
@@ -564,12 +582,12 @@ fn a_change_put_before_what_it_cites_is_let_go() {
     assert_eq!(alice.client().pull(&link).unwrap(), Progress::Behind);
     let policy = changed(&g.admin, &bob.group, |policy| policy.writers = Writers::Admins);
     let request = alice.change_policy(&policy).unwrap();
-    assert!(matches!(alice.client().flush_one(&link), Err(Error::Protocol)));
+    assert!(matches!(alice.flush_one(&link), Err(Error::Protocol)));
     assert!(matches!(alice.client().withdraw(&request), Err(Error::NotRefused)));
-    let misplaced = alice.client().flush_one(&link);
+    let misplaced = alice.flush_one(&link);
     assert!(matches!(misplaced, Err(Error::Misplaced(r)) if r == request));
     let posts = link.posts.get();
-    assert!(matches!(alice.client().flush_one(&link), Err(Error::Misplaced(_))));
+    assert!(matches!(alice.flush_one(&link), Err(Error::Misplaced(_))));
     assert_eq!(link.posts.get(), posts);
     assert!(matches!(alice.client().withdraw(&request), Err(Error::Pending)));
     assert_eq!(alice.read(&link), (Progress::CaughtUp, vec![]));
@@ -691,7 +709,7 @@ fn a_device_that_cannot_go_on_stops_and_keeps_its_place() {
     bob.fetch(&link);
     let stopped = bob.consume();
     assert!(matches!(stopped, Err(Error::Stopped(group::Error::Directory(Sight::Another { .. })))));
-    let held = bob.client().flush_one(&link);
+    let held = bob.flush_one(&link);
     assert!(matches!(held, Err(Error::Pending)));
     // The directory is mended: nothing was lost.
     bob.ledger = g.ledger.clone();
@@ -758,14 +776,14 @@ fn a_queued_note_waits_until_the_revoked_device_is_out() {
     post(&g, &alice.ledger, &alice.id, &alice.log, &mut chain, what);
     // One answer is enough to hold the note back, and not to settle anything.
     alice.client().pull(&link).unwrap();
-    let unread = alice.client().flush_one(&link);
+    let unread = alice.flush_one(&link);
     assert!(matches!(unread, Err(Error::Pending)));
     assert_eq!(alice.consume().unwrap(), None);
     alice.fetch(&link);
     assert_eq!(alice.consume().unwrap().unwrap(), "revocation");
     alice.reopen();
     alice.read(&link);
-    let held = alice.client().flush_one(&link);
+    let held = alice.flush_one(&link);
     assert!(matches!(held, Err(Error::Group(group::Error::Revoked))));
     let late = alice.queue(b"no");
     assert!(matches!(late, Err(Error::Group(group::Error::Revoked))));
@@ -780,14 +798,14 @@ fn a_queued_note_waits_until_the_revoked_device_is_out() {
     assert!(matches!(alice.remove(&g.member.id), Err(Error::Group(group::Error::Pending))));
     assert!(matches!(alice.client().abandon(&removal), Err(Error::NotRefused)));
     link.lose.set(true);
-    assert!(matches!(alice.client().flush_one(&link), Err(Error::Transport)));
-    alice.client().flush_one(&link).unwrap().unwrap();
+    assert!(matches!(alice.flush_one(&link), Err(Error::Transport)));
+    alice.flush_one(&link).unwrap().unwrap();
     assert_eq!(alice.read(&link).1, ["change"]);
     assert_eq!(alice.client().waiting_change().unwrap(), None);
     assert!(alice.client().shut_out().unwrap().is_empty());
     assert_eq!(alice.client().waiting().unwrap(), std::slice::from_ref(&note));
     let posts = link.posts.get();
-    assert!(matches!(alice.client().flush_one(&link), Err(Error::Stale(_))));
+    assert!(matches!(alice.flush_one(&link), Err(Error::Stale(_))));
     assert_eq!(link.posts.get(), posts);
     alice.client().withdraw(&note).unwrap();
     alice.queue(b"secret plan").unwrap();
@@ -795,11 +813,16 @@ fn a_queued_note_waits_until_the_revoked_device_is_out() {
     bob.catch_up();
     assert_eq!(bob.heard, ["Removed"]);
 
-    // The removal cites a later directory. No change may cite an older one now.
+    // The removal cites a later directory. An older one no longer tells who may read.
     alice.read(&link);
+    alice.queue(b"later").unwrap();
     let old = Snapshot::new(&alice.ledger, old).unwrap();
-    let older = alice.client.as_mut().unwrap().remove(&alice.id, old, &g.member.id);
-    assert!(matches!(older, Err(Error::Group(group::Error::OlderDirectory))));
+    let client = alice.client.as_mut().unwrap();
+    let removed = client.remove(&alice.id, old, &g.member.id);
+    let queued = client.queue(&alice.id, old, b"no");
+    for older in [removed, queued, client.flush_one(old, &link).map(|_| note)] {
+        assert!(matches!(older, Err(Error::Group(group::Error::OlderDirectory))));
+    }
 }
 
 /// The host reads the directory first: it knows of a revocation that the log does not have.
@@ -819,16 +842,16 @@ fn a_member_that_the_directory_revokes_reads_nothing_more() {
     assert_eq!(alice.announce().unwrap().as_ref(), Some(&told));
     assert!(matches!(alice.client().abandon(&told), Err(Error::NotRefused)));
     // It goes ahead of the note, which waits for it and for the removal.
-    alice.client().flush_one(&link).unwrap().unwrap();
+    alice.flush_one(&link).unwrap().unwrap();
     for _ in 0..2 {
-        let held = alice.client().flush_one(&link);
+        let held = alice.flush_one(&link);
         assert!(matches!(held, Err(Error::Group(group::Error::Revoked))));
         alice.read(&link);
     }
     assert_eq!(link.posts.get(), 1);
     assert_eq!(alice.announce().unwrap(), None);
     alice.remove(&g.member.id).unwrap();
-    alice.client().flush_one(&link).unwrap().unwrap();
+    alice.flush_one(&link).unwrap().unwrap();
     assert_eq!(alice.read(&link).1, ["change"]);
     alice.client().withdraw(&note).unwrap();
     alice.queue(b"secret plan").unwrap();
@@ -841,6 +864,62 @@ fn a_member_that_the_directory_revokes_reads_nothing_more() {
     alice.read(&link);
     let own = alice.announce();
     assert!(matches!(own, Err(Error::Group(group::Error::Identity))));
+}
+
+/// Whatever becomes of the announcement, a note that waits is still open to that device.
+#[test]
+fn no_note_leaves_for_a_device_that_the_directory_revokes() {
+    let g = Grown::new();
+    let (mut alice, mut bob) = turned(&g);
+    let link = Link::new(&g, &g.admin.id);
+    // An older line: the agent, who is not in this channel.
+    revoke(&g, &mut alice.ledger, &g.machine.id);
+    bob.ledger = alice.ledger.clone();
+    alice.queue(b"secret plan").unwrap();
+    let other = Grown::new();
+    let elsewhere = alice.client().flush_one(now(&other.ledger), &link);
+    let another =
+        Err(group::Error::Directory(Sight::Another { mine: other.ledger.position().digest }));
+    assert_eq!(elsewhere.map_err(only_group), another);
+
+    revoke(&g, &mut alice.ledger, &g.member.id);
+    let is_held = |alice: &mut Host| {
+        let posts = link.posts.get();
+        assert_eq!(alice.flush_one(&link).map_err(only_group), Err(group::Error::Revoked));
+        assert_eq!(link.posts.get(), posts);
+    };
+    // Nobody announced it yet.
+    is_held(&mut alice);
+    // The relay refuses the announcement for good.
+    let refused_one = alice.announce().unwrap().unwrap();
+    assert_eq!(declined(&mut alice, &link, Some((413, TOO_LARGE))), refused_one);
+    alice.read(&link);
+    alice.client().withdraw(&refused_one).unwrap();
+    is_held(&mut alice);
+    // Another one comes first, and says something else.
+    alice.announce().unwrap().unwrap();
+    bob.announce();
+    assert_eq!(alice.read(&link).1, ["revocation"]);
+    is_held(&mut alice);
+
+    // An administrator need not wait for the announcement. Letting go of it leaves the
+    // removal as it was.
+    let refused_one = alice.announce().unwrap().unwrap();
+    let removal = alice.remove(&g.member.id).unwrap();
+    assert_eq!(declined(&mut alice, &link, Some((413, TOO_LARGE))), refused_one);
+    alice.read(&link);
+    alice.client().withdraw(&refused_one).unwrap();
+    assert_eq!(alice.client().waiting_change().unwrap(), Some(removal));
+    alice.flush_one(&link).unwrap().unwrap();
+    assert_eq!(alice.read(&link).1, ["change"]);
+    let left_behind = alice.flush_one(&link);
+    assert!(matches!(left_behind, Err(Error::Stale(_))));
+}
+fn only_group(error: Error) -> group::Error {
+    match error {
+        Error::Group(why) => why,
+        other => panic!("{other:?}"),
+    }
 }
 
 /// Every member may announce the same line, and one is enough. An announcement is not a
@@ -857,14 +936,14 @@ fn an_announcement_is_let_go_when_another_one_counts() {
     revoke(&g, &mut tip, &g.machine.id);
     bob.read_directory();
     let mine = bob.announce().unwrap().unwrap();
-    assert_eq!(declined(bob.client(), &link, Some((413, TOO_LARGE))), mine);
+    assert_eq!(declined(&mut bob, &link, Some((413, TOO_LARGE))), mine);
     bob.read(&link);
     bob.client().withdraw(&mine).unwrap();
     let mine = bob.announce().unwrap().unwrap();
     alice.rename();
     assert_eq!(bob.read(&link).1, ["change"]);
     link.lose.set(true);
-    assert!(matches!(bob.client().flush_one(&link), Err(Error::Transport)));
+    assert!(matches!(bob.flush_one(&link), Err(Error::Transport)));
     assert_eq!(bob.announce().unwrap(), Some(mine));
     assert_eq!(bob.read(&link).1, ["revocation"]);
     assert_eq!(bob.announce().unwrap(), None);
@@ -881,7 +960,7 @@ fn an_announcement_is_let_go_when_another_one_counts() {
     alice.announce();
     let posts = link.posts.get();
     assert_eq!(bob.read(&link).1, ["revocation"]);
-    assert!(bob.client().flush_one(&link).unwrap().is_none());
+    assert!(bob.flush_one(&link).unwrap().is_none());
     assert_eq!((link.posts.get(), bob.announce().unwrap()), (posts, None));
 }
 
@@ -905,7 +984,7 @@ fn the_change_that_lost_is_let_go_and_its_author_goes_on() {
             // Only a note goes stale. This change is still for the epoch at hand.
             alice.post(Detail::Change, b"\0\x01\0\x02 not a commit".to_vec());
             assert_eq!(bob.read(&link).1, ["Encoding"]);
-            let sent = bob.client().flush_one(&link);
+            let sent = bob.flush_one(&link);
             assert!(matches!(sent, Ok(Some(_))));
             assert_eq!(bob.read(&link).1, ["change"]);
             alice.post(Detail::Change, late.unwrap());
@@ -919,7 +998,7 @@ fn the_change_that_lost_is_let_go_and_its_author_goes_on() {
             bob.read(&link);
         }
         let posts = link.posts.get();
-        assert!(bob.client().flush_one(&link).unwrap().is_none(), "{place}");
+        assert!(bob.flush_one(&link).unwrap().is_none(), "{place}");
         assert_eq!(link.posts.get(), posts);
         bob.queue(b"still here").unwrap();
         bob.flush(&link);
@@ -943,15 +1022,15 @@ fn a_new_policy_holds_after_a_restart() {
     let refused_one = alice.change_policy(&policy).unwrap();
     assert!(matches!(alice.client().withdraw(&refused_one), Err(Error::NotRefused)));
     let too_large = Some((413, TOO_LARGE));
-    assert_eq!(declined(alice.client(), &link, too_large), refused_one);
+    assert_eq!(declined(&mut alice, &link, too_large), refused_one);
     // The log may have it: the relay checks what it likes first.
     assert!(matches!(alice.client().withdraw(&refused_one), Err(Error::Pending)));
     alice.read(&link);
     alice.client().withdraw(&refused_one).unwrap();
     let taken = alice.change_policy(&policy).unwrap();
     link.lose.set(true);
-    assert!(matches!(alice.client().flush_one(&link), Err(Error::Transport)));
-    assert_eq!(declined(alice.client(), &link, too_large), taken);
+    assert!(matches!(alice.flush_one(&link), Err(Error::Transport)));
+    assert_eq!(declined(&mut alice, &link, too_large), taken);
     assert!(matches!(alice.client().withdraw(&taken), Err(Error::Pending)));
     alice.fetch(&link);
     assert!(matches!(alice.client().withdraw(&taken), Err(Error::Pending)));
@@ -1030,7 +1109,7 @@ fn a_relay_that_lags_or_emptied_an_entry_is_noticed() {
 
     // So does an acknowledgement, after a restart too.
     bob.queue(b"four").unwrap();
-    let ack = bob.client().flush_one(&link).unwrap().unwrap();
+    let ack = bob.flush_one(&link).unwrap().unwrap();
     bob.reopen();
     link.twist(move |page| {
         page.entries.clear();
@@ -1077,9 +1156,9 @@ fn the_relay_version_and_the_device_are_checked() {
     let written = bob.client().queue(&people(&g).0, now(&g.ledger), b"no");
     assert!(matches!(written, Err(Error::WrongDevice)));
     bob.queue(b"mine").unwrap();
-    let sent = bob.client().flush_one(&Link::new(&g, &g.admin.id));
+    let sent = bob.flush_one(&Link::new(&g, &g.admin.id));
     assert!(matches!(sent, Err(Error::WrongDevice)));
-    bob.client().flush_one(&Link::new(&g, &g.member.id)).unwrap().unwrap();
+    bob.flush_one(&Link::new(&g, &g.member.id)).unwrap().unwrap();
     alice.catch_up();
     assert_eq!(alice.heard, ["mine"]);
 }

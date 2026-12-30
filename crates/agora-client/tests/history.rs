@@ -234,7 +234,7 @@ impl Run<'_> {
                 self.link.answer(status, &body);
                 self.link.taken.set(lie.is_after_the_fact());
             }
-            let sent = self.host.client().flush_one(&self.link);
+            let sent = self.host.flush_one(&self.link);
             if armed.is_some() && self.link.told() {
                 self.note(format!("a lie: {armed:?}"));
                 self.lie = self.lie.filter(|_| std::mem::take(&mut self.again));

@@ -14,7 +14,7 @@ Writes use a fresh random nonce, a new owner-only file named `state.next`, file 
 
 ## Sending
 
-`queue` commits the outgoing ratchet and the encrypted request together. `flush_one` sends the oldest request that the relay has not taken. After a lost reply, the next call sends the same request, with the same identifier.
+`queue` commits the outgoing ratchet and the encrypted request together. `flush_one` sends the oldest request that the relay has not taken. After a lost reply, the next call sends the same request, with the same identifier. Give both the directory as you have last read it, never an older one: it says who must not read this any more.
 
 **A request leaves the outbox when the log shows it, byte for byte.** An acknowledgement is only the word of the relay: if the log shows something else under that number, the request is sent again.
 
@@ -37,7 +37,8 @@ To send several notes, queue them all, then flush them all.
 | `Refused` with `stale_note` | Read the log: a change is there. The note then answers `Stale` |
 | `Declined(request, code)` | The relay said twice that the log is closed, or that the request is too large. Nothing is sent any more. The log may have the request already, so read on, and try to `withdraw` it after each page. If the cause is mended, queue its text again |
 | `Pending` | Read on: a fetched entry may shut a device out |
-| `Group(Revoked)` | [Announce the revocation, and remove the device](#removing-a-device) first |
+| `Group(Revoked)` | A note waits, and a member is revoked. [Announce the revocation, and remove the device](#removing-a-device) first |
+| `Group(OlderDirectory)`, `Group(Directory(Another))` | A note waits, and this directory is older than the one that the group goes by, or is [another one](directory.md) |
 | `Misplaced(request)` | The relay gave this request twice the same number, which this device has already passed: one of them has another log. Tell the owner, read on, and try to `withdraw` the request after each page. If the answer is `NotRefused`, the others may read it, and this device will never see it: `abandon` a note, and come back as a new device for a change |
 | Anything else | It concerns the account, the relay, the network or the moment. Keep the request and try later. A refusal for good first comes this way, as `Refused` or `Protocol`: call `flush_one` once more before you close the store, since only two answers in a row confirm it |
 
@@ -51,13 +52,13 @@ When a note never gets through, `abandon` gives it up whatever the relay said. *
 
 ## Removing a device
 
-When the directory revokes a member, or the log announces it, `queue` answers `Group(Revoked)` and no note leaves until that member is out: it could still open one encrypted before.
+When the directory that you give revokes a member, or the log announces it, `queue` and `flush_one` answer `Group(Revoked)` and no note leaves until that member is out: it could still open one encrypted before.
 
 1. Call `announce`, unless it answers nothing. It signs the revocation for this log, where the others may not know of it yet. Then `flush_one`, and read the log. One announcement waits at a time, and the first one in the log is enough.
 2. Once `consume` settled it, `shut_out` names the members to remove. Call `remove` for one of them, then `flush_one`, and read the log.
 3. Start again until `announce` answers nothing and `shut_out` is empty.
 
-**Read the directory often**: nothing else tells the client of a revocation before the log does. Several members learn of it at the same moment, so wait up to 10 seconds, drawn at random, before you announce or remove.
+**Read the directory often**: nothing else tells the client of a revocation before the log does. Several members learn of it at the same moment, so wait up to 10 seconds, drawn at random, then read the log again: announce or remove only what is still left to do.
 
 When the one to remove is this very device, `announce` answers `Group(Identity)` and `remove` answers `Group(Revoked)`: stop, another member does it.
 

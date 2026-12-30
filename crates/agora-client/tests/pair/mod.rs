@@ -9,7 +9,7 @@ use agora_contract::{
     frame::{Detail, Envelope, Header, Point},
     ids::{DeviceId, LogId, RequestId},
     policy::{Class, Policy, Writers},
-    relay::{Chain, Code, Entry, Page, Position, Progress},
+    relay::{Appended, Chain, Code, Entry, Page, Position, Progress},
 };
 use agora_core::{
     directory::{By, Ledger, Sight},
@@ -175,19 +175,19 @@ pub fn root() -> PathBuf {
     fs::create_dir(&dir).unwrap();
     dir
 }
-pub fn refused(client: &mut Client, link: &Link) -> Code {
-    match client.flush_one(link) {
+pub fn refused(host: &mut Host, link: &Link) -> Code {
+    match host.flush_one(link) {
         Err(Error::Refused(refusal)) => refusal.error_code,
         other => panic!("expected a refusal, got {other:?}"),
     }
 }
 /// The relay gives this answer twice, or its own when there is none.
-pub fn declined(client: &mut Client, link: &Link, answer: Option<(u16, &str)>) -> RequestId {
+pub fn declined(host: &mut Host, link: &Link, answer: Option<(u16, &str)>) -> RequestId {
     let tell = || answer.into_iter().for_each(|(status, body)| link.answer(status, body));
     tell();
-    let once = refused(client, link);
+    let once = refused(host, link);
     tell();
-    match client.flush_one(link) {
+    match host.flush_one(link) {
         Err(Error::Declined(request, code)) if code == once => request,
         other => panic!("expected the same refusal, got {other:?}"),
     }
@@ -341,9 +341,12 @@ impl Host<'_> {
     pub fn announce(&mut self) -> Result<Option<RequestId>, Error> {
         self.client.as_mut().unwrap().announce(&self.id, now(&self.ledger))
     }
+    pub fn flush_one(&mut self, link: &Link) -> Result<Option<Appended>, Error> {
+        self.client.as_mut().unwrap().flush_one(now(&self.ledger), link)
+    }
     /// Send all that waits.
     pub fn flush(&mut self, link: &Link) {
-        while self.client().flush_one(link).unwrap().is_some() {}
+        while self.flush_one(link).unwrap().is_some() {}
     }
     /// Read the directory to its end.
     pub fn read_directory(&mut self) {

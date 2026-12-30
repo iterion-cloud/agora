@@ -16,7 +16,7 @@ use agora_core::{
     ids,
 };
 use openmls_memory_storage::MemoryStorage;
-use openmls_traits::OpenMlsProvider;
+use openmls_traits::{OpenMlsProvider, crypto::OpenMlsCrypto, types::HashType};
 use serde::{Deserialize, Serialize};
 use std::{collections::VecDeque, path::Path};
 mod store;
@@ -130,8 +130,6 @@ enum Fate {
     Waiting,
     /// The relay says that it is in the log under this number.
     Taken(EntryNumber),
-    /// Never sent again. It may still come back.
-    GivenUp,
 }
 /// Stays until the log shows it: an acknowledgement is only the word of the relay.
 #[derive(Serialize, Deserialize)]
@@ -143,6 +141,11 @@ impl Outgoing {
     fn is(&self, kind: Kind) -> bool {
         self.append.kind == kind
     }
+}
+/// The digest of a request, to know it again.
+fn digest(append: &Append) -> Result<Vec<u8>, Error> {
+    let bytes = serde_json::to_vec(append).map_err(|_| Error::StorageFormat)?;
+    AwsLc.hash(HashType::Sha2_384, &bytes).map_err(|_| Error::Encryption)
 }
 #[derive(Serialize, Deserialize)]
 struct Fetched {
@@ -161,6 +164,9 @@ struct State {
     /// The last change settled. The relay refuses a note that cites less.
     changed: Number,
     outbox: VecDeque<Outgoing>,
+    /// The digests of the notes given up since the last change that counts. They are not
+    /// sent again, and may still come back.
+    given_up: Vec<Vec<u8>>,
     inbox: VecDeque<Fetched>,
 }
 impl State {
@@ -182,13 +188,11 @@ impl State {
         Ok((p, group))
     }
     fn find(&self, request: &RequestId) -> Result<usize, Error> {
-        let mut outbox = self.outbox.iter();
-        let at = outbox.position(|o| o.append.request == *request && o.fate != Fate::GivenUp);
+        let at = self.outbox.iter().position(|out| out.append.request == *request);
         at.ok_or(Error::NotWaiting)
     }
     fn is_stale(&self, out: &Outgoing) -> bool {
-        let waits = out.is(Kind::Note) && out.fate != Fate::GivenUp;
-        waits && out.append.cites.number < self.changed
+        out.is(Kind::Note) && out.append.cites.number < self.changed
     }
     /// Nothing fetched can change the group, and nothing is ready to read. An entry of
     /// another kind may come with every page, and must not hold back what is written.
@@ -197,11 +201,16 @@ impl State {
         self.inbox.iter().all(|held| !held.twice && !moves(held.entry.kind))
     }
     /// Let go of the request that this entry of this device carries, byte for byte.
-    fn came_back(&mut self, entry: &Entry) -> bool {
+    fn came_back(&mut self, entry: &Entry) -> Result<bool, Error> {
         let Entry { request, kind, cites, payload, .. } = entry.clone();
         let same = Append { request, kind, cites, payload };
-        let at = self.outbox.iter().position(|out| out.append == same);
-        at.and_then(|i| self.outbox.remove(i)).is_some()
+        if let Some(at) = self.outbox.iter().position(|out| out.append == same) {
+            self.outbox.remove(at);
+            return Ok(true);
+        }
+        let digest = digest(&same)?;
+        let at = self.given_up.iter().position(|one| *one == digest);
+        Ok(at.map(|at| self.given_up.remove(at)).is_some())
     }
     fn advance(&mut self, entry: &Entry) -> Result<(), Error> {
         let mut chain = Chain::resume(self.settled);
@@ -306,6 +315,7 @@ impl Client {
             seen: position.number,
             changed: Number::default(),
             outbox: VecDeque::new(),
+            given_up: vec![],
             inbox: VecDeque::new(),
         };
         state.capture(p, group)?;
@@ -446,8 +456,7 @@ impl Client {
     /// out. A host that lost the answer of `queue` finds here what the store kept.
     pub fn waiting(&self) -> Result<Vec<RequestId>, Error> {
         let outbox = self.store.read()?.outbox.into_iter();
-        let notes = outbox.filter(|out| out.is(Kind::Note) && out.fate != Fate::GivenUp);
-        Ok(notes.map(|out| out.append.request).collect())
+        Ok(outbox.filter(|out| out.is(Kind::Note)).map(|out| out.append.request).collect())
     }
     /// The change that the log may still show. There is one at most.
     pub fn waiting_change(&self) -> Result<Option<RequestId>, Error> {
@@ -466,9 +475,13 @@ impl Client {
         Ok(())
     }
     /// Send the oldest request that the relay has not taken. A missing reply or a
-    /// refusal leaves it queued. While the group holds a device that the log shut
-    /// out, or that this device announces, no note leaves: that device could open it.
-    pub fn flush_one(&mut self, t: &impl Transport) -> Result<Option<Appended>, Error> {
+    /// refusal leaves it queued. While the group holds a device that the log shut out, or
+    /// that the directory revokes, no note leaves: that device could open it.
+    pub fn flush_one(
+        &mut self,
+        snapshot: Snapshot<'_>,
+        t: &impl Transport,
+    ) -> Result<Option<Appended>, Error> {
         let mut state = self.store.read()?;
         if state.outbox.iter().all(|out| out.fate != Fate::Waiting) {
             return Ok(None);
@@ -477,11 +490,7 @@ impl Client {
         if !state.is_calm() {
             return Err(Error::Pending);
         }
-        let mut members = state.load(&self.log)?.1.check_members();
-        if state.outbox.iter().any(|out| out.is(Kind::Revocation)) {
-            // This device knows it already.
-            members = Err(group::Error::Revoked);
-        }
+        let members = state.load(&self.log)?.1.check_members(snapshot);
         let next = state
             .outbox
             .iter()
@@ -589,7 +598,9 @@ impl Client {
         if !state.outbox[at].is(Kind::Note) {
             return Err(Error::NotRefused);
         }
-        state.outbox[at].fate = Fate::GivenUp;
+        let digest = digest(&state.outbox[at].append)?;
+        state.outbox.remove(at);
+        state.given_up.push(digest);
         self.store.commit(&state)
     }
     /// Fetch the entries after the last one settled, and keep them. The relay must give
@@ -659,7 +670,7 @@ impl Client {
         let Some(Fetched { entry, .. }) = ready else { return Ok(None) };
         let (mut p, mut group) = state.load(&self.log)?;
         let own = entry.device == self.device;
-        let known = own && state.came_back(&entry);
+        let known = own && state.came_back(&entry)?;
         let judged = if own && entry.kind == Kind::Note {
             let sent = known.then_some(Read::Sent).ok_or(group::Error::NotRemembered);
             group.check_note(&entry).and(sent)
@@ -684,7 +695,8 @@ impl Client {
         if entry.kind == Kind::Change && read == Read::Control {
             // It settles the epoch for every other change. A note given up counts for
             // nobody from here on, wherever it comes back.
-            state.outbox.retain(|out| !out.is(Kind::Change) && out.fate != Fate::GivenUp);
+            state.outbox.retain(|out| !out.is(Kind::Change));
+            state.given_up.clear();
         }
         if entry.kind == Kind::Revocation && read == Read::Control {
             // `announce` finds again what this one did not say.
@@ -710,7 +722,7 @@ impl Client {
         let head = head.filter(|held| held.twice && held.entry.number == number);
         let entry = head.ok_or(Error::NotWaiting)?.entry;
         if entry.device == self.device {
-            state.came_back(&entry);
+            state.came_back(&entry)?;
             let (p, mut group) = state.load(&self.log)?;
             if group.prepared(&entry) {
                 group.drop_change(&p)?;
