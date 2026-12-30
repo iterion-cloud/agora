@@ -4,7 +4,7 @@ use crate::{
     link::{Broken, By, Link},
     say::say,
     server::Heard,
-    wire::{NEXT, Next, WAIT},
+    wire::{HAND_OVER, NEXT, Next, WAIT},
 };
 use agora_contract::{
     harness::Refusal,
@@ -20,6 +20,9 @@ use std::{
 
 /// How long the daemon can be away before the watch ends, and says so.
 pub const PATIENCE: Duration = Duration::from_secs(300);
+
+/// How long `--once` goes on after its first line, when events never stop.
+const MOST: Duration = Duration::from_secs(2);
 
 /// Between two tries: from the first to the second, twice as long each time.
 const PAUSES: (Duration, Duration) = (Duration::from_millis(100), Duration::from_secs(5));
@@ -54,14 +57,11 @@ impl Watch {
         let mut after = None;
         let mut away: Option<Instant> = None;
         let mut pause = PAUSES.0;
-        let mut printed = false;
+        let mut first: Option<Instant> = None;
         loop {
             // What came with the first event wakes the program once.
-            let patience = match self.once && printed {
-                true => Duration::from_millis(200),
-                false => WAIT + Duration::from_secs(10),
-            };
-            match self.next(link, after, patience) {
+            let rest = self.once && first.is_some();
+            match self.next(link, after, rest) {
                 Ok(Ok((heard, by))) => {
                     if let Some(event) = &heard.event {
                         let line = match self.json {
@@ -75,13 +75,18 @@ impl Watch {
                         }
                         by.got();
                         by.noted();
-                        printed = true;
+                        let first = *first.get_or_insert_with(Instant::now);
+                        if self.once && first.elapsed() > MOST {
+                            return End::Once;
+                        }
+                    } else if rest {
+                        return End::Once;
                     }
                     after = Some(heard.position);
                     (away, pause) = (None, PAUSES.0);
                 }
+                Ok(Err(_)) | Err(_) if rest => return End::Once,
                 Ok(Err(refusal)) => return End::Refused(refusal),
-                Err(_) if self.once && printed => return End::Once,
                 Err(broken) => {
                     if away.is_none() {
                         say(&format!("agora watch: {broken}. It tries again."));
@@ -100,11 +105,12 @@ impl Watch {
         &self,
         link: &Link,
         after: Option<Number>,
-        patience: Duration,
+        rest: bool,
     ) -> Result<Result<(Heard, By), Refusal>, Broken> {
         let unreadable = |e: String| Broken::Lost(io::Error::new(ErrorKind::InvalidData, e));
-        let next = Next { session: self.session.clone(), after };
+        let next = Next { session: self.session.clone(), after, rest };
         let next = to_raw_value(&next).map_err(|e| unreadable(e.to_string()))?;
+        let patience = if rest { HAND_OVER } else { WAIT + Duration::from_secs(10) };
         let (document, by) = match link.ask(NEXT, next, patience)? {
             Ok(answer) => answer,
             Err(refusal) => return Ok(Err(refusal)),
