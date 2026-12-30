@@ -146,7 +146,8 @@ limits: { channels: [release-room], send: ask }
 
 **It holds limits, and nothing else.** A branch that someone else wrote can stop messages. It
 wakes nobody, widens nothing and sends nothing elsewhere. When it stops a message, the client
-says which file did.
+tells the agent that the `.agora.yaml` of this project did, without its path: someone else may
+have chosen the name of the folder.
 
 It names channels as the client of this owner calls them. A name that means nothing here
 matches no channel.

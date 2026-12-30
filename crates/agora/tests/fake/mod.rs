@@ -139,6 +139,8 @@ pub struct Asked {
 pub struct Fake {
     pub home: PathBuf,
     pub asked: Mutex<Vec<Asked>>,
+    /// The letters that the program has in hand.
+    pub got: Mutex<Vec<Read>>,
 }
 
 impl Fake {
@@ -168,7 +170,12 @@ impl Service for Fake {
             (_, session) => session.unwrap().to_string(),
         };
         let channel = json!({"channel": "release-room", "class": "internal", "can_write": true, "members": ["camille", "robin/helper"], "more": false});
-        Ok(of(json!({"session": session, "channels": [channel]})))
+        let mut joined: Joined = of(json!({"session": session, "channels": [channel]}));
+        if session.starts_with("crowd") {
+            let one = |i| format!("person-{i}").try_into().unwrap();
+            joined.channels[0].members = (0..150).map(one).collect();
+        }
+        Ok(joined)
     }
 
     fn inbox(&self, caller: &Caller, inbox: Inbox) -> Result<Waiting, Fault> {
@@ -195,6 +202,10 @@ impl Service for Fake {
         Ok(of(
             json!({"message": read.message, "kind": "action", "from": "robin/helper:review-0a1b", "standing": "information", "to": [], "text": text}),
         ))
+    }
+
+    fn got(&self, _: &Caller, read: Read) {
+        self.got.lock().unwrap().push(read);
     }
 
     fn send(&self, caller: &Caller, send: Send) -> Result<Outcome, Fault> {

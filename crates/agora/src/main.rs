@@ -10,7 +10,8 @@ use agora_contract::ids::{Program, Session};
 use nix::{
     errno::Errno,
     poll::{PollFd, PollFlags, PollTimeout, poll},
-    unistd::getppid,
+    sys::signal::kill,
+    unistd::Pid,
 };
 use std::{
     env,
@@ -23,21 +24,23 @@ use std::{
 
 const USAGE: &str = "\
 usage: agora mcp [--program <name>]
-       agora watch [--session <session>] [--json] [--program <name>]
+       agora watch [--session <session>] [--json] [--program <name>] [--until <pid>]
 
   mcp        the tools of Agora, as an MCP server on the standard input and output
   watch      one line for each event, for this session or for those of this folder;
-             it ends with its reader, or with the process that started it
+             it ends with its reader
 
   --program  the program that runs the agent, as its adapter calls it: claude-code
   --session  the identifier that agora_join gave
-  --json     each event as a JSON document, for an adapter";
+  --json     each event as a JSON document, for an adapter
+  --until    the process that the watch ends with too, when no reader leaves";
 
 #[derive(Default)]
 struct Options {
     program: Option<Program>,
     session: Option<Session>,
     json: bool,
+    until: Option<Pid>,
 }
 
 fn options(watch: bool, mut args: impl Iterator<Item = String>) -> Result<Options, String> {
@@ -51,22 +54,23 @@ fn options(watch: bool, mut args: impl Iterator<Item = String>) -> Result<Option
                 options.session = Some(Session::try_from(value()?).map_err(shape)?);
             }
             "--json" if watch => options.json = true,
+            "--until" if watch => {
+                let pid = value()?.parse().ok().filter(|pid| *pid > 0);
+                options.until = Some(Pid::from_raw(pid.ok_or("--until: expected a process")?));
+            }
             _ => return Err(format!("no such option: {arg}")),
         }
     }
     Ok(options)
 }
 
-/// Ends the watch when the process that started it ends. When it writes to a file, no
-/// reader leaves.
-fn end_with_the_program() -> io::Result<()> {
-    let program = getppid();
+/// Ends the watch when this process ends. When it writes to a file, no reader leaves.
+fn end_with(program: Pid) -> io::Result<()> {
     thread::Builder::new().spawn(move || {
-        while getppid() == program {
+        while kill(program, None) != Err(Errno::ESRCH) {
             thread::sleep(Duration::from_secs(2));
         }
-        // It may be a shell that ended, and the program still counts on this watch.
-        say_last("agora: what started this watch has ended, so nothing wakes its session");
+        say_last(&format!("agora: the process {program} has ended, and this watch with it"));
         process::exit(1);
     })?;
     Ok(())
@@ -90,7 +94,8 @@ fn run(watch: bool, options: Options) -> Result<(), String> {
     if !watch {
         return mcp::serve(link, stdin().lock(), stdout()).map_err(|e| e.to_string());
     }
-    end_with_the_reader().and_then(|()| end_with_the_program()).map_err(|e| e.to_string())?;
+    let until = options.until.map_or(Ok(()), end_with);
+    until.and_then(|()| end_with_the_reader()).map_err(|e| e.to_string())?;
     let watch = Watch { session: options.session, json: options.json, patience: PATIENCE };
     match watch.run(&link, &mut stdout()) {
         End::Closed(_) => Ok(()),

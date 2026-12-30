@@ -3,12 +3,14 @@
 use crate::{
     peer,
     say::say,
-    wire::{self, ANSWER_BYTES, Ask, HAND_OVER, NEXT, Next, REQUEST_BYTES, Reply, Version, WAIT},
+    wire::{
+        self, ANSWER_BYTES, Ask, GOT, HAND_OVER, NEXT, Next, REQUEST_BYTES, Reply, Version, WAIT,
+    },
 };
 use agora_contract::{
     harness::{
-        Claim, Claimed, Done, Error, Event, Inbox, Join, Joined, Letter, Outcome, Read, Refusal,
-        Request, Send, Waiting, read,
+        Claim, Claimed, Done, Error, Event, Inbox, Join, Joined, Letter, MEMBERS, Outcome, Read,
+        Refusal, Request, Send, Waiting, read,
     },
     ids::{Number, Program, Session},
     relay,
@@ -78,6 +80,9 @@ pub trait Service: Sync {
     fn join(&self, caller: &Caller, join: Join) -> Result<Joined, Fault>;
     fn inbox(&self, caller: &Caller, inbox: Inbox) -> Result<Waiting, Fault>;
     fn read(&self, caller: &Caller, read: Read) -> Result<Letter, Fault>;
+    /// The program has the letter that it asked for: its message waits no more, and its
+    /// `read` receipt leaves. This never comes for a letter that was lost on its way.
+    fn got(&self, caller: &Caller, read: Read);
     fn send(&self, caller: &Caller, send: Send) -> Result<Outcome, Fault>;
     fn claim(&self, caller: &Caller, claim: Claim) -> Result<Claimed, Fault>;
     fn done(&self, caller: &Caller, done: Done) -> Result<Outcome, Fault>;
@@ -157,16 +162,13 @@ impl Server {
                 // Without a thread, the program sees its connection end.
                 _ = thread::Builder::new().spawn_scoped(scope, move || {
                     let _place = place;
-                    let reply = match full {
-                        true => Some(Reply::Failed("too many programs ask at once".into())),
-                        // A service that panics ends its own answer, and not `run`.
-                        false => catch_unwind(AssertUnwindSafe(|| answer(&stream, service)))
-                            .unwrap_or(None),
-                    };
-                    if let Some(reply) = reply {
-                        // A program that left does not need its answer.
-                        _ = wire::send(&stream, &reply, Instant::now() + HAND_OVER);
+                    if full {
+                        let full = Reply::Failed("too many programs ask at once".into());
+                        _ = wire::send(&stream, &full, Instant::now() + HAND_OVER);
+                        return;
                     }
+                    // A service that panics ends its own answer, and not `run`.
+                    _ = catch_unwind(AssertUnwindSafe(|| serve(&stream, service)));
                 });
             }
         })
@@ -182,8 +184,25 @@ impl Drop for Place<'_> {
     }
 }
 
-/// Nothing for a program of another account, or for one that never asks.
-fn answer(stream: &UnixStream, service: &impl Service) -> Option<Reply> {
+fn serve(stream: &UnixStream, service: &impl Service) {
+    let mut letter = None;
+    let Some(reply) = answer(stream, service, &mut letter) else { return };
+    // A program that left does not need its answer.
+    let sent = wire::send(stream, &reply, Instant::now() + HAND_OVER);
+    let Some((caller, read)) = letter.filter(|_| sent.is_ok()) else { return };
+    let said = wire::receive(stream, GOT.len() + 2, Instant::now() + HAND_OVER);
+    if said.is_ok_and(|line| serde_json::from_slice::<&str>(&line).is_ok_and(|said| said == GOT)) {
+        service.got(&caller, read);
+    }
+}
+
+/// Nothing for a program of another account, or for one that never asks. `letter` is what
+/// asked for the letter that this answer holds.
+fn answer(
+    stream: &UnixStream,
+    service: &impl Service,
+    letter: &mut Option<(Caller, Read)>,
+) -> Option<Reply> {
     peer::same_account(stream).ok()?;
     let folder = peer::folder(stream);
     let line = match wire::receive(stream, REQUEST_BYTES, Instant::now() + HAND_OVER) {
@@ -211,9 +230,13 @@ fn answer(stream: &UnixStream, service: &impl Service) -> Option<Reply> {
     let caller = &Caller { folder, program: ask.program };
     let given = &ask.arguments;
     let reply = match ask.ask.as_str() {
-        "agora_join" => tool(given, |r| service.join(caller, r)),
+        "agora_join" => tool(given, |r| service.join(caller, r).map(shown)),
         "agora_inbox" => tool(given, |r| service.inbox(caller, r)),
-        "agora_read" => tool(given, |r| service.read(caller, r)),
+        "agora_read" => tool(given, |r: Read| {
+            let whole = service.read(caller, r.clone())?;
+            *letter = Some((caller.clone(), r));
+            Ok(whole)
+        }),
         "agora_send" => tool(given, |r| service.send(caller, r)),
         "agora_claim" => tool(given, |r| service.claim(caller, r)),
         "agora_done" => tool(given, |r| service.done(caller, r)),
@@ -235,6 +258,15 @@ fn tool<Q: Request, A: Serialize>(
 ) -> Option<Reply> {
     let refused = |error| Fault::Refused(Refusal { error, hint: hint(error).into() });
     reply(read(given.get().as_bytes()).map_err(refused).and_then(act))
+}
+
+/// As many members as an agent is shown.
+fn shown(mut joined: Joined) -> Joined {
+    for channel in joined.channels.iter_mut().filter(|channel| channel.members.len() > MEMBERS) {
+        channel.members.truncate(MEMBERS);
+        channel.more = true;
+    }
+    joined
 }
 
 /// What to do about arguments that no service sees.

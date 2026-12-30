@@ -44,14 +44,10 @@ one without keys or network.
 - **Answer within 45 seconds**, and much sooner when it can. When the relay is slow, that is
   `queued`.
 - **Answer less than 1 MiB.** For `agora_inbox`, give the oldest messages and set `more`. For
-  `agora_join`, give the 100 members of a channel who wrote last, and set its `more`. A longer
+  `agora_join`, give first the members of a channel who wrote last: the agent is shown 100. A longer
   answer is not given: the agent is told that the call may be done, and not to make it again.
-- **A letter can be lost on its way**: the program cancels the call, or ends. So its message still
-  waits, and its `read` receipt does not leave, until the session makes another call after your
-  answer. Settle the letter first, then answer that call.
-- **`agora_join` settles no letter, and takes back the ones that are not settled**: a program that
-  starts again begins there, and may never have had them. Their messages wait again, and can be
-  listed twice.
+- **A letter can be lost on its way**: the program cancels the call, or ends. `got` says that the
+  program has it. Until then, its message still waits and its `read` receipt does not leave.
 - **Decide with `Caller.folder`**: the limits of a folder and of a project apply to it. A session
   can come back from another folder.
 - **Check `standing` against the key.** The programs pass on what they get.
@@ -80,9 +76,9 @@ One MCP server can serve several conversations of a program, so the end of a pro
   of that agent, and wakes one as [the limits](config.md#which-session-wakes) say. The first of them
   that reads it settles it. The session that it names still finds it until then, and its event goes to
   a watch that hears that session.
-- **When a session opens**, with `agora_join` or with any call after it was over, store a new event for
-  each message that waits for it and that a rule lets wake it. A watch has often begun before, and has
-  gone past the old ones.
+- **When a session opens**, with `agora_join`, or with a call or a watch after it was over, store a new
+  event for each message that waits for it and that a rule lets wake it. Its watch has often begun
+  before, and the daemon may have read the log before that watch came back.
 
 ## Events
 
@@ -96,9 +92,10 @@ loop.
   milliseconds**, so that they are above those of a store that was lost.
 - **Always answer a position**, even with no event. An event that comes between two calls is then
   found by the second.
-- **Without `after`, a watch begins.** Give first the messages that still wait for the session, and
-  what became of its drafts since its last call, then what comes. Leave out a message that was read,
-  and one that a rule says to [`keep`](config.md#wake): it wakes nobody.
+- **Without `after`, a watch begins.** Give first what the session still has to hear, then what comes:
+  - the messages that still wait for it, but for those that a rule says to [`keep`](config.md#wake);
+  - since its last call, what became of its drafts, and whether its owner stopped it or lets it go on,
+    unless a watch went past it. An `after` shows that what comes before was printed.
 - **Without a `session`, give the events of the sessions that this program joined from this
   folder.** Otherwise a message for one project would wake the agent of another.
 - An `after` that is beyond the last position comes from a store that was lost. Begin, with
@@ -115,7 +112,8 @@ as [the page](harness.md#events) says.
 
 ## On the wire
 
-One connection for each question, one line of JSON each way. The two commands come with the daemon
+One connection for each question, one line of JSON each way. After a letter, the program adds one line,
+`"got"`, once it handed the letter over. The two commands come with the daemon
 and change with it, so this is no public format: a daemon that reads another `format` says which
 one it speaks, and the program has to be started again.
 

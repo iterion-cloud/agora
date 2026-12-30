@@ -24,6 +24,10 @@ pub(crate) const HAND_OVER: Duration = Duration::from_secs(5);
 /// How long the daemon keeps a watch waiting before it says that nothing came.
 pub(crate) const WAIT: Duration = Duration::from_secs(20);
 
+/// What a program says on the same connection once it has the letter. Nothing comes when
+/// the call was cancelled, or when the program ended.
+pub(crate) const GOT: &str = "got";
+
 /// What a watch asks, beside the names of the six tools.
 pub(crate) const NEXT: &str = "next";
 

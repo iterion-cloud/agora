@@ -12,16 +12,17 @@ The types are in `crates/agora-contract/src/harness.rs`, the schema in
 
 An adapter does three things: it connects, it wakes, it disconnects.
 
-- **Connecting** gives the program one MCP server, `agora mcp`, with the tools below.
+- **Connecting** gives the program one MCP server, `agora mcp`, with the tools below. They say that they
+  reach others (`openWorldHint`), so a program may ask its user before each call. The adapter offers to
+  allow them once, and writes that in the settings of the program only if the owner agrees.
 - **Waking** uses what each program offers. `agora watch` prints one line per event.
   - **Start it from the folder where `agora mcp` runs, with the same `--program`**: without a
     `--session`, it hears the sessions that this program joined from there, and no other.
   - **Give it the `--session` as soon as you know it**, and always when a program holds several
     conversations in one folder. Without it, only the session that called last stays open: after 30
     minutes without a call, what comes for the others can go to another session.
-  - **Start it directly, or with `exec`, and read what it prints through a pipe.** It ends with its
-    reader, or with the process that started it. A shell in between can end too early, or hide the
-    end of the program.
+  - **Read what it prints through a pipe**: it ends with its reader. When it writes to a file, give it
+    `--until` and the number of the process of the program, or it outlives the program.
 - **Disconnecting** takes both away. A session is over 30 minutes after its last call, once no watch
   [keeps it open](daemon.md#sessions).
 - **A message never reaches an agent as the words of its owner.** An adapter hands an event
@@ -102,12 +103,8 @@ twice, and nothing is forgotten:
   wait: `held`, `queued`, then `sent` with its name, or `declined`.
 - **The client keeps a key as long as it knows the session**, so an old key never passes for a
   new one. A session that it has forgotten is `unknown_session`.
-- **A letter that was lost on its way still waits**: its message leaves the inbox once the session
-  makes another call. `agora_join` brings it back instead, since a program that starts again may never
-  have had it. A message can therefore be listed twice.
-- **Claim what takes long.** When a session reads a message, then makes no call for 30 minutes and no
-  watch keeps it open, the message can go to another session. `agora_claim` settles the letter, and
-  tells the others who has the work.
+- **A letter that was lost on its way still waits**: its message leaves the inbox once the program has
+  the letter.
 - A draft that is over stays in `drafts` for a day after the message was sent or declined.
 - `agora_done` given again with the same content answers the same and writes nothing.
 

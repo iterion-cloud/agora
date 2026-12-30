@@ -4,7 +4,7 @@
 //! opens with `initialize` is served as the versions before it ask.
 
 use crate::{
-    link::{Broken, Link},
+    link::{Broken, By, Link},
     say::say,
     wire::REQUEST_BYTES,
 };
@@ -218,12 +218,11 @@ fn tools() -> io::Result<Box<RawValue>> {
                 required: of.required,
                 additional_properties: of.additional_properties,
             },
-            // Nothing is erased, and only the members of a channel are reached. Without
-            // these, a program supposes the worst and asks its user for each call.
+            // Nothing is erased. The words of others come in, and those of the agent go out.
             annotations: json!({
                 "readOnlyHint": tool.reads_only,
                 "destructiveHint": false,
-                "openWorldHint": false,
+                "openWorldHint": true,
             }),
         })
     });
@@ -376,16 +375,20 @@ impl Mcp {
         drop(shared);
         let (mcp, to) = (self.clone(), id.clone());
         let started = thread::Builder::new().spawn(move || {
-            let (called, note) = mcp.ask(tool, arguments);
+            let (called, note, letter) = mcp.ask(tool, arguments);
+            let mut has_it = false;
             let mut shared = mcp.shared();
             shared.waiting -= 1;
             // Nothing goes out for a call that was cancelled.
             if shared.calls.get(&to.to_string()) == Some(&ours) {
                 shared.calls.remove(&to.to_string());
                 // When it does not read its answers, there is nobody to tell.
-                _ = Self::give(&mut shared, &to, called);
+                has_it = Self::give(&mut shared, &to, called).is_ok();
             }
             drop(shared);
+            if let Some(by) = letter.filter(|_| has_it) {
+                by.got();
+            }
             if let Some(line) = note {
                 say(&format!("agora mcp: {line}"));
             }
@@ -399,17 +402,20 @@ impl Mcp {
         Ok(Ok(()))
     }
 
-    /// The answer for the agent, and a line for the error output.
-    fn ask(&self, tool: &Tool, arguments: Box<RawValue>) -> (Called, Option<String>) {
+    /// The answer for the agent, a line for the error output, and what a letter came by.
+    fn ask(&self, tool: &Tool, arguments: Box<RawValue>) -> (Called, Option<String>, Option<By>) {
         // What wraps the arguments in the question takes a few bytes.
         if arguments.get().len() > REQUEST_BYTES - 256 {
             let hint = "These arguments are far too long: a text takes up to 16 KiB.".into();
-            return (refused(&Refusal { error: Error::TextTooLong, hint }), None);
+            return (refused(&Refusal { error: Error::TextTooLong, hint }), None, None);
         }
-        let mut note = None;
+        let (mut note, mut letter) = (None, None);
         let called = match self.link.ask(tool.name, arguments, PATIENCE) {
-            Ok(Ok(document)) => match again(tool, document.get().as_bytes()) {
-                Some(document) => called(document, false),
+            Ok(Ok((document, by))) => match again(tool, document.get().as_bytes()) {
+                Some(document) => {
+                    letter = (tool.answer == "Letter").then_some(by);
+                    called(document, false)
+                }
                 None => said(format!("The answer of Agora cannot be read. {UNGIVEN}")),
             },
             Ok(Err(refusal)) => refused(&refusal),
@@ -430,7 +436,7 @@ impl Mcp {
                 said(format!("The answer of Agora is too long to be given. {UNGIVEN}"))
             }
         };
-        (called, note)
+        (called, note, letter)
     }
 }
 

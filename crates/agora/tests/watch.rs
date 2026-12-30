@@ -10,7 +10,7 @@ use fake::{Home, Program, question, until};
 use serde_json::{Value, json};
 use std::{
     fs,
-    io::{BufRead, BufReader, Write},
+    io::Write,
     path::Path,
     process::{Command, Stdio},
     time::{Duration, Instant},
@@ -173,27 +173,28 @@ fn it_goes_on_and_ends_when_nobody_hears_its_errors() {
     }
 }
 
-/// It writes to a file, so no reader leaves.
+/// It writes to a file, so no reader leaves, and the shell that started it is gone.
 #[test]
-fn it_ends_with_the_program_that_started_it() {
+fn it_ends_with_the_program_that_it_is_told() {
     let home = Home::new();
     let daemon = home.serve();
-    let watch = home.agora(&["watch"]);
+    let mut program = Command::new("/bin/cat").stdin(Stdio::piped()).spawn().unwrap();
+    let watch = home.agora(&[]);
+    let line = "\"$0\" watch --until \"$1\" > lines 2> errors & echo $!";
     let mut shell = Command::new("/bin/sh");
-    let line = "\"$0\" watch > lines 2> errors & echo $!; read _";
-    shell.args(["-c", line]).arg(watch.get_program());
+    shell.args(["-c", line]).arg(watch.get_program()).arg(program.id().to_string());
     shell.env_clear().env("HOME", home.path()).current_dir(home.path());
-    let mut shell = shell.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
-    let mut id = String::new();
-    BufReader::new(shell.stdout.take().unwrap()).read_line(&mut id).unwrap();
+    let id = String::from_utf8(shell.output().unwrap().stdout).unwrap();
     let runs = || Path::new("/proc").join(id.trim()).exists();
     until("the question", || !daemon.asked.lock().unwrap().is_empty());
+    // Longer than it takes to look whether the program runs.
+    std::thread::sleep(Duration::from_secs(3));
     assert!(runs());
-    drop(shell.stdin.take());
-    shell.wait().unwrap();
+    drop(program.stdin.take());
+    program.wait().unwrap();
     until("its end", || !runs());
-    let errors = std::fs::read_to_string(home.path().join("errors")).unwrap();
-    assert!(errors.contains("nothing wakes its session"), "{errors}");
+    let errors = fs::read_to_string(home.path().join("errors")).unwrap();
+    assert!(errors.contains(&format!("process {} has ended", program.id())), "{errors}");
 }
 
 /// The program that started it is gone, and no event comes to show it.

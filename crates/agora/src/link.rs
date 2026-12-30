@@ -2,7 +2,7 @@
 
 use crate::{
     peer,
-    wire::{self, ANSWER_BYTES, Ask, HAND_OVER, Reply},
+    wire::{self, ANSWER_BYTES, Ask, GOT, HAND_OVER, Reply},
 };
 use agora_contract::{harness::Refusal, ids::Program, relay::read};
 use serde_json::value::RawValue;
@@ -26,6 +26,16 @@ pub struct Link {
     pub path: PathBuf,
     /// The program that runs the agent, as its adapter calls it.
     pub program: Option<Program>,
+}
+
+/// The connection that an answer came by.
+pub(crate) struct By(UnixStream);
+
+impl By {
+    /// The program has the letter. If the daemon does not hear it, the message still waits.
+    pub(crate) fn got(&self) {
+        _ = wire::send(&self.0, &GOT, Instant::now() + HAND_OVER);
+    }
 }
 
 /// The daemon gave no answer that can be used.
@@ -59,7 +69,7 @@ impl Link {
         what: &str,
         arguments: Box<RawValue>,
         patience: Duration,
-    ) -> Result<Result<Box<RawValue>, Refusal>, Broken> {
+    ) -> Result<Result<(Box<RawValue>, By), Refusal>, Broken> {
         let stream = UnixStream::connect(&self.path).map_err(Broken::Unreachable)?;
         // The question holds what the agent writes: only a daemon of this account
         // gets it.
@@ -76,7 +86,7 @@ impl Link {
         };
         let unreadable = |e: String| Broken::Lost(io::Error::new(io::ErrorKind::InvalidData, e));
         match serde_json::from_slice(&line).map_err(|e| unreadable(e.to_string()))? {
-            Reply::Done(document) => Ok(Ok(document)),
+            Reply::Done(document) => Ok(Ok((document, By(stream)))),
             Reply::Refused(refusal) => {
                 let refusal = read(refusal.get().as_bytes());
                 Ok(Err(refusal.map_err(|e| unreadable(e.to_string()))?))

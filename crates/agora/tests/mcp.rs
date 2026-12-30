@@ -8,7 +8,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
     fs,
-    io::Write,
+    io::{Read, Write},
     path::Path,
     time::{Duration, Instant},
 };
@@ -99,7 +99,7 @@ fn the_tools_are_those_of_the_schema() {
         assert_eq!(listed["name"], tool.name);
         assert_eq!(
             listed["annotations"],
-            json!({"readOnlyHint": tool.reads_only, "destructiveHint": false, "openWorldHint": false})
+            json!({"readOnlyHint": tool.reads_only, "destructiveHint": false, "openWorldHint": true})
         );
         let mut whole = listed["inputSchema"].clone();
         whole["description"] = listed["description"].clone();
@@ -187,6 +187,11 @@ fn every_answer_of_the_contract() {
             assert_eq!(result.get("structuredContent"), None, "{}", case.name);
             assert_eq!(result["isError"], true, "{}", case.name);
         }
+        // Only a letter that the program has counts as read.
+        let mut said = String::new();
+        stream.read_to_string(&mut said).unwrap();
+        let is_read = case.of == "Letter" && case.verdict == "ok";
+        assert_eq!(said, if is_read { "\"got\"\n" } else { "" }, "{}", case.name);
         tried += 1;
     }
     assert!(tried > 180, "only {tried} vectors");
@@ -337,7 +342,7 @@ fn a_slow_call_holds_nothing_back() {
 #[test]
 fn a_cancelled_call_has_no_answer() {
     let home = Home::new();
-    home.serve();
+    let daemon = home.serve();
     let mut mcp = mcp(&home);
     let slow = r#""name":"agora_read","arguments":{"session":"release-7k3q","message":"slow#1"}"#;
     let (cancelled, kept) = (mcp.put("tools/call", slow), mcp.put("tools/call", slow));
@@ -347,6 +352,20 @@ fn a_cancelled_call_has_no_answer() {
     // Long after both answers of the daemon, still nothing came for the first.
     let third = mcp.put("tools/call", slow);
     assert_eq!(mcp.message()["id"], third);
+    // Its letter was lost, and the daemon knows it.
+    until("two letters", || daemon.got.lock().unwrap().len() > 1);
+    assert_eq!(daemon.got.lock().unwrap().len(), 2);
+}
+
+#[test]
+fn a_crowd_is_cut() {
+    let home = Home::new();
+    home.serve();
+    let result = mcp(&home).call("agora_join", r#"{"topic":"crowd","role":"review"}"#);
+    let channel = &result["structuredContent"]["channels"][0];
+    let members = channel["members"].as_array().unwrap();
+    assert_eq!((members.len(), &members[0]), (100, &json!("person-0")));
+    assert_eq!(channel["more"], true);
 }
 
 #[test]
@@ -440,6 +459,8 @@ fn a_mistake_on_the_command_line_is_told() {
         &["mcp", "--json"],
         &["mcp", "--program", "Claude Code"],
         &["watch", "--session"],
+        &["watch", "--until", "0"],
+        &["mcp", "--until", "7"],
     ] {
         let mut program = Program::start(home.agora(args));
         let (code, said) = program.end();

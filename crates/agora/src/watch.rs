@@ -86,7 +86,7 @@ impl Watch {
         let next = Next { session: self.session.clone(), after };
         let next = to_raw_value(&next).map_err(|e| unreadable(e.to_string()))?;
         let document = match link.ask(NEXT, next, WAIT + Duration::from_secs(10))? {
-            Ok(document) => document,
+            Ok((document, _)) => document,
             Err(refusal) => return Ok(Err(refusal)),
         };
         let heard: Heard =
