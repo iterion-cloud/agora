@@ -1,10 +1,11 @@
 """Check the generated site locally, including paths under a Pages project URL."""
 
+import json
 from html.parser import HTMLParser
 from urllib.parse import urlsplit
 from xml.etree import ElementTree as ET
 
-from build import EN, FR, OUTPUT, REFS
+from build import EN, FR, OUTPUT, ROOT
 
 
 class Page(HTMLParser):
@@ -29,7 +30,7 @@ class Page(HTMLParser):
         for attr in ["href", "src"]:
             if attr in fields:
                 self.links.append(fields[attr])
-        if tag == "script" and fields.get("src") not in {"app.js", "../app.js", "search.js"}:
+        if tag == "script" and fields.get("src") not in {"app.js", "../app.js", "search.js", "theme.js", "../theme.js"}:
             raise ValueError(f"{self.path.name}: unexpected script")
 
 
@@ -44,12 +45,20 @@ def check():
             if (url.scheme or url.netloc or not target.is_relative_to(OUTPUT)
                     or not target.is_file() or (url.fragment and url.fragment not in pages[target].ids)):
                 raise ValueError(f"{path.name}: broken link {link!r}")
-    assets = {"app.js", "style.css", "logo.svg", ".nojekyll"}
+    assets = {"app.js", "theme.js", "style.css", "logo.svg", ".nojekyll"}
+    references = {file.stem for file in (ROOT / "docs").glob("*.md")}
     for folder, chapters in [(OUTPUT, FR), (OUTPUT / "en", EN)]:
-        assets.add((folder / "search.js").relative_to(OUTPUT).as_posix())
-        for slug in [*chapters, *REFS]:
+        index = folder / "search.js"
+        assets.add(index.relative_to(OUTPUT).as_posix())
+        entries = json.loads(index.read_text().removeprefix("const pages = ").strip().removesuffix(";"))
+        slugs = chapters.keys() | references
+        if {entry[0] for entry in entries} != slugs or len(entries) != len(slugs):
+            raise ValueError(f"{index}: search does not cover every page exactly once")
+        for slug in slugs:
             path = folder / f"{slug}.html"
             assets.add(path.relative_to(OUTPUT).as_posix())
+            if f"{slug}.html" not in pages[folder / "index.html"].links:
+                raise ValueError(f"{path}: missing navigation link")
             if slug in chapters:
                 svg = path.with_suffix(".svg")
                 assets.add(svg.relative_to(OUTPUT).as_posix())

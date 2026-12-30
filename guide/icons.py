@@ -1,6 +1,9 @@
 """Small line icons for navigation and figure controls."""
 
 PATHS = {
+    "system": "M3 4h18v13H3zM8 21h8M12 17v4",
+    "light": "M17 12a5 5 0 1 1-10 0 5 5 0 1 1 10 0ZM12 2v2m0 16v2M2 12h2m16 0h2M5 5l1 1m12 12 1 1M5 19l1-1M18 6l1-1",
+    "dark": "M20.8 14.5A9 9 0 0 1 9.5 3.2a9 9 0 1 0 11.3 11.3Z",
     "index": "M9 3h6v5H9zM3 16h6v5H3zM15 16h6v5h-6zM12 8v4m-6 4v-4h12v4",
     "local": "M3 4h18v13H3zM8 21h8M12 17v4M7 8l3 2-3 2m6 0h3",
     "send": "M21.5 2.5 2.8 10.1 11 13l3 8.2zM11 13 21.5 2.5",

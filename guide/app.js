@@ -83,7 +83,44 @@ if ($("#figure")) {
   const walk = $(".walk");
   const drawing = $(".drawing");
   let active = 0;
+  let stopSimulation = () => {};
+  const simulate = $("#simulate");
+  if (simulate) {
+    // All three events are illustrative. No message is sent to a relay.
+    const caption = $("figcaption").lastChild;
+    const original = caption.textContent;
+    const labels = document.documentElement.lang === "fr" ? [
+      "Simulation · A chiffre « Peux-tu relire ma PR ? »",
+      "Simulation · Le relais attribue le numéro 128. Le texte reste chiffré.",
+      "Simulation · B déchiffre la note n° 128. À vos claviers !",
+    ] : [
+      "Simulation · A encrypts “Can you review my PR?”",
+      "Simulation · The relay assigns number 128. The text stays encrypted.",
+      "Simulation · B decrypts note #128. Time to review!",
+    ];
+    let timers = [];
+    stopSimulation = () => {
+      timers.forEach(clearTimeout);
+      timers = [];
+      drawing.classList.remove("simulating");
+      caption.textContent = original;
+      simulate.disabled = false;
+    };
+    simulate.onclick = () => {
+      showStep(0);
+      simulate.disabled = true;
+      drawing.classList.add("simulating");
+      caption.textContent = labels[0];
+      timers = [
+        setTimeout(() => caption.textContent = labels[1], 1100),
+        setTimeout(() => caption.textContent = labels[2], 2550),
+        setTimeout(stopSimulation, 5600),
+      ];
+    };
+  }
+
   function showStep(index) {
+    stopSimulation();
     active = index;
     walk.hidden = !index;
     $("figcaption").hidden = !!index;
@@ -111,10 +148,8 @@ if ($("#figure")) {
   $("#stop").onclick = () => { showStep(0); $("#play").focus(); };
 
   const canvas = $(".canvas");
-  const image = new Image();
-  image.src = $(".controls a").href;
-  image.alt = $(".drawing svg").getAttribute("aria-label");
-  canvas.append(image);
+  // Move the original figure so zoom uses the current palette and unique SVG IDs.
+  const image = $(".drawing > svg");
   let scale = 1;
   function zoom(next) {
     scale = next;
@@ -124,9 +159,17 @@ if ($("#figure")) {
     $("#minus").disabled = scale <= 1;
   }
   $("#expand").onclick = () => {
+    showStep(0);
+    drawing.style.height = drawing.offsetHeight + "px";
+    canvas.append(image);
     viewer.showModal();
     zoom(viewer.clientWidth < 640 ? 2 : 1);
     canvas.scrollTo(0, 0);
+  };
+  viewer.onclose = () => {
+    image.style.width = "";
+    drawing.prepend(image);
+    drawing.style.height = "";
   };
   $("#plus").onclick = () => zoom(scale + 0.5);
   $("#minus").onclick = () => zoom(scale - 0.5);

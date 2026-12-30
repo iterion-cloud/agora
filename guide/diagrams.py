@@ -27,8 +27,8 @@ def node(x, y, name, sub="", tone="ink", w=232, h=72):
     dash = ' stroke-dasharray="6 4"' if tone == "gold" else ""
     box = (f'<rect x="{x-w/2}" y="{y-h/2}" width="{w}" height="{h}" rx="12" '
            f'fill="{fill}" stroke="{line}" stroke-width="1.7"{dash}/>')
-    return (box + text(x, y-4 if sub else y+6, name, 19, ink, True)
-            + (text(x, y+19, sub, 16, ink) if sub else ""))
+    return (f'<g class="node {tone}">' + box + text(x, y-4 if sub else y+6, name, 19, ink, True)
+            + (text(x, y+19, sub, 16, ink) if sub else "") + "</g>")
 
 
 def arrow(path, dashed=False):
@@ -61,15 +61,17 @@ def overview(t, mobile=False):
                            text(x, y+27, caption, 18 if not mobile else 15, GRAY)))
     for i, action in enumerate([t("Envoi", "Send"), t("Récupération", "Fetch")]):
         x = 320 + 320*i
+        envelope = (f'<g class="letter leg-{i}" stroke="{GREEN}" stroke-width="2">'
+                    '<circle r="23" fill="#edfcf7" stroke="#9cdcca" stroke-width="1.4"/>'
+                    '<rect x="-12" y="-8" width="24" height="17" rx="3" fill="#fff"/>'
+                    '<path d="M-11-6 0 2 11-6" fill="none" stroke-linejoin="round"/></g>')
         if mobile:
             y = 177 + 178*i
-            parts.extend([arrow(f"M76 {y-24}v48"), text(192, y+5, action+" · HTTPS", 15, GREEN, True)])
+            parts.extend([arrow(f"M76 {y-24}v48"), text(192, y+5, action+" · HTTPS", 15, GREEN, True),
+                          f'<g transform="translate(76 {y}) scale(.72)" opacity="0" class="mobile-letter">{envelope}</g>'])
         else:
             parts.extend([arrow(f"M{x-58} 132h116"),
-                          f'<g transform="translate({x} 132)" stroke="{GREEN}" stroke-width="2">'
-                          '<circle r="23" fill="#edfcf7" stroke="#9cdcca" stroke-width="1.4"/>'
-                          '<rect x="-12" y="-8" width="24" height="17" rx="3" fill="#fff"/>'
-                          '<path d="M-11-6 0 2 11-6" fill="none" stroke-linejoin="round"/></g>',
+                          f'<g transform="translate({x} 132)">{envelope}</g>',
                           text(x, 92, action, 17, GREEN, True), text(x, 180, "HTTPS", 15, GRAY, mono=True)])
     return (320, 530, parts) if mobile else (960, 312, parts)
 
@@ -262,7 +264,7 @@ def draw(slug, t, title, description, mobile=False):
   <path d="M0 0 6 3 0 6Z" fill="{GREEN}"/>
 </marker>
 </defs>
-<rect width="100%" height="100%" fill="#fafcfc"/>
+<rect class="paper" width="100%" height="100%" fill="#fafcfc"/>
 <rect width="100%" height="100%" fill="url(#dots)"/>
 {drawing}
 </svg>'''

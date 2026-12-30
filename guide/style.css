@@ -128,7 +128,7 @@ input:focus-visible { outline: none }
 #viewer .controls { justify-content: end; padding: 10px }
 #viewer output { min-width: 52px; text-align: center }
 .canvas { max-height: calc(95dvh - 60px) }
-.canvas img { display: block }
+.canvas svg { display: block; height: auto }
 @media (max-width: 1080px) {
   :root { --side: 245px }
   aside { padding: 32px 12px }
@@ -184,4 +184,106 @@ input:focus-visible { outline: none }
   .drawing > svg, figcaption { display: block !important; min-width: 0 }
   .dim { opacity: 1 }
   .steps li, figure, #status { break-inside: avoid }
+}
+
+/* The native picker exposes all three preferences to keyboards and touch. */
+.appearance { position: relative; display: inline-flex; align-items: center; gap: 5px; font-size: 14px }
+.appearance .icon { display: none; position: absolute; left: 3px; pointer-events: none }
+[data-theme=system] .appearance svg:nth-child(1),
+[data-theme=light] .appearance svg:nth-child(2),
+[data-theme=dark] .appearance svg:nth-child(3) { display: block }
+#theme { font: inherit; color: inherit; cursor: pointer; border: 0; background: transparent; padding: 8px 0 8px 27px }
+#theme option { color: var(--ink); background: var(--surface, white) }
+@media (max-width: 975px) { .brand-label { display: none } }
+@media (max-width: 680px) {
+  .bar { gap: 12px }
+  #theme { padding: 0; width: 30px; height: 38px; opacity: 0 }
+  .appearance:focus-within { outline: 2px solid var(--green); border-radius: 6px }
+  .appearance .icon { left: 5px }
+  .toolbar .controls { flex-wrap: wrap; flex: 0 1 auto; gap: 6px }
+}
+@media (max-width: 400px) {
+  .bar { padding: 0 10px; gap: 9px }
+  .brand { font-size: 21px }
+  .toolbar .controls:has(#simulate) #play span { display: none }
+}
+@media (max-width: 348px) {
+  #simulate span { display: none }
+}
+
+/* The illustration keeps its own colours. The canvas, text and nodes adapt. */
+@media screen {
+  :root[data-scheme=dark] {
+    color-scheme: dark;
+    --ink: #e7f2f4;
+    --body: #c6d6dc;
+    --muted: #9eb4bf;
+    --green: #67e4c4;
+    --line: #304651;
+    --pale: #172a35;
+    --surface: #0e1e28;
+    --mint: #153f3d;
+    --sand: #392f20;
+    --amber: #ffce84;
+    background: var(--surface);
+  }
+  [data-scheme=dark] :is(header,dialog,kbd,.skip,.controls button,.controls a) { background: var(--surface) }
+  [data-scheme=dark] :is(aside,code,.canvas,.drawing) { background: #10232e }
+  [data-scheme=dark] :is(.brand-label,.lead,article,code) { color: var(--body) }
+  [data-scheme=dark] :is(figure,.controls button,.controls a,.brand-label,aside small,.ref-links) { border-color: var(--line) }
+  [data-scheme=dark] aside { scrollbar-color: #39515c transparent }
+  [data-scheme=dark] aside a:hover { background: #1a303e }
+  [data-scheme=dark] .steps li::before,
+  [data-scheme=dark] :is(aside a[aria-current],.walk,#results a:hover,#results a:focus,
+                        #play,.controls button:hover,.controls a:hover) { background: var(--mint); color: var(--green) }
+  [data-scheme=dark] .walk { color: var(--body) }
+  [data-scheme=dark] .steps li::after { background: var(--line) }
+  [data-scheme=dark] :is(#play:hover,#play[aria-pressed=true]) { background: var(--green); color: var(--surface) }
+  [data-scheme=dark] :is(.badge,#status) { background: var(--sand); border-color: #614d2c }
+  [data-scheme=dark] :is(.badge,#status .icon,#status h3) { color: var(--amber) }
+  [data-scheme=dark] .paper { fill: #10232e }
+  [data-scheme=dark] pattern circle { fill: #304750 }
+  [data-scheme=dark] svg text { fill: var(--ink) }
+  [data-scheme=dark] svg [fill="#425a67"] { fill: #b6cbd3 }
+  [data-scheme=dark] svg [fill="#007d69"] { fill: var(--green) }
+  [data-scheme=dark] svg path[marker-end] { stroke: var(--green) }
+  [data-scheme=dark] svg rect[fill="#fafcfc"] { fill: #10232e }
+  [data-scheme=dark] .node.ink rect { fill: #1b3544; stroke: #668899 }
+  [data-scheme=dark] .node.mint rect { fill: var(--mint); stroke: #3cbda2 }
+  [data-scheme=dark] .node.mint text { fill: #9df9df }
+  [data-scheme=dark] .node.gold rect { fill: var(--sand); stroke: var(--amber) }
+  [data-scheme=dark] .node.gold text { fill: var(--amber) }
+  [data-scheme=dark] .node.blue rect { fill: #202f53; stroke: #8ca2f7 }
+  [data-scheme=dark] .node.blue text { fill: #c8d8ff }
+  [data-scheme=dark] :is(#computer,#small-computer,#relay,#small-relay) > path:first-child { fill: #071820 }
+}
+
+/* Only the reader can start a send. No animation runs on page load. */
+#simulate { color: var(--green) }
+.simulating + figcaption { color: var(--green); font-weight: 550 }
+@media (prefers-reduced-motion: no-preference) {
+  .simulating .mobile-letter { opacity: 1 }
+  .simulating .letter { animation: send-note 1.15s ease-in-out both }
+  .simulating .compact .letter { animation-name: send-vertical }
+  .simulating .letter.leg-1 { animation-delay: 1.45s }
+  .simulating [data-step] > g {
+    transform-box: fill-box; transform-origin: center;
+    animation: bounce .52s ease-out;
+  }
+  .simulating [data-step="2"] > g { animation-delay: 1.05s }
+  .simulating [data-step="3"] > g { animation-delay: 2.45s }
+  @keyframes send-note {
+    from { transform: translateX(-82px) scale(.5); opacity: 0 }
+    25%, 75% { opacity: 1 }
+    to { transform: translateX(82px) scale(.85); opacity: 0 }
+  }
+  @keyframes send-vertical {
+    from { transform: translateY(-53px) scale(.5); opacity: 0 }
+    25%, 75% { opacity: 1 }
+    to { transform: translateY(53px) scale(.85); opacity: 0 }
+  }
+  @keyframes bounce { 45% { scale: 1.08; rotate: -3deg } 75% { rotate: 2deg } }
+}
+@media (prefers-reduced-motion: reduce) {
+  .drawing [data-step] { transition: none }
 }
