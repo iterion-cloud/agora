@@ -28,12 +28,12 @@ usage: agora mcp [--program <name>]
 
   mcp        the tools of Agora, as an MCP server on the standard input and output
   watch      one line for each event, for this session or for those of this folder;
-             it ends with its reader
+             it ends with its reader, or with the process that --until names
 
   --program  the program that runs the agent, as its adapter calls it: claude-code
   --session  the identifier that agora_join gave
   --json     each event as a JSON document, for an adapter
-  --until    the process that the watch ends with too, when no reader leaves";
+  --until    the number of the program, that the watch ends with";
 
 #[derive(Default)]
 struct Options {
@@ -67,13 +67,20 @@ fn options(watch: bool, mut args: impl Iterator<Item = String>) -> Result<Option
 /// Ends the watch when this process ends. When it writes to a file, no reader leaves.
 fn end_with(program: Pid) -> io::Result<()> {
     thread::Builder::new().spawn(move || {
-        while kill(program, None) != Err(Errno::ESRCH) {
+        while runs(program) {
             thread::sleep(Duration::from_secs(2));
         }
         say_last(&format!("agora: the process {program} has ended, and this watch with it"));
         process::exit(1);
     })?;
     Ok(())
+}
+
+/// One that ended keeps its number until its parent asks for its code. Linux says so.
+fn runs(program: Pid) -> bool {
+    let stat = std::fs::read_to_string(format!("/proc/{program}/stat")).unwrap_or_default();
+    let ended = stat.rsplit_once(") ").is_some_and(|(_, state)| state.starts_with(['Z', 'X']));
+    !ended && kill(program, None) != Err(Errno::ESRCH)
 }
 
 /// Ends the watch when its reader leaves. Without an event, nothing else shows it.

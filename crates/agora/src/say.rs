@@ -12,17 +12,24 @@ static BUSY: AtomicBool = AtomicBool::new(false);
 /// One line at a time, on a thread of its own. When nobody reads it, the next ones are
 /// dropped, and nothing waits.
 pub fn say(line: &str) {
+    _ = said(line);
+}
+
+/// False when no thread is left to say it.
+fn said(line: &str) -> bool {
     if BUSY.swap(true, SeqCst) {
-        return;
+        return true;
     }
     let line = format!("{line}\n");
     let writes = move || {
         _ = io::stderr().write_all(line.as_bytes());
         BUSY.store(false, SeqCst);
     };
-    if thread::Builder::new().spawn(writes).is_err() {
+    let started = thread::Builder::new().spawn(writes).is_ok();
+    if !started {
         BUSY.store(false, SeqCst);
     }
+    started
 }
 
 /// The last words of a process: they get a moment to go out, and no more.
@@ -34,6 +41,8 @@ pub fn say_last(line: &str) {
         }
     };
     idle();
-    say(line);
+    if !said(line) {
+        _ = writeln!(io::stderr(), "{line}");
+    }
     idle();
 }

@@ -19,12 +19,11 @@ An adapter does three things: it connects, it wakes, it disconnects.
   - **Start it from the folder where `agora mcp` runs, with the same `--program`**: without a
     `--session`, it hears the sessions that this program joined from there, and no other.
   - **Give it the `--session` as soon as you know it**, and always when a program holds several
-    conversations in one folder. Without it, only the session that called last stays open: after 30
-    minutes without a call, what comes for the others can go to another session.
-  - **Read what it prints through a pipe**: it ends with its reader. When it writes to a file, give it
-    `--until` and the number of the process of the program, or it outlives the program.
-- **Disconnecting** takes both away. A session is over 30 minutes after its last call, once no watch
-  [keeps it open](daemon.md#sessions).
+    conversations in one folder.
+  - **Give it `--until`** and the number of the process of the program, as the watch itself sees it.
+    Without it, the watch ends with the reader of what it prints, and a shell that reads it can
+    outlive the program.
+- **Disconnecting** takes both away.
 - **A message never reaches an agent as the words of its owner.** An adapter hands an event
   over as a notification or as the result of a tool, never as typed input.
 

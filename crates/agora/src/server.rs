@@ -83,6 +83,9 @@ pub trait Service: Sync {
     /// The program has the letter that it asked for: its message waits no more, and its
     /// `read` receipt leaves. This never comes for a letter that was lost on its way.
     fn got(&self, caller: &Caller, read: Read);
+    /// The watch has printed the event that `next` gave with this position. This never comes
+    /// for one that a watch had no time to print.
+    fn heard(&self, caller: &Caller, session: Option<&Session>, position: Number);
     fn send(&self, caller: &Caller, send: Send) -> Result<Outcome, Fault>;
     fn claim(&self, caller: &Caller, claim: Claim) -> Result<Claimed, Fault>;
     fn done(&self, caller: &Caller, done: Done) -> Result<Outcome, Fault>;
@@ -184,25 +187,30 @@ impl Drop for Place<'_> {
     }
 }
 
+/// What a program says that it has.
+enum Held {
+    Letter(Caller, Read),
+    Event(Caller, Option<Session>, Number),
+}
+
 fn serve(stream: &UnixStream, service: &impl Service) {
-    let mut letter = None;
-    let Some(reply) = answer(stream, service, &mut letter) else { return };
+    let mut held = None;
+    let Some(reply) = answer(stream, service, &mut held) else { return };
     // A program that left does not need its answer.
     let sent = wire::send(stream, &reply, Instant::now() + HAND_OVER);
-    let Some((caller, read)) = letter.filter(|_| sent.is_ok()) else { return };
+    let Some(held) = held.filter(|_| sent.is_ok()) else { return };
     let said = wire::receive(stream, GOT.len() + 2, Instant::now() + HAND_OVER);
     if said.is_ok_and(|line| serde_json::from_slice::<&str>(&line).is_ok_and(|said| said == GOT)) {
-        service.got(&caller, read);
+        match held {
+            Held::Letter(caller, read) => service.got(&caller, read),
+            Held::Event(caller, session, at) => service.heard(&caller, session.as_ref(), at),
+        }
     }
 }
 
 /// Nothing for a program of another account, or for one that never asks. `letter` is what
 /// asked for the letter that this answer holds.
-fn answer(
-    stream: &UnixStream,
-    service: &impl Service,
-    letter: &mut Option<(Caller, Read)>,
-) -> Option<Reply> {
+fn answer(stream: &UnixStream, service: &impl Service, held: &mut Option<Held>) -> Option<Reply> {
     peer::same_account(stream).ok()?;
     let folder = peer::folder(stream);
     let line = match wire::receive(stream, REQUEST_BYTES, Instant::now() + HAND_OVER) {
@@ -234,14 +242,20 @@ fn answer(
         "agora_inbox" => tool(given, |r| service.inbox(caller, r)),
         "agora_read" => tool(given, |r: Read| {
             let whole = service.read(caller, r.clone())?;
-            *letter = Some((caller.clone(), r));
+            *held = Some(Held::Letter(caller.clone(), r));
             Ok(whole)
         }),
         "agora_send" => tool(given, |r| service.send(caller, r)),
         "agora_claim" => tool(given, |r| service.claim(caller, r)),
         "agora_done" => tool(given, |r| service.done(caller, r)),
         NEXT => match relay::read::<Next>(given.get().as_bytes()) {
-            Ok(next) => reply(service.next(caller, next.session.as_ref(), next.after, WAIT)),
+            Ok(next) => {
+                let heard = service.next(caller, next.session.as_ref(), next.after, WAIT);
+                if let Ok(Heard { position, event: Some(_) }) = &heard {
+                    *held = Some(Held::Event(caller.clone(), next.session, *position));
+                }
+                reply(heard)
+            }
             Err(e) => failed(e.to_string()),
         },
         _ => failed("it does not know this question".into()),

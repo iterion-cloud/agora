@@ -141,6 +141,8 @@ pub struct Fake {
     pub asked: Mutex<Vec<Asked>>,
     /// The letters that the program has in hand.
     pub got: Mutex<Vec<Read>>,
+    /// The events that a watch printed.
+    pub heard: Mutex<Vec<u64>>,
 }
 
 impl Fake {
@@ -206,6 +208,10 @@ impl Service for Fake {
 
     fn got(&self, _: &Caller, read: Read) {
         self.got.lock().unwrap().push(read);
+    }
+
+    fn heard(&self, _: &Caller, _: Option<&Session>, position: Number) {
+        self.heard.lock().unwrap().push(position.get());
     }
 
     fn send(&self, caller: &Caller, send: Send) -> Result<Outcome, Fault> {

@@ -1,7 +1,7 @@
 //! `agora watch`: one line for each event, as soon as it comes.
 
 use crate::{
-    link::{Broken, Link},
+    link::{Broken, By, Link},
     say::say,
     server::Heard,
     wire::{NEXT, Next, WAIT},
@@ -51,7 +51,7 @@ impl Watch {
         let mut pause = PAUSES.0;
         loop {
             match self.next(link, after) {
-                Ok(Ok(heard)) => {
+                Ok(Ok((heard, by))) => {
                     if let Some(event) = &heard.event {
                         let line = match self.json {
                             true => serde_json::to_string(event).expect("an event is plain JSON"),
@@ -62,6 +62,7 @@ impl Watch {
                         if let Err(e) = written.and_then(|()| out.flush()) {
                             return End::Closed(e);
                         }
+                        by.got();
                     }
                     after = Some(heard.position);
                     (away, pause) = (None, PAUSES.0);
@@ -81,12 +82,16 @@ impl Watch {
         }
     }
 
-    fn next(&self, link: &Link, after: Option<Number>) -> Result<Result<Heard, Refusal>, Broken> {
+    fn next(
+        &self,
+        link: &Link,
+        after: Option<Number>,
+    ) -> Result<Result<(Heard, By), Refusal>, Broken> {
         let unreadable = |e: String| Broken::Lost(io::Error::new(ErrorKind::InvalidData, e));
         let next = Next { session: self.session.clone(), after };
         let next = to_raw_value(&next).map_err(|e| unreadable(e.to_string()))?;
-        let document = match link.ask(NEXT, next, WAIT + Duration::from_secs(10))? {
-            Ok((document, _)) => document,
+        let (document, by) = match link.ask(NEXT, next, WAIT + Duration::from_secs(10))? {
+            Ok(answer) => answer,
             Err(refusal) => return Ok(Err(refusal)),
         };
         let heard: Heard =
@@ -96,6 +101,6 @@ impl Watch {
         if after.is_some_and(stays) {
             return Err(unreadable("an event that was already given".into()));
         }
-        Ok(Ok(heard))
+        Ok(Ok((heard, by)))
     }
 }

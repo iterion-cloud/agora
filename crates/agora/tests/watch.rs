@@ -10,7 +10,7 @@ use fake::{Home, Program, question, until};
 use serde_json::{Value, json};
 use std::{
     fs,
-    io::Write,
+    io::{Read, Write},
     path::Path,
     process::{Command, Stdio},
     time::{Duration, Instant},
@@ -134,6 +134,33 @@ fn it_says_when_the_daemon_stays_away() {
     assert_eq!(out, b"");
 }
 
+/// The daemon may forget an event once its line is out, and not when it gave it.
+#[test]
+fn an_event_is_heard_once_it_is_printed() {
+    let home = Home::new();
+    let daemon = home.serve();
+    let watch = watch(&home, &["--json"]);
+    for n in 1..=2 {
+        home.event(&note(n));
+        assert_eq!(number(&watch.line()), u64::from(n));
+    }
+    until("both", || *daemon.heard.lock().unwrap() == [1, 2]);
+
+    // Nothing can be written there.
+    let home = Home::new();
+    let daemon = home.listen();
+    let full = fs::File::options().write(true).open("/dev/full").unwrap();
+    let mut watch = home.agora(&["watch"]).stdout(full).spawn().unwrap();
+    let (mut stream, _) = daemon.accept().unwrap();
+    question(&stream);
+    let event = json!({"done": {"position": 1, "event": note(1)}});
+    stream.write_all(format!("{event}\n").as_bytes()).unwrap();
+    let mut said = String::new();
+    stream.read_to_string(&mut said).unwrap();
+    assert_eq!(said, "");
+    watch.wait().unwrap();
+}
+
 /// The error output is closed, or nobody reads it.
 #[test]
 fn it_goes_on_and_ends_when_nobody_hears_its_errors() {
@@ -190,9 +217,10 @@ fn it_ends_with_the_program_that_it_is_told() {
     // Longer than it takes to look whether the program runs.
     std::thread::sleep(Duration::from_secs(3));
     assert!(runs());
+    // It ends, and nobody asks for its code yet: its number is still taken.
     drop(program.stdin.take());
-    program.wait().unwrap();
     until("its end", || !runs());
+    program.wait().unwrap();
     let errors = fs::read_to_string(home.path().join("errors")).unwrap();
     assert!(errors.contains(&format!("process {} has ended", program.id())), "{errors}");
 }
