@@ -136,9 +136,10 @@ counted: rule 5 makes this cover every device shut out before.
 5. When it adds a device, it also removes every member that a `revocation` with a lower number
    shut out, and its `directory` shows as revoked every device shut out so far, member or not.
    A newcomer has not read those revocations, and would judge without them.
-6. MLS accepts it for the current epoch, and something can be encrypted to the key of each leaf
-   it brings: its author's, and those of the devices it adds. Otherwise nobody could change the
-   group any more. The lifetime of the key of a device it adds is judged **at the time of the
+6. MLS accepts it for the current epoch, and something can be encrypted to each key of the tree
+   that it leaves: those of the members, and those above them, which its author draws. Otherwise
+   nobody could change the group any more, and MLS alone does not say so to every member. The
+   lifetime of the key of a device it adds is judged **at the time of the
    entry**, never at the clock of the reader, and its author judges it too. A member keeps its
    key past that lifetime.
 

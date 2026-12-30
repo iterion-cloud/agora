@@ -172,6 +172,20 @@ fn what_grows_old_is_replaced() {
     }
 }
 
+/// They are out of their time for the relay, and those they let in could still be opened.
+#[test]
+fn packages_that_never_left_are_made_again_once_they_are_old() {
+    let g = Grown::new();
+    let (_, bob) = people(&g);
+    let relay = Seen::new(&g, &bob);
+    let mut device = Device::new(people(&g).1);
+    let start = clock();
+    relay.link.answer(502, "<html>down for a moment</html>");
+    assert!(matches!(device.publish(&relay, start), Err(Error::Transport)));
+    g.world.faults().ahead.store((29 * DAY) as i64, Relaxed);
+    assert_eq!(device.publish(&relay, start + 29 * DAY).unwrap(), full());
+}
+
 #[test]
 fn a_publication_stays_under_the_ceiling_of_the_relay() {
     let g = Grown::new();

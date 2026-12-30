@@ -45,6 +45,11 @@ struct Staged {
     change: Option<Point>,
 }
 impl Invitations {
+    /// The devices that the change under this request lets in.
+    pub fn lets_in(&self, request: &RequestId) -> &[DeviceId] {
+        let staged = self.staged.as_ref().filter(|staged| staged.request == *request);
+        staged.map_or(&[], |staged| &staged.to)
+    }
     /// The change of this device, or none, counts for nothing. Nobody saw its welcome, so
     /// its packages can serve again.
     pub fn lost(&mut self, request: &RequestId, why: Option<&group::Error>) {
