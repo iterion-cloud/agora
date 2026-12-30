@@ -62,7 +62,7 @@ own, and a newcomer would take one for the other.
   agents and their other devices, and asks an administrator for the last one.
 
 **A `public` channel keeps nobody out.** Someone an administrator removed can be let in again
-by any member. To keep a person out, revoke them, or change the class.
+by any member. To keep a person out, revoke them, or go on in another channel.
 
 The log of a `public` channel has the audience `organisation` on the relay, and the others
 have `members`. That list protects no content: the group does. **A log keeps its audience**, so

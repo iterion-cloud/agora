@@ -83,6 +83,10 @@ pub enum Reply {
     Whole(Vec<u8>),
     /// These bytes, then the connection breaks.
     Cut(Vec<u8>),
+    /// The first part, then the second one after that long.
+    Slow(Vec<u8>, Duration, Vec<u8>),
+    /// Each one in a TLS record of its own, and all of them at once.
+    Records(Vec<Vec<u8>>),
     /// Nothing for that long, then the connection breaks.
     Silent(Duration),
 }
@@ -225,6 +229,21 @@ fn serve(
             Reply::Cut(bytes) => {
                 tls.write_all(&bytes).ok()?;
                 return None;
+            }
+            Reply::Slow(first, time, second) => {
+                tls.write_all(&first).ok()?;
+                thread::sleep(time);
+                tls.write_all(&second).ok()?;
+            }
+            Reply::Records(all) => {
+                let mut wire = vec![];
+                for bytes in all {
+                    tls.conn.writer().write_all(&bytes).ok()?;
+                    while tls.conn.wants_write() {
+                        tls.conn.write_tls(&mut wire).ok()?;
+                    }
+                }
+                tls.sock.write_all(&wire).ok()?;
             }
             Reply::Silent(time) => {
                 thread::sleep(time);

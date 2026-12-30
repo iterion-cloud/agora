@@ -81,8 +81,12 @@ impl hkdf::KeyType for Len {
     }
 }
 
-fn extract(h: HashType, salt: &[u8], ikm: &[u8]) -> Vec<u8> {
-    hmac::sign(&hmac::Key::new(hmac_alg(h), salt), ikm).as_ref().to_vec()
+/// The output is a key: `hmac::sign` would leave a copy of it that nothing wipes.
+fn extract(h: HashType, salt: &[u8], ikm: &[u8]) -> Result<Vec<u8>, ()> {
+    let key = hmac::Key::new(hmac_alg(h), salt);
+    let mut out = vec![0u8; key.algorithm().tag_len()];
+    hmac::sign_to_buffer(&key, ikm, &mut out).map_err(|_| ())?;
+    Ok(out)
 }
 
 fn expand(h: HashType, prk: &[u8], info: &[u8], len: usize) -> Result<Vec<u8>, ()> {
@@ -98,7 +102,9 @@ fn seal(key: &[u8], nonce: &[u8], aad: &[u8], msg: &[u8]) -> Result<Vec<u8>, ()>
     let key =
         aead::LessSafeKey::new(aead::UnboundKey::new(&aead::AES_256_GCM, key).map_err(|_| ())?);
     let nonce = aead::Nonce::try_assume_unique_for_key(nonce).map_err(|_| ())?;
-    let mut buf = msg.to_vec();
+    // The room of the tag is taken first: a buffer that grows leaves the plaintext behind.
+    let mut buf = Vec::with_capacity(msg.len() + aead::AES_256_GCM.tag_len());
+    buf.extend_from_slice(msg);
     key.seal_in_place_append_tag(nonce, aead::Aad::from(aad), &mut buf).map_err(|_| ())?;
     Ok(buf)
 }
@@ -168,7 +174,8 @@ impl HpkeCrypto for HpkeAwsLc {
         salt: &[u8],
         ikm: &[u8],
     ) -> Result<Vec<u8>, HpkeError> {
-        Ok(extract(two_stage(alg), salt, ikm))
+        extract(two_stage(alg), salt, ikm)
+            .map_err(|_| HpkeError::CryptoLibraryError("HKDF extraction".into()))
     }
     fn kdf_expand(
         alg: TwoStageKdfAlgorithm,
@@ -191,9 +198,9 @@ impl HpkeCrypto for HpkeAwsLc {
         Err(HpkeError::UnsupportedKemOperation)
     }
     fn kem_key_gen(alg: KemAlgorithm, prng: &mut Prng) -> Result<(Vec<u8>, Vec<u8>), HpkeError> {
-        let mut seed = [0u8; MLKEM1024_SEED];
-        prng.try_fill_bytes(&mut seed)?;
-        Self::kem_key_gen_derand(alg, &seed)
+        let mut seed = zeroize::Zeroizing::new([0u8; MLKEM1024_SEED]);
+        prng.try_fill_bytes(&mut seed[..])?;
+        Self::kem_key_gen_derand(alg, &seed[..])
     }
     /// The private key is kept as its 64-byte seed, as the other providers do.
     fn kem_key_gen_derand(alg: KemAlgorithm, seed: &[u8]) -> Result<(Vec<u8>, Vec<u8>), HpkeError> {
@@ -284,10 +291,10 @@ impl OpenMlsCrypto for AwsLc {
         salt: &[u8],
         ikm: &[u8],
     ) -> Result<SecretVLBytes, CryptoError> {
-        Ok(extract(h, salt, ikm).into())
+        extract(h, salt, ikm).map(Into::into).map_err(|_| CryptoError::CryptoLibraryError)
     }
     fn hmac(&self, h: HashType, key: &[u8], msg: &[u8]) -> Result<SecretVLBytes, CryptoError> {
-        Ok(extract(h, key, msg).into())
+        extract(h, key, msg).map(Into::into).map_err(|_| CryptoError::CryptoLibraryError)
     }
     fn hkdf_expand(
         &self,
