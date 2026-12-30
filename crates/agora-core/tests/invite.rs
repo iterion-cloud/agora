@@ -296,6 +296,5 @@ fn a_package_that_cannot_serve_is_refused_before_it_is_kept() {
     // Signed again as it was, it is still good.
     let same = unusable(good, &bob.pair.seed, 3);
     assert_eq!(judge(&room, &same), Ok(()));
-    let way = room.let_in(&[(bob.device, &same)]);
-    room.join(&bob, &p, &way).unwrap();
+    room.invite(&[(bob.device, &same)]).unwrap();
 }
