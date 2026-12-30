@@ -44,9 +44,14 @@ A header may ask Argon2id for 64 to 256 MiB, 3 to 12 passes and 4 to 16 lanes. A
 
 **`rekey` changes the key, the way, or both, and keeps the entries.** The old key leaves the keyring only once the new file is durable. After a crash, the vault opens with the old key or with the new one: `way_of` tells which when the ways differ. KWallet needs the care below.
 
-**A new key gets six seconds to reach the disk, on Linux.** KWallet answers from memory, and writes its file five seconds after the last change. So `create` and `rekey` to a keyring read the key back, wait six seconds, read it again, and only then replace the file. They wait with every keyring, since nothing tells which one answers. The wait does not cover a wallet that cannot be written, on a full disk for instance: only the person sees that failure, and the key is lost with the session. **Keep another copy of the secrets until the vault has opened once in a later session.**
+**A new key gets six seconds to reach the disk, on Linux.** KWallet answers from memory, and writes its file five seconds after the last change. So `create` and `rekey` to a keyring read the key back, wait six seconds, read it again, and only then replace the file. They wait with every keyring, since nothing tells which one answers. Two cases are not covered, and in both the key can be lost with the session:
 
-**Keys can stay behind in the keyring.** They open nothing but an old copy of the file. It happens after a crash, after `Reopen` and `OldKeyKept`, which leave the old key, and when a change fails and the keyring then refuses to remove the new key, or keeps it after the time is over. No later call removes them. To tidy by hand, first read which key each vault of the account uses, in the 4 bytes from byte 49 of its file:
+- **Another change of the wallet, by any program, starts the five seconds again.** Create or rekey one vault at a time, and wait six seconds more before you end the session.
+- A wallet that cannot be written, on a full disk for instance. Only the person sees that failure.
+
+**Keep another copy of the secrets until the vault has opened once in a later session.** A copy of the file is not one: it needs the same key.
+
+**Keys can stay behind in the keyring.** They open nothing but an old copy of the file. It happens after a crash, after `Reopen` and `OldKeyKept`, which leave the old key, and when a change fails and the keyring then refuses to remove the new key, or keeps it after the time is over. **It also happens each time you delete a vault**: `rekey` it to a given key first, and its own leaves the keyring. No later call removes them. To tidy by hand, first read which key each vault of the account uses, in the 4 bytes from byte 49 of its file:
 
 ```sh
 od -An -tx1 -j49 -N4 vault
@@ -87,7 +92,7 @@ On Linux the label is `Agora vault` and these 8 digits. On macOS the item is nam
 - **On Linux the key crosses the session bus as it is.** The only encrypted session of the Secret Service uses a 1024-bit Diffie-Hellman. It would stop nobody: a program that can watch this bus can ask the keyring for the key.
 - **The crate runs no prompt on Linux.** A keyring that has to ask before it opens answers `KeyringLocked`. **KeePassXC asks before every new key, even when it is open, so the way `Keyring` never works with it**: `create` answers `KeyringAsks`. Take a passphrase or a given key. On macOS the system may show its own dialog, for instance after the program was replaced by a new build.
 - **A copy of a keyring next to the original is accepted**, as GNOME Keyring loads both. The vault opens when their keys agree. Its key is not removed while there are two: `rekey` answers `OldKeyKept`.
-- **A session bus that accepts and stays silent keeps a thread.** The call ends with `TimedOut`, and the thread stays, with the key it carries, until the bus closes or the program ends.
+- **A session bus that accepts and stays silent keeps a thread.** The call ends with `TimedOut`, and the thread stays, with the key it carries and five descriptors, until the bus closes or the program ends. Tell the person after such an answer: a program that tries again without end runs out of descriptors.
 - Copies in memory are wiped where the crate makes them, except the names of the entries. The libraries may leave theirs until the memory is used again: the one that talks to the keyring leaves the key, and Argon2id may leave its output. Allow neither core dumps nor unencrypted swap.
 - An administrator who opens the vault of someone else is not told apart from its owner: only the permissions are checked.
 

@@ -12,6 +12,8 @@ pub struct Dir {
     pub lock: File,
     /// The device and inode of the locked directory.
     place: (u64, u64),
+    /// No vault is there yet. One that someone puts back meanwhile keeps its place.
+    pub empty: bool,
     uncertain: bool,
 }
 impl Dir {
@@ -25,7 +27,8 @@ impl Dir {
         })?;
         // The file may come from a rename that was never made durable.
         lock.sync_all()?;
-        let dir = Self { root, lock, place: (meta.dev(), meta.ino()), uncertain: false };
+        let place = (meta.dev(), meta.ino());
+        let dir = Self { root, lock, place, empty: false, uncertain: false };
         dir.discard()?;
         Ok(dir)
     }
@@ -73,11 +76,19 @@ impl Dir {
         cut("synced");
         Ok(())
     }
+    /// Whether the new file still waits. A rename can be done, and answer an error.
+    pub fn waits(&self) -> bool {
+        self.next().symlink_metadata().is_ok()
+    }
     /// Put the waiting file in place.
     pub fn swap(&mut self) -> Result<(), Error> {
         // The keyring may have taken its time since the file was written.
         self.check()?;
+        if self.empty && self.exists()? {
+            return Err(Error::Exists);
+        }
         fs::rename(self.next(), self.root.join("vault"))?;
+        self.empty = false;
         cut("renamed");
         self.uncertain = self.lock.sync_all().is_err();
         if self.uncertain { Err(Error::Reopen) } else { Ok(()) }

@@ -172,6 +172,7 @@ impl Vault {
         if dir.exists()? {
             return Err(Error::Exists);
         }
+        dir.empty = true;
         let lid = install(&mut dir, name, key, &Entries::new(), keyring)?;
         Ok(Self { dir, name: name.into(), lid, keyring })
     }
@@ -271,8 +272,8 @@ fn install(
         return Ok(lid);
     }
     let placed = entrust(keyring, &lid.header, &secret).and_then(|()| dir.swap());
-    // After `Reopen` the new file is in place, and only this key opens it.
-    if !matches!(placed, Ok(()) | Err(Error::Reopen)) {
+    // Once the new file is in place, only this key opens it, whatever the answer was.
+    if placed.is_err() && dir.waits() {
         // The first error is the one to tell. A key that stays opens nothing.
         _ = keyring.remove(&lid.header.entry());
     }
