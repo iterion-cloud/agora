@@ -113,6 +113,7 @@ dependencies = [
  "openmls",
  "openmls_memory_storage",
  "openmls_traits",
+ "regex",
  "serde",
  "serde_json",
  "zeroize",
