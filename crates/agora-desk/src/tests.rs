@@ -6,7 +6,7 @@ use std::{
     os::unix::fs::PermissionsExt,
     sync::{
         Arc, Barrier, Condvar, Mutex,
-        atomic::{AtomicU64, AtomicUsize, Ordering::SeqCst},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::SeqCst},
         mpsc,
     },
     thread,
@@ -27,6 +27,10 @@ struct Fake {
     waiting: AtomicUsize,
     news: Mutex<Option<(u64, Vec<u8>)>>,
     came: Condvar,
+    /// It answers at once that nothing came.
+    hasty: AtomicBool,
+    /// A request `hold` may end.
+    free: AtomicBool,
 }
 impl Vault for Fake {
     fn opens(&self, passphrase: &[u8]) -> Result<bool, String> {
@@ -47,13 +51,19 @@ impl Program for Fake {
             "fail" => Err("it cannot be done".into()),
             "panic" => panic!("a program that breaks"),
             "large" => Ok(vec![7; 64 << 20]),
+            "hold" => {
+                until("it may end", || self.free.load(SeqCst));
+                Ok(b"held".into())
+            }
             _ => Ok([b"done: ", bytes].concat()),
         }
     }
     fn news(&self, after: u64, until: Instant) -> Result<Option<(u64, Vec<u8>)>, String> {
         self.waiting.fetch_add(1, SeqCst);
         let news = self.news.lock().unwrap();
-        let left = until.saturating_duration_since(Instant::now());
+        let hasty = self.hasty.load(SeqCst);
+        let left =
+            if hasty { Duration::ZERO } else { until.saturating_duration_since(Instant::now()) };
         let old = |n: &mut Option<(u64, _)>| n.as_ref().is_none_or(|(mark, _)| *mark <= after);
         let (news, _) = self.came.wait_timeout_while(news, left, old).unwrap();
         Ok(news.clone().filter(|(mark, _)| *mark > after))
@@ -73,6 +83,8 @@ struct Desk {
     steady: Arc<AtomicU64>,
     wall: Arc<AtomicU64>,
     root: TempDir,
+    /// Another hand on the port that it listens on.
+    door: Option<TcpListener>,
 }
 fn desk() -> Desk {
     desk_with(LIMITS, |_| {})
@@ -89,17 +101,19 @@ fn desk_with(limits: Limits, change: impl FnOnce(&mut Page)) -> Desk {
             wall: SystemTime::now() + Duration::from_secs(wall.load(SeqCst)),
         }
     });
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let door = listener.try_clone().ok();
     let (say, said) = mpsc::channel();
     let program = fake.clone();
     thread::spawn(move || {
-        page.serve_with(limits, clock, &*program, &*program, |address| {
+        page.serve_with(listener, limits, clock, &*program, &*program, |address| {
             say.send(address.to_owned()).unwrap();
             Ok(())
         })
     });
     let address = said.recv_timeout(ENOUGH).unwrap();
     let port = address.strip_prefix("http://127.0.0.1:").unwrap().strip_suffix('/').unwrap();
-    Desk { port: port.parse().unwrap(), fake, steady, wall, root }
+    Desk { port: port.parse().unwrap(), fake, steady, wall, root, door }
 }
 
 #[derive(Debug)]
@@ -604,11 +618,76 @@ fn news_do_not_reach_a_session_that_closed_meanwhile() {
     let desk = desk();
     let token = desk.unlock();
     let waiting = desk.send(&desk.news(Some(&token), 0));
-    until("the page waits", || desk.fake.waiting.load(SeqCst) == 1);
+    until("the page waits", || desk.fake.waiting.load(SeqCst) > 0);
     desk.act("close", Some(&token), b"");
     *desk.fake.news.lock().unwrap() = Some((1, b"for the session".to_vec()));
     desk.fake.came.notify_all();
     assert_eq!(hear(&waiting).unwrap().refusal(), (401, "no open session"));
+}
+
+#[test]
+fn a_wait_ends_with_its_session() {
+    let desk = desk();
+    let token = desk.unlock();
+    let waiting = desk.send(&desk.news(Some(&token), 0));
+    until("the page waits", || desk.fake.waiting.load(SeqCst) > 0);
+    desk.act("close", Some(&token), b"");
+    // Long before any news.
+    assert_eq!(hear(&waiting).unwrap().refusal(), (401, "no open session"));
+}
+
+#[test]
+fn a_browser_that_leaves_gives_its_place_back() {
+    let desk = desk_with(Limits { places: 1, ..LIMITS }, |_| {});
+    let token = desk.unlock();
+    let mut waiting = None;
+    until("the page waits", || {
+        waiting = Some(desk.send(&desk.news(Some(&token), 0)));
+        sleep(Duration::from_millis(20));
+        desk.fake.waiting.load(SeqCst) > 0
+    });
+    drop(waiting);
+    until("its place is free", || {
+        let heard = hear(&desk.send(&desk.request("look", Some(&token), b"")));
+        heard.is_some_and(|h| h.status == 200)
+    });
+}
+
+#[test]
+fn a_program_that_does_not_wait_is_asked_twice_a_second() {
+    let desk = desk();
+    desk.fake.hasty.store(true, SeqCst);
+    let token = desk.unlock();
+    let start = Instant::now();
+    let waiting = desk.send(&desk.news(Some(&token), 0));
+    until("it is asked again", || desk.fake.waiting.load(SeqCst) >= 3);
+    assert!(start.elapsed() >= Duration::from_millis(900), "{:?}", start.elapsed());
+    *desk.fake.news.lock().unwrap() = Some((1, b"at last".to_vec()));
+    assert_eq!(hear(&waiting).unwrap().refusal(), (200, "at last"));
+}
+
+#[test]
+fn a_page_that_ends_lets_go_of_its_port() {
+    let mut desk = desk_with(Limits { rest: Duration::from_millis(1), ..LIMITS }, |_| {});
+    let token = desk.unlock();
+    let waiting = desk.send(&desk.news(Some(&token), 0));
+    until("the page waits", || desk.fake.waiting.load(SeqCst) > 0);
+    let held = desk.send(&desk.request("hold", Some(&token), b""));
+    until("the program works", || !desk.fake.acts.lock().unwrap().is_empty());
+    // From now on, the port gives a failure when nobody comes. This one ends the wait before.
+    desk.door.take().unwrap().set_nonblocking(true).unwrap();
+    let last = desk.connect();
+    // The wait for news ends, long before its time, and the port is closed by then.
+    assert_eq!(hear(&waiting).unwrap().status, 200);
+    let refused = TcpStream::connect((Ipv4Addr::LOCALHOST, desk.port)).map(|_| ());
+    assert_eq!(refused.unwrap_err().kind(), ErrorKind::ConnectionRefused);
+    let (second, opened) = launch(desk.root.path());
+    assert!(matches!(second, Err(Error::Starting)), "{second:?}");
+    assert_eq!(opened, None);
+    // What the program has started goes to its end.
+    desk.fake.free.store(true, SeqCst);
+    assert_eq!(hear(&held).unwrap().refusal(), (200, "held"));
+    drop(last);
 }
 
 #[test]
@@ -727,13 +806,17 @@ fn line(from: u16, to: u16, state: &str, account: u32) -> String {
 fn only_a_connected_socket_tells_its_account() {
     let peer = (Ipv4Addr::LOCALHOST, 5000).into();
     let read = |table: &str| peer::account(table.as_bytes(), peer, 80).unwrap();
-    // The other end, another port, and one that tries to connect from the same port.
+    // The other end, another port here and there, and one that tries to connect from the same port.
     let others = ["header\n".into(), line(80, 5000, "01", 1), line(5001, 80, "01", 2)].concat();
+    let others = others + &line(5000, 81, "01", 6);
     let trying = line(5000, 80, "02", 3);
     assert_eq!(read(&format!("{others}{trying}")), None);
     assert_eq!(read(&format!("{others}{trying}{}", line(5000, 80, "01", 4))), Some(4));
     let long = line(5000, 80, "01", 5).replace(": ", ": 0000000000000000FFFF0000");
     assert_eq!(read(&long), Some(5));
+    // Two IPv6 addresses that end like ours.
+    let start = format!(": {:08X}{:016X}", u32::from_ne_bytes([0x20, 1, 0xd, 0xb8]), 0);
+    assert_eq!(read(&line(5000, 80, "01", 7).replace(": ", &start)), None);
 }
 
 #[test]
@@ -797,6 +880,26 @@ fn a_failure_that_passes_does_not_end_the_page() {
     let passing = [vec![false; 49], vec![true]].concat();
     assert_eq!(run([passing.clone(), passing].concat()), "it lasts");
     assert_eq!(run(vec![false; 50]), "it passes");
+}
+
+#[test]
+fn a_program_with_an_ipv6_socket_is_served() {
+    let desk = desk();
+    let here = Ipv4Addr::LOCALHOST.to_ipv6_mapped();
+    let mut stream = TcpStream::connect((here, desk.port)).unwrap();
+    stream.write_all(&desk.request("unlock", None, RIGHT)).unwrap();
+    assert_eq!(hear(&stream).unwrap().status, 200);
+}
+
+#[test]
+fn the_server_rests_after_a_failure() {
+    let rest = Duration::from_millis(4);
+    let fake = Fake::default();
+    let clock: Clock = Box::new(Moment::now);
+    let server = Server::new(Limits { rest, ..LIMITS }, clock, 0, 0, &fake, &fake);
+    let start = Instant::now();
+    server.run(|| Err(io::Error::other("it lasts")));
+    assert!(start.elapsed() >= 49 * rest, "{:?}", start.elapsed());
 }
 
 /// The address that a launch opens in the browser, if it opens one.

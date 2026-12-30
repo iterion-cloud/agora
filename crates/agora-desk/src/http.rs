@@ -135,6 +135,13 @@ impl Connection {
         Ok(body)
     }
 
+    /// Whether the browser has left, once its request is read: it sends nothing more until then.
+    pub fn is_gone(&self) -> bool {
+        let brief = self.stream.set_read_timeout(Some(Duration::from_millis(1)));
+        let heard = brief.and_then(|()| self.stream.peek(&mut [0]));
+        !heard.is_err_and(|e| matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut))
+    }
+
     /// Gives the answer, within its own time.
     pub fn say(mut self, answer: &Answer) -> io::Result<()> {
         let Answer { status, kind, more, body } = answer;

@@ -9,12 +9,14 @@ page.serve(&vault, &program, browser)?;
 
 `cargo run -p agora-desk --example shell -- DIRECTORY` shows the shell, with a passphrase that its source gives.
 
+**The browser runs on the same system and under the same account as `agora desk`.** On Linux, one of another account is refused without a word. That includes a browser of Windows in front of a program in WSL, and one in a container.
+
 ## What the caller gives
 
 - **The directory**: made already, 0700, on a local disk. It holds `port`, and one launch at a time. A second launch finds it locked, reads the port, and has `browser` open that page. The port of a run that ended is never used.
 - **`browser`** opens an address and comes back at once. The address holds no secret, since other accounts can read the command line of a program.
 - **`Vault::opens`** says whether a passphrase opens the vault. It is asked again at each unlocking, also while the vault is open. An error is not a wrong passphrase, and costs no wait.
-- **`Program`** answers the requests of the page, from several threads, for as long as a session is open. `act` has no bound of time.
+- **`Program`** answers the requests of the page, from several threads, for as long as a session is open. `act` has no bound of time. `news` is asked twice a second while a page waits, and a session starts at the mark 0: give then all that a screen has to show.
 
 **The page sends the passphrase in UTF-8, in the form NFC.** A terminal that asks for it has to give the vault the same form, or an accented passphrase opens in one place and not in the other.
 
@@ -41,7 +43,9 @@ Two names belong to the lock. `unlock` carries the passphrase and answers the to
 | 500 | The vault or the program failed, and the text says why |
 | 503 | Too many connections |
 
-**The page says "Connected" only when the program answers**: after a 200, or a 401, which shows the lock. It shows the text of a 500, and says after a 503 that it tries again.
+**The page says "Connected" only when the program answers**: after a 200, or a 401, which shows the lock. It shows the text of a 500, and says after a 503 that it tries again. After 35 seconds without an answer, or in front of another program that answers without a mark, it says that it is cut off.
+
+**A wait for news ends with its session, and with its browser**, within half a second.
 
 **The session is checked once the whole request is there.** A request that comes to its end after its session does nothing. One that the program has started goes to its end, even when the session closes meanwhile.
 
@@ -49,7 +53,7 @@ Two names belong to the lock. `unlock` carries the passphrase and answers the to
 
 - **A session is a token of 32 random bytes**, compared in constant time. The server keeps it in memory and writes no log. The page keeps it in `sessionStorage`, which a browser may give back to a tab that it opens again.
 - **One session at a time.** Opening the page in another tab ends the one before.
-- **Closing the tab leaves the session open**, for twelve hours at most. The button closes it, and the page says so only once the server has. A tab closes its own session, never the one of another tab.
+- **Closing the tab leaves the session open**, for twelve hours at most. The button closes it: the content hides at once, and the page says that the session is over only once the server has closed it. Until then the button tries again, and loading the page again shows the content. A tab closes its own session, never the one of another tab.
 - **Twelve hours without a gesture end it**, on the clock that runs on while the machine sleeps too. Every `/api/do` is a gesture, and waiting for news is not. So a screen must not call `/api/do` by itself: what comes alone comes with the news.
 - **After five wrong passphrases, one minute of wait.** It doubles at each wrong one that follows, up to fifteen minutes. Tries are judged one by one. The right passphrase starts the count again. An open session goes on during a wait.
 
@@ -61,7 +65,13 @@ A head of 256 KiB in 64 headers, a body of 256 KiB, 32 connections, 5 seconds fo
 
 **The head has room for the cookies of other programs.** A browser sends here what every port of `127.0.0.1` left it. Beyond 256 KiB the page does not open, on any port: clear the cookies of `127.0.0.1`.
 
-A failure to welcome a connection, as on a machine without a free descriptor, does not end the page. Fifty in a row, over five seconds, do.
+A failure to welcome a connection, as on a machine without a free descriptor, does not end the page. Fifty in a row, over five seconds, do. The port closes then, and the program ends after the last request that it has started. Until that, a second launch opens nothing, and says why.
+
+## What an approval is worth
+
+**The passphrase is asked once, when the session opens. Each approval is then a click.** No screen approves anything yet, but this decides what its signature will prove: that it comes from this page, opened with the passphrase. **It does not prove that a person clicked.** While a session is open, whatever drives the browser can approve, an agent included.
+
+So close the session with the button before an agent uses this browser, and whenever you leave. Closing the tab is not enough.
 
 ## What it protects against
 
@@ -76,9 +86,9 @@ A failure to welcome a connection, as on a machine without a free descriptor, do
 ## What it does not protect against
 
 - **A program of the same account.** It can read the passphrase as it is typed, or the memory of the browser.
-- **An agent that drives the browser** while a session is open: it does what the page does without the passphrase.
+- **An agent that drives the browser** while a session is open: it does all that the page does, [approvals included](#what-an-approval-is-worth).
 - **An extension of the browser** that may read every page.
-- **Another account that floods the machine with connections.** Each new one is checked in its turn, in a list of all those of the machine: 0.1 ms on a quiet one, 30 ms with 20 000 connections open. A flood makes the page slow for as long as it lasts.
+- **Another account that floods the machine with connections.** Each new one is checked in its turn, in a list of all those of the machine: 0.1 to 3 ms on a quiet one, 30 ms with 20 000 connections open. So a few hundred new ones each second can be enough. A flood makes the page slow for as long as it lasts.
 - **An old tab.** Once `agora desk` has ended, another program can take its port and show a page that looks the same. Close the tab, and open the page from the terminal only.
 - **What an old page left in the browser.** Another program that had the same port earlier has the same origin, and may have left a service worker that answers in the place of the page. The port is drawn at each launch, so it is rare. A page that still opens while `agora desk` is stopped shows it: clear the data of the site, and start again.
 - **An administrator of the machine.**
@@ -87,6 +97,7 @@ A failure to welcome a connection, as on a machine without a free descriptor, do
 
 - Put every text in both languages of the table in `page.js`, and in the document through `textContent`.
 - A state shows by a word or a shape, never by its colour alone. The text keeps a contrast of 4.5 to 1, and an edge 3 to 1, in light and in dark.
+- `task test:page` runs `page.js` against a false document and a false server. It does not see the layout, the colours or what a screen reader says: look at those.
 - Everything works with the keyboard. When a view takes the place of another, the focus goes to its title or to its first field.
 
 ## Dependencies

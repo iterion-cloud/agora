@@ -37,8 +37,9 @@ pub trait Program: Sync {
     /// Does what the page asks under this name, and answers bytes for the page. `unlock` and
     /// `close` never come here. A session that ends meanwhile does not stop it.
     fn act(&self, name: &str, bytes: &[u8]) -> Result<Vec<u8>, String>;
-    /// Waits for something that came after this mark, until then at the latest. The page starts
-    /// at 0, and gives back the mark of the last news it had.
+    /// Waits for something that came after this mark, until then at the latest. A page asks
+    /// again and again, twice a second. Each session starts at 0, and the page gives back the
+    /// mark of the last news it had.
     fn news(&self, after: u64, until: Instant) -> Result<Option<(u64, Vec<u8>)>, String>;
 }
 
@@ -47,7 +48,7 @@ pub enum Error {
     Io(io::Error),
     /// Other accounts can enter the directory.
     OpenToOthers,
-    /// Another launch holds the directory and does not serve the page yet.
+    /// Another launch holds the directory and does not serve the page: it starts, or it ends.
     Starting,
     /// The file `port` does not hold a port.
     Port,
@@ -62,7 +63,9 @@ impl fmt::Display for Error {
         f.write_str(match self {
             Self::Io(e) => return write!(f, "the page cannot be served: {e}"),
             Self::OpenToOthers => "other accounts have access to the directory of the page",
-            Self::Starting => "another launch is starting: finish there first",
+            Self::Starting => {
+                "another launch holds the page without serving it: it is starting or ending"
+            }
             Self::Port => "the file `port` of the page does not hold a port",
         })
     }
@@ -112,24 +115,30 @@ impl Page {
         program: &impl Program,
         browser: impl FnOnce(&str) -> io::Result<()>,
     ) -> Result<Infallible, Error> {
-        self.serve_with(LIMITS, Box::new(Moment::now), vault, program, browser)
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+        self.serve_with(listener, LIMITS, Box::new(Moment::now), vault, program, browser)
     }
 
     fn serve_with(
         self,
+        listener: TcpListener,
         limits: Limits,
         clock: Clock,
         vault: &impl Vault,
         program: &impl Program,
         browser: impl FnOnce(&str) -> io::Result<()>,
     ) -> Result<Infallible, Error> {
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
         let port = listener.local_addr()?.port();
         // It is read before the browser asks for anything.
-        let _said = self.say(port)?;
+        let said = self.say(port)?;
         browser(&address(port))?;
-        let server = Server::new(limits, clock, port, self.owner, vault, program);
-        Err(server.run(|| server.welcome(&listener)).into())
+        let server = &Server::new(limits, clock, port, self.owner, vault, program);
+        let next = move || {
+            // Both leave together: no later launch opens a port that is closed.
+            let (listener, _) = (&listener, &said);
+            server.welcome(listener)
+        };
+        Err(server.run(next).into())
     }
 
     /// Writes the port for a later launch. The lock on the file says that the port is served: a

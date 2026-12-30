@@ -16,6 +16,7 @@ tasks:
       - task: vectors:check
       - task: lint
       - task: test
+      - task: test:page
       - task: cross
 
   fmt:
@@ -33,6 +34,10 @@ tasks:
   test:
     desc: Run the tests, every vector included
     cmds: ['cargo test --locked --workspace']
+
+  test:page:
+    desc: Run the script of the local page against a false document and a false server
+    cmds: ['node --test crates/agora-desk/tests/page.mjs']
 
   vectors:
     desc: Write the test vectors again
