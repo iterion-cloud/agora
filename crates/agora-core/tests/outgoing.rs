@@ -169,10 +169,26 @@ impl Place {
         }
     }
 
+    fn release(&self, agreed: &Agreed) -> Verdict {
+        self.here().release(&agreed.approved, &agreed.there)
+    }
+
     /// The owner lets this message go, as it was held here.
-    fn approved(&self, message: &Message, scope: Scope) -> Approved {
+    fn approved(&self, message: &Message, scope: Scope) -> Agreed {
         let (body, there) = self.held(message);
         approve(&self.home, message, body, there, scope, self.now)
+    }
+}
+
+/// What this machine keeps of a draft that its owner lets go.
+struct Agreed {
+    approved: Approved,
+    there: There,
+}
+
+impl Agreed {
+    fn day(&self) -> Option<Day> {
+        self.approved.day(&self.there)
     }
 }
 
@@ -206,10 +222,11 @@ fn approve(
     there: There,
     scope: Scope,
     at: u64,
-) -> Approved {
+) -> Agreed {
     let draft = drafted(message, body);
     let approval = (&signed(&draft, scope), number(at));
-    Approved::read(home, approval, Some(&desk()), &draft, there, holds).unwrap()
+    let approved = Approved::read(home, approval, Some(&desk()), &draft, holds).unwrap();
+    Agreed { approved, there }
 }
 
 fn saved<T: Serialize + DeserializeOwned>(value: &T) -> T {
@@ -432,12 +449,12 @@ fn a_limit_refuses_and_an_approval_does_not_lift_it() {
         let mut place = wider();
         place.limits = place.limits.tighten(limits(json));
         assert_eq!(place.judge(&message), Verdict::Refused(refused), "{json}");
-        assert_eq!(place.here().release(&approved), Verdict::Refused(refused), "{json}");
+        assert_eq!(place.release(&approved), Verdict::Refused(refused), "{json}");
     }
     for json in [r#"{"hops":3}"#, r#"{"per_hour":1}"#, r#"{"channels":["another","room"]}"#] {
         let mut place = wider();
         place.limits = place.limits.tighten(limits(json));
-        assert_eq!(place.here().release(&approved), Verdict::Go, "{json}");
+        assert_eq!(place.release(&approved), Verdict::Go, "{json}");
     }
 }
 
@@ -447,9 +464,9 @@ fn a_stopped_agent_sends_nothing_and_keeps_what_was_approved() {
     let approved = place.approved(&note("hello"), Scope::Once);
     place.home.stop(number(5));
     assert_eq!(place.judge(&note("hello")), Verdict::Refused(Refused::Stopped));
-    assert_eq!(place.here().release(&approved), Verdict::Refused(Refused::Stopped));
+    assert_eq!(place.release(&approved), Verdict::Refused(Refused::Stopped));
     confirm(&mut place.home, 7);
-    assert_eq!(place.here().release(&approved), Verdict::Go);
+    assert_eq!(place.release(&approved), Verdict::Go);
 }
 
 #[test]
@@ -539,8 +556,9 @@ fn an_introduction_that_may_not_leave_says_nothing() {
         message
     };
     let quiet = introduces(json!({"again": false}));
-    for words in ["role", "harness", "model"] {
-        let words = introduces(json!({"again": true, words: "breach-40k"}));
+    let words = introduces(json!({"again": true, "role": "reviewer"}));
+    for word in ["role", "harness", "model"] {
+        let words = introduces(json!({"again": true, word: "breach-40k"}));
         assert_eq!(wider().judge(&words), Verdict::Refused(Refused::Kind));
         assert_eq!(Place::new(&[agent(0), someone(1)]).judge(&words), Verdict::Go);
     }
@@ -550,6 +568,17 @@ fn an_introduction_that_may_not_leave_says_nothing() {
     place.contacts.wrote(&place.channel, &quiet, &place.present);
     place.sources = Sources::default();
     assert_eq!(place.why(&note("hello")), [Held::FirstContact]);
+
+    // An introduction is written to the channel, and to nobody in it: it waits for no
+    // contact with each one there, and makes none.
+    assert_eq!(place.judge(&words), Verdict::Refused(Refused::Kind), "a new channel");
+    let to = |n| Message { to: vec![Address::Person(person(n))], ..note("hello") };
+    place.present.push(someone(2));
+    place.contacts.wrote(&place.channel, &to(1), &place.present);
+    assert_eq!(place.judge(&words), Verdict::Go);
+    place.contacts.wrote(&place.channel, &words, &place.present);
+    assert_eq!(place.judge(&to(1)), Verdict::Go);
+    assert_eq!(place.why(&to(2)), [Held::FirstContact]);
 }
 
 #[test]
@@ -569,20 +598,20 @@ fn an_approved_draft_is_the_message_that_was_held() {
         let to = vec![Address::Person(person(1))];
         let message = Message { to, hops: 2, content, ..note("hello") };
         let approved = wider().approved(&message, Scope::Once);
-        assert_eq!(*approved.message(), Message { id: id(6, 1), ..message });
-        assert_eq!(wider().here().release(&approved), Verdict::Go);
+        assert_eq!(*approved.approved.message(), Message { id: id(6, 1), ..message });
+        assert_eq!(wider().release(&approved), Verdict::Go);
     }
 }
 
 #[test]
 fn only_a_signed_approval_of_this_draft_counts() {
     let place = wider();
-    let (body, there) = place.held(&note("hello"));
+    let (body, _) = place.held(&note("hello"));
     let draft = drafted(&note("hello"), body.clone());
     let approval = signed(&draft, Scope::Once);
     let read = |approval: &Approval, device: Option<&Device>, draft: &[u8]| {
         let at = (approval, number(NOW));
-        Approved::read(&place.home, at, device, draft, there.clone(), holds)
+        Approved::read(&place.home, at, device, draft, holds)
     };
     assert!(read(&approval, Some(&desk()), &draft).is_ok());
     let other = drafted(&note("another text"), body);
@@ -606,40 +635,40 @@ fn once_lets_one_message_go() {
     let mut place = wider();
     let approved = place.approved(&note("hello"), Scope::Once);
     assert_eq!(approved.day(), None);
-    assert_eq!(place.here().release(&approved), Verdict::Go);
+    assert_eq!(place.release(&approved), Verdict::Go);
     assert_eq!(place.why(&note("hello")), [Held::WiderAudience]);
     place.channel = log(3);
-    assert_eq!(place.here().release(&approved), Verdict::Refused(Refused::Channel));
+    assert_eq!(place.release(&approved), Verdict::Refused(Refused::Channel));
 }
 
 #[test]
 fn an_approval_falls_with_another_source_person_or_reason() {
     let place = wider();
     let approved = place.approved(&note(&secret()), Scope::Once);
-    assert_eq!(place.here().release(&approved), Verdict::Go);
+    assert_eq!(place.release(&approved), Verdict::Go);
 
     // The text may hold something of a channel that was no reason to ask, and now is one.
     let mut source = wider();
     source.sources.read(&log(8), Internal, &[agent(0)]).unwrap();
     let before = source.approved(&note(&secret()), Scope::Once);
-    assert_eq!(source.here().release(&before), Verdict::Go);
+    assert_eq!(source.release(&before), Verdict::Go);
     source.sources.reclassify(&log(8), Restricted);
-    let Verdict::Hold { body, .. } = source.here().release(&before) else { panic!() };
+    let Verdict::Hold { body, .. } = source.release(&before) else { panic!() };
     assert_eq!(body.sources, [log(8), log(9)]);
 
     let mut newcomer = wider();
     newcomer.present.push(someone(3));
     newcomer.contacts.wrote(&log(0), &note("hello"), &newcomer.present);
-    assert!(matches!(newcomer.here().release(&approved), Verdict::Hold { .. }));
+    assert!(matches!(newcomer.release(&approved), Verdict::Hold { .. }));
 
     let mut reason = wider();
     reason.limits = reason.limits.tighten(limits(r#"{"send":"ask"}"#));
-    let Verdict::Hold { body, .. } = reason.here().release(&approved) else { panic!() };
+    let Verdict::Hold { body, .. } = reason.release(&approved) else { panic!() };
     assert_eq!(body.why.to_vec(), [Held::WiderAudience, Held::Secret, Held::Always]);
 
     let mut fewer = wider();
     fewer.present.pop();
-    assert_eq!(fewer.here().release(&approved), Verdict::Go);
+    assert_eq!(fewer.release(&approved), Verdict::Go);
 }
 
 /// Someone who came in counts, even when what held the draft has nothing to do with
@@ -650,7 +679,7 @@ fn a_newcomer_makes_a_new_draft_of_a_secret_too() {
     let approved = place.approved(&note(&secret()), Scope::Once);
     place.present.push(someone(2));
     place.contacts.wrote(&log(0), &note("hello"), &place.present);
-    let Verdict::Hold { body, .. } = place.here().release(&approved) else { panic!() };
+    let Verdict::Hold { body, .. } = place.release(&approved) else { panic!() };
     assert_eq!(body.why.to_vec(), [Held::Secret]);
 }
 
@@ -686,7 +715,7 @@ fn a_day_answers_no_other_question() {
     let place = Place::new(&[agent(0), someone(1)]);
     let approved = place.approved(&note(&secret()), Scope::Day);
     assert_eq!(approved.day(), None, "a day for a secret is worth once");
-    assert_eq!(place.here().release(&approved), Verdict::Go);
+    assert_eq!(place.release(&approved), Verdict::Go);
 }
 
 #[test]
@@ -729,12 +758,12 @@ fn an_agreement_falls_when_its_source_becomes_restricted() {
     let once = place.approved(&note("hello"), Scope::Once);
     place.days = vec![place.approved(&note("hello"), Scope::Day).day().unwrap()];
     assert_eq!(place.judge(&note("hello")), Verdict::Go);
-    assert_eq!(place.here().release(&once), Verdict::Go);
+    assert_eq!(place.release(&once), Verdict::Go);
     assert!(place.sources.reclassify(&log(9), Restricted));
     assert_eq!(place.why(&note("hello")), [Held::WiderAudience]);
-    assert!(matches!(place.here().release(&once), Verdict::Hold { .. }));
+    assert!(matches!(place.release(&once), Verdict::Hold { .. }));
     let again = place.approved(&note("hello"), Scope::Once);
-    assert_eq!(place.here().release(&again), Verdict::Go);
+    assert_eq!(place.release(&again), Verdict::Go);
 }
 
 /// Someone who left may have been out when the owner answered, however late this machine
@@ -749,11 +778,11 @@ fn an_agreement_is_for_those_who_never_left() {
     place.present.push(gone.clone());
     assert!(!there.stay(&place.present));
     let day = approve(&place.home, &note("hello"), body, saved(&there), Scope::Day, NOW);
-    assert!(matches!(place.here().release(&day), Verdict::Hold { .. }));
+    assert!(matches!(place.release(&day), Verdict::Hold { .. }));
     place.days = vec![day.day().unwrap()];
     assert_eq!(place.why(&note("hello")), [Held::WiderAudience]);
     place.present.pop();
-    assert_eq!(place.here().release(&day), Verdict::Go);
+    assert_eq!(place.release(&day), Verdict::Go);
     assert_eq!(place.judge(&note("hello")), Verdict::Go);
 
     // The same for a day that was already given.
@@ -768,23 +797,38 @@ fn an_agreement_is_for_those_who_never_left() {
     assert_eq!(place.why(&note("hello")), [Held::WiderAudience]);
 }
 
+/// Letting a draft go does not end it: until the relay has the message, it is judged
+/// again, by what this machine knows by then.
+#[test]
+fn an_agreement_kept_in_memory_follows_who_left() {
+    let mut place = wider();
+    let mut agreed = place.approved(&note("hello"), Scope::Day);
+    assert_eq!(place.release(&agreed), Verdict::Go);
+    let gone = place.present.pop().unwrap();
+    assert!(agreed.there.stay(&place.present));
+    place.present.push(gone);
+    assert!(matches!(place.release(&agreed), Verdict::Hold { .. }));
+    place.days.extend(agreed.day());
+    assert_eq!(place.why(&note("hello")), [Held::WiderAudience]);
+}
+
 /// The text of a draft holds nothing of a channel that was read after it.
 #[test]
 fn what_is_read_later_does_not_hold_a_draft_again() {
     let mut place = wider();
     let approved = place.approved(&note("hello"), Scope::Once);
     place.sources.read(&log(8), Restricted, &[agent(0)]).unwrap();
-    assert_eq!(place.here().release(&approved), Verdict::Go);
+    assert_eq!(place.release(&approved), Verdict::Go);
     assert_eq!(place.held(&note("hello")).0.sources.len(), 2);
 
     // Nor does it when the draft has to be written again: the text is the same.
     place.present.push(someone(3));
     place.contacts.wrote(&log(0), &note("hello"), &place.present);
-    let Verdict::Hold { body, there } = place.here().release(&approved) else { panic!() };
+    let Verdict::Hold { body, there } = place.release(&approved) else { panic!() };
     assert_eq!(body.sources, [log(9)]);
     place.sources.read(&log(7), Restricted, &[agent(0)]).unwrap();
     let again = approve(&place.home, &note("hello"), body, there, Scope::Once, NOW);
-    assert_eq!(place.here().release(&again), Verdict::Go);
+    assert_eq!(place.release(&again), Verdict::Go);
 }
 
 /// Two days do not add up: the owner agreed to each list as a whole.
@@ -1070,16 +1114,19 @@ impl World {
         let (home, now) = (&self.place.home, self.place.now);
         let approved = approve(home, &note("hello"), body, there, scope, now);
         consent.day = (scope == Scope::Day).then_some(now);
-        match self.place.here().release(&approved) {
+        match self.place.release(&approved) {
             Verdict::Go => {
                 self.left(consent.room, Some(&consent));
                 tally.released += 1;
+                self.place.days.extend(approved.day());
+                self.agreed.push(consent);
             }
             Verdict::Hold { body, there } => {
                 let known = |source| consent.known.contains(&source);
                 assert!(!self.agrees(&consent, consent.room, known), "the owner agreed to this");
                 tally.held_again += 1;
-                // The new draft takes the place of this one, with the same text.
+                // The new draft takes the place of this one, with the same text: nothing
+                // of its approval counts any more, its day included.
                 let sources: BTreeSet<_> =
                     (0..ROOMS).filter(|n| body.sources.contains(&log(*n))).collect();
                 let again = Consent {
@@ -1095,8 +1142,6 @@ impl World {
             }
             Verdict::Refused(refused) => panic!("{refused:?}"),
         }
-        self.place.days.extend(approved.day());
-        self.agreed.push(consent);
     }
 }
 
