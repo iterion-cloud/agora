@@ -7,12 +7,15 @@ enrolment stay in the host.
 
 ## Mount the routes
 
-Given a host's store, identity hooks, limits and shutdown channel, mount
-the handler with the original request path intact.
+Dispatch the relay prefix before the host's `http.ServeMux`. Otherwise the
+mux can redirect paths such as `/api/agora` and `/api/agora//versions`
+before the relay can return a structured refusal. Here `server` is the
+host's `*http.Server` and `mux` handles its other routes.
 
 ```go
+const base = "/api/agora"
 h, err := relayhttp.New(relayhttp.Config{
-    Enabled: true, BasePath: "/api/agora",
+    Enabled: true, BasePath: base,
     Store: store, People: people, Limits: limits,
     Authenticate: authenticate, Admit: admit, Allow: allow,
     Draining: draining,
@@ -20,12 +23,19 @@ h, err := relayhttp.New(relayhttp.Config{
 if err != nil {
     return err
 }
-mux.Handle("/api/agora/", h)
+server.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+    if r.URL.Path == base || strings.HasPrefix(r.URL.Path, base+"/") {
+        h.ServeHTTP(w, r)
+        return
+    }
+    mux.ServeHTTP(w, r)
+})
 ```
 
 The client uses the base address ending in `/api/agora`. For example, it
-discovers versions at `GET /api/agora/versions`. Use an empty base path
-to serve at the root. When disabled, the handler exposes no routes and
+discovers versions at `GET /api/agora/versions`. For a dedicated server
+use an empty base path and set `server.Handler = h` directly.
+When disabled, the handler exposes no routes and
 answers 404. An enabled host can still refuse a disabled organisation.
 
 `h.Routes()` returns a fresh inventory including each method, complete
