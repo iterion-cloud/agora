@@ -260,7 +260,6 @@ fn a_device_shut_out_writes_for_nobody_and_makes_nobody_wait() {
     let (mut alice, mut bob) = start(&crowd);
     let link = Link::new(&crowd.g, &crowd.g.member.id);
     let mut laptop = alice.let_in(crowd.id(LAPTOP));
-    alice.let_in(crowd.id(AGENT));
     laptop.read();
     let mut tip = crowd.g.ledger.clone();
     revoke(&crowd.g, &mut tip, &crowd.g.machine.id);

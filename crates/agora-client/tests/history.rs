@@ -210,7 +210,12 @@ impl Run<'_> {
         }
     }
     fn remove(&mut self) {
-        let Some(target) = self.host.client().shut_out().unwrap().pop() else { return };
+        let Some(target) = self.host.client().shut_out().unwrap().pop() else {
+            return match self.host.announce() {
+                Ok(_) | Err(Error::Pending) => (),
+                Err(other) => panic!("{other:?}"),
+            };
+        };
         match self.host.remove(&target) {
             Ok(_) if self.dies() => self.die(),
             Ok(_) => self.note("removes".to_owned()),
@@ -229,7 +234,7 @@ impl Run<'_> {
                 self.link.answer(status, &body);
                 self.link.taken.set(lie.is_after_the_fact());
             }
-            let sent = self.host.client().flush_one(&self.link);
+            let sent = self.host.flush_one(&self.link);
             if armed.is_some() && self.link.told() {
                 self.note(format!("a lie: {armed:?}"));
                 self.lie = self.lie.filter(|_| std::mem::take(&mut self.again));
@@ -239,7 +244,10 @@ impl Run<'_> {
                 Ok(Some(_)) => (),
                 Err(Error::Stale(request)) => self.host.client().withdraw(&request).unwrap(),
                 Err(Error::Declined(request, _)) => {
-                    self.read();
+                    // At once, or later with the rest.
+                    if self.dice.roll(2) == 0 {
+                        self.read();
+                    }
                     match self.host.client().withdraw(&request) {
                         // The log had it, or was not read to its end, or the host died.
                         Ok(()) | Err(Error::NotWaiting | Error::Pending | Error::NotRefused) => (),
