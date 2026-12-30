@@ -200,6 +200,11 @@ impl Ledger {
         self.directory.person(id)
     }
 
+    /// The devices of a person and the machines of their agents, revoked or not.
+    pub fn devices(&self, of: &PersonId) -> impl Iterator<Item = (&DeviceId, &Device)> {
+        self.directory.devices(of)
+    }
+
     /// The devices that stopped counting with this line of the directory.
     pub fn revoked_by(&self, line: EntryNumber) -> impl Iterator<Item = &DeviceId> {
         self.directory.revoked_by(line)

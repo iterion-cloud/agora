@@ -4,7 +4,7 @@ use crate::relay;
 use agora_awslc::AwsLc;
 use agora_client::{Error as Client, Transport};
 use agora_contract::{
-    directory::{Checkpoint, Rejected},
+    directory::Checkpoint,
     frame::Point,
     ids::{DeviceId, Digest, EntryNumber, LogId, Number},
     relay::{Append, Appended, Chain, Code, Position},
@@ -124,9 +124,11 @@ impl fmt::Display for Error {
 impl std::error::Error for Error {}
 
 impl Error {
-    pub(crate) fn unsigned(why: directory::Error) -> Self {
+    /// Before the first line and during a restore, the reason of the reader says nothing of the
+    /// line itself.
+    pub(crate) fn unsigned(ledger: &Ledger, why: directory::Error) -> Self {
         match why {
-            directory::Error::Line(Rejected::Early) => Self::Unsettled,
+            directory::Error::Line(_) if !ledger.settled() => Self::Unsettled,
             why => Self::Unsigned(why),
         }
     }
@@ -229,6 +231,13 @@ impl Mark {
         Checkpoint { lines: self.lines, digest: self.digest }
     }
 
+    /// What to keep after this reading. A restore that is not over may hold a line that the next
+    /// one leaves out: only the lines of an open directory are remembered.
+    fn after(&self, ledger: &Ledger) -> Self {
+        let now = Self::of(ledger);
+        if ledger.settled() { now } else { Self { lines: self.lines, digest: self.digest, ..now } }
+    }
+
     fn of(ledger: &Ledger) -> Self {
         let (organisation, log) = (*ledger.organisation(), ledger.log().clone());
         let Checkpoint { lines, digest } = ledger.checkpoint();
@@ -253,7 +262,7 @@ pub fn post(
         let (ledger, fate) = read(t, mark, Some((device, line)))?;
         match fate {
             Some(Ok(())) => {
-                let mark = Mark::of(&ledger);
+                let mark = mark.after(&ledger);
                 return Ok((ledger, mark));
             }
             Some(Err(why)) => return Err(Error::Worthless(why)),
@@ -287,7 +296,7 @@ pub fn follow(t: &impl Transport, device: &DeviceId, mark: &Mark) -> Result<(Led
     if ledger.position().number > Number::default() && !ledger.settled() && !ledger.restoring() {
         return Err(Error::Stranger);
     }
-    let mark = Mark::of(&ledger);
+    let mark = mark.after(&ledger);
     Ok((ledger, mark))
 }
 

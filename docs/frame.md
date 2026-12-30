@@ -175,7 +175,8 @@ in line see who waits, and one of them lets it in if [the policy](policy.md) all
 first entry is a `join` whose payload starts with `{`, where the one of a frame starts with a length.
 A client posts nothing there, neither a `join` nor anything else, and shows no channel for it. Both
 signs are needed: anyone can write first in a log that is open to the organisation. **A log without
-any entry is neither yet**: wait for its first one.
+any entry is neither yet**: wait for its first one. **Whoever opens a channel writes its first entry
+before giving anyone access**: otherwise a member who writes first can make it look like a deposit.
 
 ## Coming in
 
