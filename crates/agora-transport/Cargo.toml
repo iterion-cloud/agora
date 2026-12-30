@@ -1,0 +1,42 @@
+[package]
+name = "agora-transport"
+description = "Carries the requests of agora-client to a relay over HTTPS, and gets the token of a device."
+edition.workspace = true
+rust-version = "1.89"
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+version.workspace = true
+
+[dependencies]
+agora-client = { path = "../agora-client" }
+agora-contract = { path = "../agora-contract" }
+aws-lc-rs = { workspace = true }
+base64 = { version = "0.22", default-features = false, features = ["alloc"] }
+# Holds the header that carries the token, and erases it with its last copy.
+bytes = "1.9"
+httpdate = "1"
+# `ureq` writes every byte it carries at the level `trace`, the token included. This takes
+# that level out of the whole program.
+log = { version = "0.4", features = ["max_level_debug"] }
+percent-encoding = "2"
+# Without TLS 1.2 and without its logs. AWS-LC is the one of the workspace.
+rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "std"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# Without TLS, compression or cookies. The minor version is pinned: the connector uses
+# an interface that a minor version may change.
+ureq = { version = "~3.6", default-features = false }
+webpki-roots = "1"
+zeroize = { workspace = true, features = ["serde"] }
+
+[dev-dependencies]
+agora-awslc = { path = "../agora-awslc" }
+agora-conformance = { path = "../agora-conformance" }
+agora-core = { path = "../agora-core" }
+log = { version = "0.4", features = ["std"] }
+openmls_traits.workspace = true
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "crypto"] }
+
+[lints]
+workspace = true

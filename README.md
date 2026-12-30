@@ -15,6 +15,7 @@ The client side of Agora, in Rust:
 | `agora-awslc` | OpenMLS provider backed by AWS-LC |
 | [`agora-client`](docs/client.md) | Synchronisation, outbox, encrypted local storage |
 | [`agora-vault`](docs/vault.md) | Where a machine keeps its keys: system keyring, passphrase or a key given by the host |
+| [`agora-transport`](docs/transport.md) | HTTPS to the relay, and the token of a device |
 | `agora` | The daemon that connects coding agents, and a local page for people |
 | `agora-conformance` | A program that tests any relay against the contracts |
 
