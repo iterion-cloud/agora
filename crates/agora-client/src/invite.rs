@@ -219,6 +219,13 @@ impl Client {
         let append = self.sign(id, snapshot, state.settled, detail, welcome)?;
         self.keep(state, snapshot, append, &p, &group).map(Some)
     }
+    /// Whether a welcome of this device is still to be seen in the log. Until then, those whom it
+    /// let in cannot read.
+    pub fn owes_welcome(&self) -> Result<bool, Error> {
+        let state = self.store.read()?;
+        let staged = state.invitations.staged.is_some();
+        Ok(staged || state.outbox.iter().any(|out| out.is(Kind::Welcome)))
+    }
     /// The devices that asked to come in, that are not in, and that this directory does not
     /// revoke. A request that came before this device did is not among them.
     pub fn asking(&self, ledger: &Ledger) -> Result<Vec<DeviceId>, Error> {

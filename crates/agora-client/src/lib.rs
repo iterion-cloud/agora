@@ -6,8 +6,8 @@ use agora_contract::{
     frame::{Detail, Envelope, Frame, Header, Point},
     ids::{DeviceId, EntryNumber, LogId, Number, RequestId},
     relay::{
-        Append, Appended, BadPage, Chain, Code, Cursor, Entry, FORMAT, Kind, Log, Logs, Page,
-        Position, Progress, Refusal, Relay, Slot, Versions,
+        Append, Appended, Audience, BadPage, Chain, Code, CreateLog, Cursor, Entry, FORMAT, Kind,
+        Log, Logs, Page, Position, Progress, Refusal, Relay, Slot, Versions,
     },
 };
 use agora_core::{
@@ -172,6 +172,20 @@ pub fn logs(t: &impl Transport, device: &DeviceId) -> Result<Vec<Log>, Error> {
     Ok(call::<Logs>(t, "/v0/logs", None)?.logs)
 }
 
+/// Make a log for a new channel, that only this account can read so far. **Write the request down
+/// first**: the relay gives the same log for it, however often it is asked.
+pub fn make(
+    t: &impl Transport,
+    device: &DeviceId,
+    request: &RequestId,
+    audience: Audience,
+) -> Result<LogId, Error> {
+    connect(t, device)?;
+    let new = serde_json::to_vec(&CreateLog { request: request.clone(), audience });
+    let made: Log = call(t, "/v0/logs", Some(&new.map_err(|_| Error::StorageFormat)?))?;
+    if made.audience == audience { Ok(made.log) } else { Err(Error::Protocol) }
+}
+
 /// What `consume` gives to the host with an entry.
 #[derive(Debug, PartialEq)]
 pub enum Read {
@@ -233,7 +247,7 @@ struct State {
     given_up: Vec<Vec<u8>>,
     /// The notes let go, until the host says that it knows.
     dropped: Vec<RequestId>,
-    /// Who let this device in, until the host says that it knows.
+    /// Who let this device in, itself when it made the group, until the host says that it knows.
     let_in: Option<DeviceId>,
     inbox: VecDeque<Fetched>,
     invitations: Invitations,
@@ -355,7 +369,9 @@ impl Client {
         group: Group,
     ) -> Result<Self, Box<NotCreated>> {
         let log = group.policy().policy.channel.clone();
-        let store = Self::first(root, key, &device, (&log, position), &provider, &group, None);
+        // Whoever comes in starts at a change.
+        let by = (position.number == Number::default()).then(|| device.clone());
+        let store = Self::first(root, key, &device, (&log, position), &provider, &group, by);
         match store {
             Ok(store) => {
                 let until = Some(Number::default());
@@ -509,7 +525,8 @@ impl Client {
     pub fn group<T>(&self, look: impl FnOnce(&Group) -> T) -> Result<T, Error> {
         Ok(look(&self.store.read()?.load(&self.log)?.1))
     }
-    /// Who let this device in, for its owner to see. Nobody once the host called
+    /// Who let this device in, for its owner to see: itself when it opened the channel, so when
+    /// `create` was given the start of the log. Nobody once the host called
     /// `know_who_let_in`: one that stopped in between learns it here.
     pub fn let_in_by(&self) -> Result<Option<DeviceId>, Error> {
         Ok(self.store.read()?.let_in)

@@ -226,6 +226,12 @@ impl InForce {
         read.lets_all_in(invited.author, &[invited.newcomer])
     }
 
+    /// Whether this content brings the policy that is in force already. The same one can be
+    /// signed twice, and only what is signed counts.
+    pub fn is(&self, content: &[u8]) -> bool {
+        unseal(content).is_ok_and(|(policy, _)| sha384(&Policy::to_sign(policy)) == self.digest)
+    }
+
     /// Whether the change may be made under this policy, and the one it puts in
     /// its place. `holds` checks one signature: the key, what is signed, the
     /// signature.

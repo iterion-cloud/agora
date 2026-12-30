@@ -10,6 +10,7 @@ use agora_client::{Client, Error, Read, Transport, logs};
 use agora_contract::{
     frame::Point,
     ids::{DeviceId, EntryNumber, LogId, Number, RequestId},
+    policy::{InForce, Rejected},
     relay::{Chain, Code, Entry, Kind, Position, Progress},
 };
 use agora_core::{
@@ -22,7 +23,7 @@ use std::{
     collections::BTreeSet,
     io,
     path::PathBuf,
-    sync::Arc,
+    sync::{Arc, mpsc::Sender},
     time::{Duration, Instant},
 };
 
@@ -37,6 +38,8 @@ const LASTS: u32 = 3;
 /// How much one turn reads, and how much it writes, before it does the rest.
 const PULLS: usize = 16;
 const ORDERS: usize = 64;
+/// How often the change of one wish is made, when the log does not count it.
+const TRIES: u32 = 8;
 
 /// Where the store of a channel is.
 #[derive(Clone)]
@@ -67,6 +70,69 @@ pub enum Decision {
     Directory(Point),
     /// Go past the entry that stops this device, unread. It is final.
     Skip(EntryNumber),
+}
+
+/// What the owner wants a channel to be. It is a state, not an order: when it is so already, the
+/// answer is yes and nothing is sent.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Wish {
+    /// It was opened by this policy, already signed, that is still in force.
+    Open(Vec<u8>),
+    /// These devices are in, and each welcome that this device owes is in the log.
+    Invite(Vec<DeviceId>),
+    /// This device is out.
+    Remove(DeviceId),
+    /// This policy, already signed, is in force.
+    Rules(Vec<u8>),
+}
+/// Why a wish is not granted. It changed nothing in the group, unless it says so. What the same
+/// wish had begun before a restart goes on by itself.
+#[derive(Debug)]
+pub enum Undone {
+    /// Nobody of the list came in: this one has published nothing, or was off for too long.
+    /// Agora has to run there first.
+    Unreachable(DeviceId),
+    /// Nobody of the list came in, because of this one.
+    Device(DeviceId, Error),
+    /// The group, the store or the relay refuses it. `Group(Rejected(_))` says which rule.
+    Client(Error),
+    /// This one is in, and reads nothing: its welcome could not leave. An administrator has to
+    /// take it out first.
+    Mute(DeviceId),
+    /// The log counted none of the changes made for it: others were first, each time.
+    Overtaken,
+    /// This device is not in that channel.
+    Outside,
+    /// The channel cannot go on now, or is over: those invited may then be in without a welcome.
+    /// In the words that `Standing` uses.
+    Stopped(String),
+}
+impl From<Error> for Undone {
+    fn from(e: Error) -> Self {
+        Self::Client(e)
+    }
+}
+impl From<group::Error> for Undone {
+    fn from(e: group::Error) -> Self {
+        Self::Client(e.into())
+    }
+}
+/// Nothing comes when the keeper ends first: nobody knows then, and the same wish tells.
+pub type Answer = Sender<Result<(), Undone>>;
+struct Asked {
+    wish: Wish,
+    answer: Answer,
+    /// The change that this device made for it last.
+    request: Option<RequestId>,
+    /// The log has that change, and it counts.
+    counted: bool,
+    tries: u32,
+}
+impl Asked {
+    fn end(self, how: Result<(), Undone>) {
+        // Whoever asked may be gone.
+        _ = self.answer.send(how);
+    }
 }
 
 /// Why a turn ends before its end.
@@ -181,6 +247,8 @@ pub struct Keeper<'a> {
     left: bool,
     /// Who wrote after a change that this device does not have.
     ahead: BTreeSet<DeviceId>,
+    /// What the owner wants, the oldest first.
+    asked: Vec<Asked>,
 }
 
 impl<'a> Keeper<'a> {
@@ -200,6 +268,7 @@ impl<'a> Keeper<'a> {
             held: false,
             left: false,
             ahead: BTreeSet::new(),
+            asked: vec![],
         }
     }
     /// The same for a channel where this device has just come in.
@@ -234,6 +303,9 @@ impl<'a> Keeper<'a> {
         }
         self.misses = self.misses.saturating_add(1);
         let Told(say, may_pass) = self.judge(&halt);
+        if !matches!(halt, Halt::Client(Error::Reopen)) {
+            self.give_up(&halt, &say);
+        }
         let most = if matches!(say, Say::Away) { AWAY } else { REREAD };
         let wait = Next::Wait(pause(self.misses - 1, most));
         if may_pass && self.misses < LASTS {
@@ -303,14 +375,24 @@ impl<'a> Keeper<'a> {
         }
     }
 
+    /// The turns that follow grant it, one change at a time, and answer once the log shows it.
+    pub fn ask(&mut self, wish: Wish, answer: Answer) {
+        self.asked.push(Asked { wish, answer, request: None, counted: false, tries: 0 });
+    }
+    /// The policy in force, and the digest that the next one has to name.
+    pub fn rules(&mut self) -> Result<InForce, Error> {
+        self.open()?;
+        self.client.as_ref().ok_or(Error::Reopen)?.group(|g| g.policy().clone())
+    }
+
     /// Let these devices in: one change for all those that are not there yet. The turns that
     /// follow send it, then the welcome. After an error, or when someone else changed the group
-    /// first, call it again with the same ones.
+    /// first, call it again with the same ones, as `ask` does.
     pub fn invite(
         &mut self,
         t: &impl Transport,
         to: &[DeviceId],
-    ) -> Result<Option<RequestId>, Error> {
+    ) -> Result<Option<RequestId>, Undone> {
         self.open()?;
         let ledger = self.follow.ledger();
         let (id, snapshot) = (identity(self.machine), Snapshot::last(&ledger)?);
@@ -323,9 +405,116 @@ impl<'a> Keeper<'a> {
             return Ok(None);
         }
         for device in &missing {
-            client.take(t, &id, snapshot, device)?;
+            client.take(t, &id, snapshot, device).map_err(|why| match why {
+                Error::Refused(why) if why.error_code == Code::NoKeyPackage => {
+                    Undone::Unreachable(device.clone())
+                }
+                Error::Reopen => Undone::Client(why),
+                why => Undone::Device(device.clone(), why),
+            })?;
         }
-        client.invite(&id, snapshot, &missing).map(Some)
+        Ok(client.invite(&id, snapshot, &missing).map(Some)?)
+    }
+
+    /// Answer the wishes that are granted, up to the first that is not. The log was read to its
+    /// end.
+    fn finish(&mut self) -> Result<(), Error> {
+        while let Some(asked) = self.asked.first_mut() {
+            let client = self.client.as_ref().ok_or(Error::Reopen)?;
+            let look = |g: &Group| (g.members().collect::<BTreeSet<_>>(), g.policy().clone());
+            let (members, rules) = client.group(look)?;
+            let (waits, owes) = (client.waiting_change()?.is_some(), client.owes_welcome()?);
+            let (is_so, mute) = match &asked.wish {
+                Wish::Open(policy) | Wish::Rules(policy) => (rules.is(policy), None),
+                Wish::Remove(one) => (!members.contains(one), None),
+                Wish::Invite(to) => {
+                    let mute = client.unwelcomed()?.into_iter().find(|one| to.contains(one));
+                    (!owes && to.iter().all(|one| members.contains(one)), mute)
+                }
+            };
+            let is_owed = owes && matches!(asked.wish, Wish::Invite(_));
+            let how = match mute {
+                Some(one) if self.left => Err(Undone::Mute(one)),
+                // It goes out first, then it is let in again.
+                Some(_) => {
+                    asked.counted = false;
+                    return Ok(());
+                }
+                // Someone else may have undone since what the log has counted.
+                None if asked.counted && !is_owed || is_so && !waits => Ok(()),
+                None => return Ok(()),
+            };
+            self.asked.remove(0).end(how);
+        }
+        Ok(())
+    }
+    /// Make the change that the oldest wish asks for, unless one waits.
+    fn grant(&mut self, t: &impl Transport, snapshot: Snapshot<'_>) -> Result<(), Halt> {
+        let id = identity(self.machine);
+        loop {
+            self.finish()?;
+            let Some(Asked { wish, tries, counted, .. }) = self.asked.first() else {
+                return Ok(());
+            };
+            let (wish, tries, counted) = (wish.clone(), *tries, *counted);
+            let client = self.client.as_mut().ok_or(Error::Reopen)?;
+            if counted || client.waiting_change()?.is_some() {
+                return Ok(());
+            }
+            let made = match &wish {
+                _ if tries == TRIES => Err(Undone::Overtaken),
+                Wish::Open(_) => Err(Error::Exists.into()),
+                Wish::Invite(to) => self.invite(t, to),
+                // MLS does not let a device take itself out.
+                Wish::Remove(one) if one == id.device => {
+                    Err(group::Error::Rejected(Rejected::Removes).into())
+                }
+                Wish::Remove(one) => {
+                    client.remove(&id, snapshot, one).map(Some).map_err(Into::into)
+                }
+                Wish::Rules(policy) => {
+                    client.change_policy(&id, snapshot, policy).map(Some).map_err(Into::into)
+                }
+            };
+            match made {
+                Ok(request) => {
+                    let asked = &mut self.asked[0];
+                    (asked.request, asked.tries) = (request, tries + 1);
+                    return Ok(());
+                }
+                // The change may be there: the store says it once it is open again.
+                Err(Undone::Client(Error::Reopen)) => return Err(Error::Reopen.into()),
+                Err(why) => self.asked.remove(0).end(Err(why)),
+            }
+        }
+    }
+    /// The turn failed. A change that waits can still count, so its wish goes on. The others are
+    /// told, and nothing of theirs is anywhere.
+    fn give_up(&mut self, halt: &Halt, say: &Say) {
+        if self.asked.is_empty() {
+            return;
+        }
+        let why = match say {
+            Say::Away => "the relay does not answer".to_owned(),
+            Say::Paused(why) | Say::Over(why) => self.locate(halt, why),
+        };
+        let waiting = self.client.as_ref().map(Client::waiting_change);
+        let goes_on = |asked: &Asked| match (&asked.request, &waiting) {
+            _ if matches!(say, Say::Over(_)) => false,
+            (None, _) => false,
+            (Some(request), Some(Ok(waiting))) => {
+                asked.counted || waiting.as_ref() == Some(request)
+            }
+            // Nobody can tell now.
+            (Some(_), _) => true,
+        };
+        let asked = std::mem::take(&mut self.asked).into_iter();
+        let (kept, ended): (Vec<_>, Vec<_>) = asked.partition(goes_on);
+        self.asked = kept;
+        for asked in ended {
+            let is_done = asked.counted && !matches!(asked.wish, Wish::Invite(_));
+            asked.end(if is_done { Ok(()) } else { Err(Undone::Stopped(why.clone())) });
+        }
     }
 
     fn open(&mut self) -> Result<(), Error> {
@@ -414,6 +603,7 @@ impl<'a> Keeper<'a> {
                     }
                 }
                 self.stand(desk, self.standing())?;
+                self.grant(t, snapshot)?;
             }
             self.held = false;
             match self.obey(desk, &ledger)? {
@@ -474,7 +664,8 @@ impl<'a> Keeper<'a> {
         ledger: &mut Arc<Ledger>,
     ) -> Result<(), Halt> {
         let client = self.client.as_mut().ok_or(Error::Reopen)?;
-        let (log, ahead) = (&self.place.log, &mut self.ahead);
+        let (log, ahead, asked) = (&self.place.log, &mut self.ahead, &mut self.asked);
+        let me = &self.machine.id;
         loop {
             let step = client.consume_in(ledger, |group, here, entry, read| {
                 let came = came(entry, here, what(ledger, entry, &read)?);
@@ -484,7 +675,15 @@ impl<'a> Keeper<'a> {
                     Read::Worthless(group::Error::LaterEpoch) => {
                         ahead.insert(entry.device.clone());
                     }
-                    Read::Control if entry.kind == Kind::Change => ahead.clear(),
+                    Read::Control if entry.kind == Kind::Change => {
+                        ahead.clear();
+                        if let Some(oldest) = asked.first_mut()
+                            && entry.device == *me
+                            && oldest.request.as_ref() == Some(&entry.request)
+                        {
+                            oldest.counted = true;
+                        }
+                    }
                     _ => (),
                 }
                 Ok(())

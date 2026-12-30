@@ -2,6 +2,10 @@
 
 `agora-client` is an experimental Unix library, not a daemon. Use synthetic data. It takes an established group with its dedicated `Provider`, a verified log position, and a private local directory per device and channel. The host supplies the authenticated [transport](transport.md), directory history, signing identity and a fresh random 32-byte storage key kept outside that directory. Never share a key across stores. An existing store is opened explicitly, never recreated on a read error. When `create` fails, nothing was stored and the error gives the provider and the group back. A device that joins the same channel again needs a new directory.
 
+## Opening a channel
+
+A policy names its log, so the log comes first. Draw a request, write it down, and call `make`: the relay gives the same log for the same request, however often it is asked. Sign the [policy](policy.md) that names it, call `Identity::create`, then `Client::create` with the start of the log, `Chain::start`. **Look in the log first**: when it holds a change, there is a group already, and the members of another one could not read it. `let_in_by` then names this very device, until `know_who_let_in`.
+
 ## What is stored
 
 The client locks the directory for its lifetime. Each operation reads a private working copy. A single AES-256-GCM record contains the MLS provider data, group policy and membership, requests to send, fetched entries, chain position and highest known number. The format, device and channel are authenticated.
@@ -96,7 +100,7 @@ Keep the list of the devices that you want in. For those that `members` does not
 
 1. Call `take` for each one. It asks the relay for a key package, checks it, puts the account on the access list of the log, and keeps the package. Called again, it goes on with the same one.
 2. Call `invite` once for all of them, then `flush_one`, and read the log.
-3. Once `consume` gave your change as `Control`, call `welcome`, then `flush_one`. **Only this device can make that welcome**: until it is in the log, the others are in the group and cannot read. So call `welcome` also after every `open`, as soon as the log is read to its end: it answers nothing when none is owed.
+3. Once `consume` gave your change as `Control`, call `welcome`, then `flush_one`. `owes_welcome` is true until the log shows it. **Only this device can make that welcome**: until it is in the log, the others are in the group and cannot read. So call `welcome` also after every `open`, as soon as the log is read to its end: it answers nothing when none is owed.
 
 Each step can be started again from the list, after a crash or after someone else changed the group first: the packages serve again as long as nobody saw their welcome.
 

@@ -1,6 +1,7 @@
 //! Devices with a real keeper each, a desk that keeps exact books, and the relay in memory.
 //! A crash can come between any two things that a keeper does.
 #![allow(dead_code, reason = "each test file takes its part")]
+pub mod whole;
 use crate::{
     common::{Grown, clock},
     crowd::Crowd,
@@ -68,7 +69,7 @@ pub struct Book {
     starts: Option<u64>,
     pub entered: Vec<DeviceId>,
     /// Where the last arrival began.
-    start: u64,
+    start: Option<u64>,
     /// The digests of the log, that every reader computes alike.
     pub digests: BTreeMap<u64, Digest>,
     pub members: BTreeSet<DeviceId>,
@@ -178,14 +179,14 @@ impl Desk for TestDesk {
     fn entered(&self, room: Room<'_>, by: &DeviceId, at: Position) -> io::Result<()> {
         self.call("entered".to_owned(), |book| {
             book.entered.push(by.clone());
-            if at.number.get() <= book.start {
+            if book.start.is_some_and(|start| at.number.get() <= start) {
                 return;
             }
             book.place(room);
             if book.is_over() {
                 book.stands.push(Standing::Away);
             }
-            book.start = at.number.get();
+            book.start = Some(at.number.get());
             book.starts = Some(at.number.get());
             book.digests.insert(at.number.get(), at.digest);
         })
@@ -475,7 +476,10 @@ impl<'a> Player<'a> {
     pub fn outside(g: &'a Grown, home: &'a Home) -> Self {
         let mut player = Self::new(g, home);
         let (root, key) = &home.arrivals;
-        let mut arrivals = Arrivals::create(root, *key, home.machine.id.clone()).unwrap();
+        let mut arrivals = match Arrivals::create(root, *key, home.machine.id.clone()) {
+            Err(Error::Exists) => Arrivals::open(root, *key, home.machine.id.clone()).unwrap(),
+            made => made.unwrap(),
+        };
         arrivals.publish(&player.way, &player.id(), clock()).unwrap();
         player.arrivals = Some(arrivals);
         player
