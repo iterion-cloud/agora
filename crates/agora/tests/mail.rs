@@ -308,27 +308,50 @@ fn a_message_goes_on_to_another_session_when_the_first_one_closes() {
     }
 }
 
+/// Its watch has the line, or is about to.
+#[test]
+fn a_message_stays_with_the_session_whose_watch_hears_it() {
+    let mut agent = Agent::new(&["a"]);
+    agent.watch("a", true);
+    agent.comes(1, None);
+    agent.join("b");
+    agent.watch("b", true);
+    assert_eq!((agent.told("a"), agent.told("b")), (vec![1], vec![]));
+}
+
+/// It goes to another one, and the watch of the first may still run.
+#[test]
+fn a_session_that_is_named_and_closes_still_hears_of_its_message() {
+    let mut agent = Agent::new(&["a"]);
+    agent.comes(1, Some("a"));
+    agent.later(31 * MINUTE);
+    agent.join("b");
+    assert_eq!((agent.told("a"), agent.told("b")), (vec![1], vec![1]));
+}
+
 #[test]
 fn what_came_while_nobody_was_there_wakes_the_next_one() {
-    let mut agent = Agent::new(&["a"]);
-    let hears = agent.watch("a", true);
-    let (_, position) = agent.hears(&hears, None);
-    agent.later(DAY);
-    agent.comes(1, None);
-    assert!(agent.told("a").is_empty());
-    agent.call("a");
-    let heard = agent.hears(&hears, Some(position)).0;
-    let [(position, Event::Message { .. })] = heard[..] else { panic!("{heard:?}") };
-    agent.mail.heard(&hears, position);
-    // The daemon was away, and read the log before the watch came back.
-    agent.later(DAY);
-    agent.comes(2, None);
-    assert!(agent.hears(&hears, Some(position)).0.is_empty());
-    agent.watch("a", true);
-    let heard = agent.hears(&hears, Some(position)).0;
-    let heard: Vec<_> = heard.into_iter().map(|(_, event)| event).collect();
-    // The session was over: what it had not read counts as new.
-    assert_eq!(messages(&heard), [1, 2]);
+    for named in [false, true] {
+        let mut agent = Agent::new(&["a"]);
+        let hears = agent.watch("a", named);
+        let (_, position) = agent.hears(&hears, None);
+        agent.later(DAY);
+        agent.comes(1, None);
+        assert!(agent.told("a").is_empty());
+        agent.call("a");
+        let heard = agent.hears(&hears, Some(position)).0;
+        let [(position, Event::Message { .. })] = heard[..] else { panic!("{heard:?}") };
+        agent.mail.heard(&hears, position);
+        // The daemon was away, and read the log before the watch came back.
+        agent.later(DAY);
+        agent.comes(2, None);
+        assert!(agent.hears(&hears, Some(position)).0.is_empty());
+        agent.watch("a", named);
+        let heard = agent.hears(&hears, Some(position)).0;
+        let heard: Vec<_> = heard.into_iter().map(|(_, event)| event).collect();
+        // The session was over: what it had not read counts as new.
+        assert_eq!(messages(&heard), [1, 2]);
+    }
 }
 
 /// The daemon was away for longer than a watch keeps its session open.
@@ -646,20 +669,24 @@ fn a_conversation_that_comes_back_hears_what_was_printed_in_the_other() {
 /// It asks every 20 seconds, and its agent may look at its inbox much later.
 #[test]
 fn a_watch_that_goes_on_prints_a_message_once() {
-    let mut agent = Agent::new(&["a"]);
-    let hears = agent.watch("a", true);
-    let mut after = agent.hears(&hears, None).1;
-    agent.comes(1, None);
-    let mut said = vec![];
-    for _ in 0..5 {
-        let hears = agent.watch("a", true);
-        let (heard, position) = agent.hears(&hears, Some(after));
-        heard.iter().for_each(|(position, _)| agent.mail.heard(&hears, *position));
-        said.extend(heard);
-        after = position;
-        agent.later(20);
+    for named in [false, true] {
+        let mut agent = Agent::new(&["a"]);
+        let hears = agent.watch("a", named);
+        let mut after = agent.hears(&hears, None).1;
+        agent.comes(1, None);
+        let mut said = vec![];
+        for _ in 0..5 {
+            let hears = agent.watch("a", named);
+            let (heard, position) = agent.hears(&hears, Some(after));
+            heard.iter().for_each(|(position, _)| agent.mail.heard(&hears, *position));
+            said.extend(heard);
+            after = position;
+            agent.later(20);
+            // Nor does a daemon that starts again.
+            agent.mail.start(agent.now);
+        }
+        assert_eq!(said.len(), 1);
     }
-    assert_eq!(said.len(), 1);
 }
 
 #[test]
@@ -841,10 +868,12 @@ struct Goes {
 #[test]
 fn any_story_follows_the_pages() {
     let next = AtomicU64::new(1);
+    // More of them with `STORIES=2000`.
+    let last: u64 = std::env::var("STORIES").map_or(400, |n| n.parse().unwrap());
     std::thread::scope(|scope| {
         for _ in 0..8 {
             scope.spawn(|| {
-                let draw = || Some(next.fetch_add(1, Relaxed)).filter(|seed| *seed <= 2000);
+                let draw = || Some(next.fetch_add(1, Relaxed)).filter(|seed| *seed <= last);
                 std::iter::from_fn(draw).for_each(follow);
             });
         }

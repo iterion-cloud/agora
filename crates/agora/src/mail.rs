@@ -48,8 +48,6 @@ pub struct Seat {
     called: u64,
     /// The last time that a watch asked, and kept it open.
     heard: Option<u64>,
-    /// The last time that a watch named it.
-    named: Option<u64>,
     /// The watches of its folder that name nobody keep this one.
     here: bool,
     /// It was told that the owner stopped every agent, and not that they let them go on.
@@ -62,9 +60,6 @@ impl Seat {
     // A clock that was set back makes nothing last longer.
     fn is_heard(&self, now: u64) -> bool {
         self.heard.is_some_and(|heard| now.abs_diff(heard) < HEARD)
-    }
-    fn is_named(&self, now: u64) -> bool {
-        self.named.is_some_and(|named| now.abs_diff(named) < HEARD)
     }
     fn is_watched(&self, now: u64) -> bool {
         self.is_heard(now) && now.abs_diff(self.called) < KEPT
@@ -196,7 +191,6 @@ impl Mail {
         let then = self.now;
         self.seats.values_mut().filter(|seat| seat.is_watched(then)).for_each(|seat| {
             seat.heard = Some(now);
-            seat.named = seat.named.and(seat.heard);
         });
     }
 
@@ -212,16 +206,7 @@ impl Mail {
         }
         let Caller { folder, program } = caller.clone();
         let (stopped, wrote) = (self.stopped, BTreeMap::new());
-        let seat = Seat {
-            folder,
-            program,
-            called: now,
-            heard: None,
-            named: None,
-            here: false,
-            stopped,
-            wrote,
-        };
+        let seat = Seat { folder, program, called: now, heard: None, here: false, stopped, wrote };
         let forgotten = (self.seats.len() >= SEATS).then(|| {
             let by_age = |(_, seat): &(&Session, &Seat)| (seat.is_open(now), seat.called);
             self.seats.iter().min_by_key(by_age).expect("there are some").0.clone()
@@ -499,12 +484,11 @@ impl Mail {
             let is_kept = last == Some(i);
             // What was printed for another conversation did not reach this one.
             let goes_on = match session {
-                Some(_) => seat.is_named(now),
+                Some(_) => seat.is_heard(now),
                 None => std::mem::replace(&mut seat.here, is_kept) && seat.is_heard(now),
             };
             if is_kept {
                 seat.heard = Some(now);
-                seat.named = session.map(|_| now).or(seat.named);
                 kept = Some(((*one).clone(), !goes_on));
             }
         }
@@ -524,7 +508,7 @@ impl Mail {
         let its: VecDeque<Stored> = its;
         let mut its: Vec<_> = its.into_iter().map(|stored| stored.event).collect();
         // The program may have ended with the line in its hands.
-        let lost = |told: &Told| (1..TOLD).contains(&told.heard) && !told.listed;
+        let lost = |told: &Told| told.heard < TOLD && !told.listed;
         for held in self.letters.iter().filter(|held| held.waits) {
             if held.told.as_ref().is_some_and(|told| told.session == *one && lost(told)) {
                 its.push(tells(&held.came.letter, one.clone()));

@@ -54,11 +54,14 @@ pub const OTHER: usize = 3;
 pub const HELPER: usize = 4;
 pub const GUEST: usize = 5;
 pub const INTRUDER: usize = 6;
+/// Someone whose identifier starts like no other.
+pub const STRANGER: usize = 7;
 
 pub fn owner(one: usize) -> Owner {
     match one {
         ME | TWIN => Owner::Agent(id(3, 0), id(2, 0)),
         HELPER => Owner::Agent(id(3, 3), id(2, 3)),
+        STRANGER => Owner::Person("5b1c9de0a7f34c2288d1e6f0b3a49c57".try_into().unwrap()),
         person => Owner::Person(id(2, person as u64)),
     }
 }

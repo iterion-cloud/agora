@@ -195,13 +195,9 @@ impl Channel {
     }
 
     pub fn owners(&self) -> Vec<Owner> {
-        let mut owners: Vec<Owner> = vec![];
-        for (_, owner) in &self.members {
-            if !owners.contains(owner) {
-                owners.push(owner.clone());
-            }
-        }
-        owners
+        let mut seen = BTreeSet::new();
+        let owners = self.members.iter().map(|(_, owner)| owner);
+        owners.filter(|owner| seen.insert(identity(owner))).cloned().collect()
     }
 
     /// The group, or its policy, has just changed.
@@ -218,8 +214,8 @@ impl Channel {
             let mut next = self.groups.first_entry().expect("there are others");
             let next = next.get_mut();
             next.class = stricter(next.class, old.class);
-            let had = |owner: &Owner| old.people.iter().any(|one| one.person() == owner.person());
-            next.people.retain(had);
+            let had: BTreeSet<_> = old.people.iter().map(Owner::person).collect();
+            next.people.retain(|owner| had.contains(owner.person()));
         }
     }
 
@@ -287,10 +283,10 @@ impl Channel {
         self.stands == Stands::Over
     }
 
-    /// What has to come back from the keeper. A stop never does.
+    /// What has to come back from the keeper.
     pub fn recall(&mut self, which: impl Fn(&Part) -> bool) {
         for written in self.out.values_mut().chain(&mut self.writing) {
-            written.recall |= written.part != Part::Stop && which(&written.part);
+            written.recall |= which(&written.part);
         }
     }
 

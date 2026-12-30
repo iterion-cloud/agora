@@ -157,7 +157,9 @@ fn a_call_waits_for_the_log() {
     let daemon = keepers.daemon.clone();
     let a = joins(&daemon);
     let served = keepers.serve();
+    let start = Instant::now();
     let sent = daemon.send(&caller("/work/a"), note(&a, "hello")).unwrap();
+    assert!(start.elapsed() < Duration::from_secs(4), "nothing told it that the log has it");
     assert!(matches!(sent, Outcome::Sent { draft: None, .. }), "{sent:?}");
     let logs = served.join().unwrap();
     assert_eq!(logs.texts(ROOM), ["hello"]);

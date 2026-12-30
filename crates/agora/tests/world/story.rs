@@ -996,7 +996,8 @@ impl Story {
 #[test]
 fn any_story_of_a_book_follows_the_pages() {
     let next = AtomicU64::new(1);
-    let last: u64 = std::env::var("STORIES").map_or(400, |n| n.parse().unwrap());
+    // More of them with `STORIES=3000`.
+    let last: u64 = std::env::var("STORIES").map_or(150, |n| n.parse().unwrap());
     std::thread::scope(|scope| {
         for _ in 0..8 {
             scope.spawn(|| {

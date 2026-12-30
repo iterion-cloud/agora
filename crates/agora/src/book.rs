@@ -578,7 +578,6 @@ impl Book {
             // This device is out, as far as it knows: whoever is there now may be anyone.
             channel.members.clear();
             self.stay(log, &[]);
-            self.abandon(log);
             // Texts wait for the channel to come back. Nobody waits for the rest.
             let is_text = |item: &Item| matches!(item.what, What::Said { .. } | What::Done { .. });
             self.items.retain(|_, item| item.place.channel != *log || is_text(item));
@@ -798,9 +797,6 @@ impl Book {
 
     /// Whether this agent can write in this channel at all.
     fn writes(&self, log: &LogId) -> Result<(), Fault> {
-        if self.is_stopped() {
-            return Err(no(Error::Stopped, STOPPED));
-        }
         let channel = &self.channels[log];
         match channel.stands {
             Stands::Paused => return Err(no(Error::ChannelPaused, PAUSED)),

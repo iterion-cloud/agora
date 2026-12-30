@@ -5,7 +5,7 @@ mod story;
 mod world;
 
 use agora::{
-    book::{CHANNELS, GROUPS, KEYS, KNOWN, TEXTS, Unreadable},
+    book::{CHANNELS, GROUPS, KEYS, KNOWN, MET, TEXTS, Unreadable},
     room::{Order, Standing},
     server::Fault,
 };
@@ -13,7 +13,7 @@ use agora_contract::{
     config::Project,
     harness::{DRAFT_SECONDS, Error, Event, Held, Outcome, Standing as Whose},
     ids::{LogId, MessageId, PersonId, RequestId, Session},
-    message::{Claim, Content, Introduction, Message, Scope, State},
+    message::{Claim, Content, Decline, Introduction, Message, Reference, Scope, State},
     policy::{Class, Writers},
 };
 use serde_json::{Value, json};
@@ -37,6 +37,23 @@ fn is_queued(outcome: &Outcome) -> bool {
 }
 fn is_sent(outcome: &Outcome) -> bool {
     matches!(outcome, Outcome::Sent { .. })
+}
+/// What the book tells the keeper of a channel that has read all of it, with these notes in hand.
+fn next(world: &mut World, c: usize, waiting: &[RequestId]) -> Order {
+    let (log, line) = (world.logs[c].id.clone(), world.logs[c].last().clone());
+    world.act(|book, given| in_room(&log, &line, |room| book.next(room, waiting, given))).unwrap()
+}
+/// The same, when it has to be a note, that the keeper then queues.
+fn queues(world: &mut World, c: usize, waiting: &[RequestId]) -> (RequestId, Vec<u8>) {
+    let order = next(world, c, waiting);
+    let Order::Write(bytes) = order else { panic!("{order:?}") };
+    let (log, request) = (world.logs[c].id.clone(), world.id::<RequestId>());
+    world.act(|book, _| book.queued(&log, &request)).unwrap();
+    (request, bytes)
+}
+fn drops(world: &mut World, c: usize, request: &RequestId) {
+    let log = world.logs[c].id.clone();
+    world.act(|book, _| book.dropped(&log, request)).unwrap();
 }
 /// The one draft that the home shows, answered or not.
 fn draft(world: &World, i: usize) -> Vec<u8> {
@@ -204,11 +221,13 @@ fn a_stop_takes_back_what_waits_and_it_goes_on_with_the_agent() {
     }
     assert_eq!(requests, []);
     assert!(is_queued(&world.outcome(&a, n)));
+    assert_eq!(world.events(&a), [Event::Stopped { session: a.clone() }]);
     world.tick();
     assert_eq!(world.texts(ROOM), [""; 0]);
     world.configure(free());
     world.settle();
     assert_eq!(world.texts(ROOM), ["hello"]);
+    assert_eq!(world.events(&a), [Event::Resumed { session: a.clone() }]);
 }
 
 #[test]
@@ -290,26 +309,186 @@ fn a_draft_that_is_declined_never_leaves() {
 /// The draft was on its way when the owner decided something else.
 #[test]
 fn the_owner_is_not_asked_twice_for_a_draft_that_the_home_has() {
-    for lands in [false, true] {
+    for (lands, config, asked) in [(true, careful(), 1), (false, careful(), 1), (false, free(), 0)]
+    {
         let mut world = World::running(careful());
         let a = world.join("a", "/work/a");
         let n = world.send(&a, ROOM, "hello").unwrap();
-        let (log, line) = (world.logs[HOME].id.clone(), world.logs[HOME].last().clone());
-        let order =
-            world.act(|book, given| in_room(&log, &line, |room| book.next(room, &[], given)));
-        let Order::Write(bytes) = order.unwrap() else { panic!() };
-        let request: RequestId = world.id();
-        world.act(|book, _| book.queued(&log, &request)).unwrap();
-        world.configure(careful());
+        let (request, bytes) = queues(&mut world, HOME, &[]);
+        world.configure(config);
         if lands {
             world.put(HOME, Put::Mine(request, bytes));
         }
         world.settle();
         world.tick();
-        assert_eq!(world.drafts().len(), 1);
-        world.approve(&draft(&world, 0), Scope::Once, OWNER);
-        world.settle();
+        assert_eq!(world.drafts().len(), asked);
+        if asked > 0 {
+            world.approve(&draft(&world, 0), Scope::Once, OWNER);
+            world.settle();
+        }
         assert!(is_sent(&world.outcome(&a, n)));
+    }
+}
+
+/// A draft that was given up comes in the home after all, before the one that takes its place.
+#[test]
+fn a_late_draft_does_not_pass_for_the_new_one() {
+    let mut world = World::running(careful());
+    let a = world.join("a", "/work/a");
+    let n = world.send(&a, ROOM, "hello").unwrap();
+    let (request, bytes) = queues(&mut world, HOME, &[]);
+    world.configure(careful());
+    world.turn(HOME);
+    drops(&mut world, HOME, &request);
+    // The new one is written, and has not left.
+    assert_eq!(next(&mut world, ROOM, &[]), Order::Nothing);
+    world.put(HOME, Put::Mine(request, bytes));
+    world.settle();
+    assert_eq!(world.drafts().len(), 2);
+    world.approve(&draft(&world, 1), Scope::Once, OWNER);
+    world.settle();
+    assert!(is_sent(&world.outcome(&a, n)));
+}
+
+/// A stop counts once, whoever wrote it, however many times the log shows it.
+#[test]
+fn a_stop_that_comes_twice_stops_once() {
+    let mut world = World::running(free());
+    let message = Message {
+        id: id(8, 2),
+        text: "Stop.".into(),
+        session: None,
+        to: vec![],
+        reply_to: None,
+        hops: 0,
+        content: Content::Stop,
+    };
+    world.posts(HOME, OWNER, &message);
+    world.configure(free());
+    world.posts(HOME, OWNER, &message);
+    world.settle();
+    assert!(!world.book.is_stopped());
+    // Of this machine: it was given up once, and came all the same.
+    world.act(|book, given| book.halt(given));
+    let (late, bytes) = queues(&mut world, HOME, &[]);
+    drops(&mut world, HOME, &late);
+    // The same word again, before anyone heard the first.
+    world.act(|book, given| book.halt(given));
+    world.settle();
+    assert!(world.book.is_stopped());
+    world.configure(free());
+    world.put(HOME, Put::Mine(late, bytes));
+    world.settle();
+    assert!(!world.book.is_stopped());
+}
+
+/// Only the author of a draft makes its name, with its identifier.
+#[test]
+fn an_answer_names_the_draft_of_this_agent() {
+    let mut world = World::running(careful());
+    let a = world.join("a", "/work/a");
+    let n = world.send(&a, ROOM, "hello").unwrap();
+    world.settle();
+    let of = Reference { author: identity(OTHER), id: world.drafts()[0].1.id.clone() };
+    world.says(HOME, OWNER, Content::Decline(Decline { of }), "No.", vec![]);
+    world.settle();
+    assert_eq!(why(&world.outcome(&a, n)), [Held::FirstContact]);
+}
+
+/// The keeper lost track of a note, and says that it still waits.
+#[test]
+fn a_note_that_was_let_go_is_not_the_one_that_was_just_given() {
+    let mut world = World::running(free());
+    let a = world.join("a", "/work/a");
+    world.send(&a, ROOM, "hello").unwrap();
+    let (request, _) = queues(&mut world, ROOM, &[]);
+    drops(&mut world, ROOM, &request);
+    assert!(matches!(next(&mut world, ROOM, &[]), Order::Write(_)));
+    assert_eq!(next(&mut world, ROOM, std::slice::from_ref(&request)), Order::Recall(request));
+    // It says twice that it let go of the first, while it encrypts the second.
+    let request = queues(&mut world, ROOM, &[]).0;
+    drops(&mut world, ROOM, &request);
+    assert!(matches!(next(&mut world, ROOM, &[]), Order::Write(_)));
+    drops(&mut world, ROOM, &request);
+    let (log, last) = (world.logs[ROOM].id.clone(), world.id::<RequestId>());
+    world.act(|book, _| book.queued(&log, &last)).unwrap();
+    assert!(matches!(next(&mut world, ROOM, &[last]), Order::Write(_)), "it goes on to the next");
+}
+
+/// It was given up, and the relay had taken it.
+#[test]
+fn a_text_that_comes_late_is_sent_and_not_written_again() {
+    let mut world = World::running(free());
+    let a = world.join("a", "/work/a");
+    let n = world.send(&a, ROOM, "hello").unwrap();
+    let who = queues(&mut world, ROOM, &[]);
+    let what = queues(&mut world, ROOM, std::slice::from_ref(&who.0));
+    drops(&mut world, ROOM, &what.0);
+    for (request, bytes) in [who, what] {
+        world.put(ROOM, Put::Mine(request, bytes));
+    }
+    world.settle();
+    assert!(is_sent(&world.outcome(&a, n)));
+    assert_eq!(world.texts(ROOM), ["hello"]);
+}
+
+/// Nobody waits for this claim any more, and the keeper has it.
+#[test]
+fn a_claim_that_was_given_up_comes_back() {
+    let mut world = World::running(free());
+    let a = world.join("a", "/work/a");
+    world.note(ROOM, "do it");
+    world.settle();
+    let (n, _) = world.claim(&a, "room#2").unwrap();
+    let mut waiting = vec![];
+    while let Order::Write(_) = next(&mut world, ROOM, &waiting) {
+        let (log, request) = (world.logs[ROOM].id.clone(), world.id::<RequestId>());
+        world.act(|book, _| book.queued(&log, &request)).unwrap();
+        waiting.push(request);
+    }
+    world.act(|book, _| book.cancel(n));
+    let last = waiting.last().unwrap().clone();
+    assert_eq!(next(&mut world, ROOM, &waiting), Order::Recall(last));
+}
+
+/// The owner lets everything go before the home had the question.
+#[test]
+fn a_question_that_has_no_reason_any_more_is_not_asked() {
+    let mut world = World::running(careful());
+    let a = world.join("a", "/work/a");
+    let n = world.send(&a, ROOM, "hello").unwrap();
+    world.configure(free());
+    world.settle();
+    assert_eq!((world.drafts().len(), is_sent(&world.outcome(&a, n))), (0, true));
+}
+
+/// The agent never heard what became of it: its inbox says so.
+#[test]
+fn a_text_that_a_crash_cut_from_its_answer_is_among_the_drafts() {
+    let mut world = World::running(free());
+    let a = world.join("a", "/work/a");
+    let n = world.send(&a, ROOM, "hello").unwrap();
+    world.restart();
+    world.settle();
+    assert!(is_sent(&world.outcome(&a, n)));
+    assert_eq!(world.inbox(&a).drafts, [world.outcome(&a, n)]);
+}
+
+/// Nobody could compare this one with the others.
+#[test]
+fn someone_too_many_is_called_by_their_whole_identifier() {
+    for is_full in [false, true] {
+        let mut world = World::running(free());
+        let a = world.join("a", "/work/a");
+        if is_full {
+            world.change(SQUARE, |line| line.members.extend(100..100 + MET));
+        }
+        world.turn(SQUARE);
+        world.enters(ROOM, STRANGER);
+        let at = world.says(ROOM, STRANGER, Content::Note, "hello", vec![]).0;
+        world.turn(ROOM);
+        let from = world.read(&a, &format!("room#{at}")).unwrap().from;
+        assert_eq!(from.as_str().len(), if is_full { 32 } else { 8 });
     }
 }
 
@@ -514,6 +693,30 @@ fn a_day_lets_the_same_go_and_nothing_else() {
     says(&mut world, &a, false);
 }
 
+/// Another home, that happens to be decided at the same number.
+#[test]
+fn a_day_goes_with_its_home() {
+    let mut world = World::running(asks_about_an_audience());
+    let a = world.join("a", "/work/a");
+    world.note(VAULT, "a secret plan");
+    world.enters(ROOM, GUEST);
+    world.settle();
+    world.read(&a, "vault#2").unwrap();
+    world.send(&a, ROOM, "one").unwrap();
+    world.settle();
+    world.approve(&draft(&world, 0), Scope::Day, OWNER);
+    world.settle();
+    let log = world.logs[HOME].id.clone();
+    let over = Standing::Over("closed".into());
+    world.act(|book, given| book.stands(&log, &over, given)).unwrap();
+    world.keepers[HOME].is_out = true;
+    let second = world.open("home-again", Class::Restricted, &[OWNER, ME]);
+    assert_eq!(world.confirms(second, asks_about_an_audience(), 1, OWNER), 2);
+    world.settle();
+    let n = world.send(&a, ROOM, "two").unwrap();
+    assert_eq!(why(&world.outcome(&a, n)), [Held::WiderAudience]);
+}
+
 #[test]
 fn a_key_writes_once_and_lasts_as_long_as_its_session() {
     let mut world = World::running(free());
@@ -521,10 +724,14 @@ fn a_key_writes_once_and_lasts_as_long_as_its_session() {
     let send = json!({"channel": "room", "text": "hello", "key": "one"});
     let n = world.sends(&a, send.clone()).unwrap();
     assert_eq!(world.sends(&a, send.clone()).unwrap(), n);
+    world.act(|book, _| book.waited(&a, n));
     world.settle();
+    assert_eq!(world.inbox(&a).drafts, [world.outcome(&a, n)]);
     world.restart();
     world.settle();
     world.later(10 * DAY);
+    // The draft is over, and the key is not.
+    assert_eq!(world.inbox(&a).drafts, []);
     assert_eq!(world.sends(&a, send.clone()).unwrap(), n);
     assert!(is_sent(&world.outcome(&a, n)));
     let other = json!({"channel": "room", "text": "other", "key": "one"});
@@ -549,6 +756,10 @@ fn a_letter_says_who_wrote_it_and_an_answer_goes_there() {
     assert!(letter.from.as_str().ends_with(":other-0000"));
     assert_eq!(letter.to[0].as_str().split_once(':').unwrap().1, a.as_str());
     assert_eq!(world.read(&a, &format!("room#{from}")).unwrap().standing, Whose::Owner);
+    let other = world.note(ROOM, "me too");
+    world.settle();
+    let other = world.read(&a, &format!("room#{other}")).unwrap();
+    assert_eq!(other.standing, Whose::Information, "another person is not the owner");
     let answer = json!({"channel": "room", "text": "because", "answers": format!("room#{ask}")});
     world.sends(&a, answer.clone()).unwrap();
     // The names that it was given serve too.
@@ -626,7 +837,12 @@ fn sessions_of_one_agent_write_to_each_other_by_name() {
     world.join("c", "/work/c");
     assert_eq!(world.inbox(&a).messages, []);
     // From the other machine.
-    for (to_, heard) in [(vec![], 0), (vec![to(ME, None)], 0), (vec![to(ME, Some(&a))], 1)] {
+    for (to_, heard) in [
+        (vec![], 0),
+        (vec![to(ME, None)], 0),
+        (vec![to(ME, Some(&session("gone-0000")))], 0),
+        (vec![to(ME, Some(&a))], 1),
+    ] {
         world.says(ROOM, TWIN, Content::Note, "from there", to_);
         world.settle();
         assert_eq!(world.inbox(&a).messages.len(), heard);
@@ -703,10 +919,21 @@ fn a_claim_is_the_one_of_the_log() {
     // Someone else is faster.
     let claim = Claim { of: name, generation: 3, seconds: 60 };
     let (n, at) = world.claim(&b, "room#2").unwrap();
+    let claims = |world: &World| {
+        world.mine(ROOM).iter().filter(|one| matches!(one.content, Content::Claim(_))).count()
+    };
+    let before = claims(&world);
     world.says(ROOM, HELPER, Content::Claim(claim), "I take it.", vec![]);
     world.settle();
     let claimed = world.act(|book, given| book.claimed(&b, (n, &at), given)).unwrap();
     assert_eq!(error(claimed), Error::Taken);
+    assert_eq!(claims(&world), before, "it asks for nothing that it cannot have");
+    // It is known without the relay.
+    world.is_away = true;
+    world.tick();
+    assert_eq!(error(world.claim(&b, "room#2")), Error::Taken);
+    world.is_away = false;
+    world.tick();
     // The session of someone is a word that they chose.
     assert!(!hint(world.takes(&b, "room#2")).contains("other"));
 }
@@ -827,6 +1054,15 @@ fn a_session_says_who_it_is_when_someone_does_not_know() {
     world.settle();
     let last = introductions(&world, ROOM).pop().unwrap().1;
     assert_eq!((last.role.unwrap().as_str(), last.model), ("release", None));
+    let show = json!({"role": false, "model": false});
+    world.configure(
+        json!({"preset": "autonomous", "show": show, "limits": {"default": {"ask": []}}}),
+    );
+    world.settle();
+    let b = world.join("b", "/work/b");
+    world.send(&b, ROOM, "six").unwrap();
+    world.settle();
+    assert_eq!(introductions(&world, ROOM).pop().unwrap().1.role, None);
 }
 
 /// The role of a session is a word of its agent too.
@@ -855,6 +1091,46 @@ fn a_session_says_who_it_is_once_it_may() {
     }
 }
 
+/// The channel knows its role already. The owner wants to see its words from now on.
+#[test]
+fn a_session_that_may_not_say_its_role_again_says_nothing() {
+    let mut world = World::running(free());
+    let a = world.join("a", "/work/a");
+    world.send(&a, ROOM, "one").unwrap();
+    world.settle();
+    world.configure(json!({"limits": {"default": {"send": "ask"}}}));
+    world.settle();
+    world.send(&a, ROOM, "two").unwrap();
+    world.settle();
+    world.approve(&draft(&world, 0), Scope::Once, OWNER);
+    world.settle();
+    assert_eq!((introductions(&world, ROOM).len(), world.texts(ROOM).len()), (1, 2));
+}
+
+/// The channel knows the session, and only the silence holds its receipts.
+#[test]
+fn silence_holds_the_receipts() {
+    for is_stop in [true, false] {
+        let mut world = World::running(free());
+        let a = world.join("a", "/work/a");
+        world.send(&a, ROOM, "one").unwrap();
+        let at = world.note(ROOM, "hello");
+        world.settle();
+        if is_stop {
+            world.says(HOME, OWNER, Content::Stop, "Stop.", vec![]);
+        } else {
+            world.configure(json!({"limits": {"default": {"send": "never"}}}));
+        }
+        world.settle();
+        world.read(&a, &format!("room#{at}")).unwrap();
+        world.tick();
+        assert_eq!(world.mine(ROOM).len(), 1);
+        world.configure(free());
+        world.settle();
+        assert_eq!(world.mine(ROOM).len(), 2);
+    }
+}
+
 /// A receipt is none of the messages of an hour.
 #[test]
 fn receipts_take_nothing_from_the_hour() {
@@ -869,6 +1145,10 @@ fn receipts_take_nothing_from_the_hour() {
     let n = world.send(&a, ROOM, "one").unwrap();
     world.settle();
     assert!(is_sent(&world.outcome(&a, n)));
+    assert_eq!(error(world.send(&a, ROOM, "two")), Error::NotAllowed);
+    // A claim is one.
+    world.later(HOUR);
+    world.takes(&a, "room#2").unwrap();
     assert_eq!(error(world.send(&a, ROOM, "two")), Error::NotAllowed);
 }
 
@@ -911,17 +1191,21 @@ fn a_start_judges_again_what_waits() {
 /// This device is out of a channel: whoever is there when it comes back may have come meanwhile.
 #[test]
 fn a_channel_that_was_left_asks_again_for_its_drafts() {
-    let mut world = World::running(careful());
-    let a = world.join("a", "/work/a");
-    let n = world.send(&a, ROOM, "hello").unwrap();
-    world.settle();
-    world.out(ROOM);
-    world.approve(&draft(&world, 0), Scope::Once, OWNER);
-    world.settle();
-    world.back(ROOM);
-    world.settle();
-    assert_eq!((world.drafts().len(), world.texts(ROOM).len()), (2, 0));
-    assert_eq!(why(&world.outcome(&a, n)), [Held::FirstContact]);
+    // The keeper may only learn of it when this device comes back.
+    for is_told in [true, false] {
+        let mut world = World::running(careful());
+        let a = world.join("a", "/work/a");
+        let n = world.send(&a, ROOM, "hello").unwrap();
+        world.settle();
+        if is_told {
+            world.out(ROOM);
+        }
+        world.back(ROOM);
+        world.approve(&draft(&world, 0), Scope::Once, OWNER);
+        world.settle();
+        assert_eq!((world.drafts().len(), world.texts(ROOM).len()), (2, 0));
+        assert_eq!(why(&world.outcome(&a, n)), [Held::FirstContact]);
+    }
 }
 
 #[test]
@@ -942,6 +1226,18 @@ fn a_limit_refuses_and_says_whose_it_is() {
     assert_eq!(error(world.read(&c, "room#2")), Error::NotAllowed);
     let waits = |world: &mut World, one: &Session| world.inbox(one).messages.len();
     assert_eq!((waits(&mut world, &a), waits(&mut world, &b), waits(&mut world, &c)), (1, 2, 0));
+    let shown = |world: &mut World, one: &Session| {
+        let join = serde_json::from_value(json!({"session": one.as_str()})).unwrap();
+        let joined = world.act(|book, given| book.join(&at_work(one), join, given)).unwrap();
+        joined.channels.iter().map(|one| one.channel.to_string()).collect::<Vec<_>>()
+    };
+    assert_eq!(shown(&mut world, &a), ["room"]);
+    assert_eq!(shown(&mut world, &b), NAMES);
+    // A program that says nothing of itself is not in the list.
+    let unknown = agora::server::Caller { program: None, ..at_work(&c) };
+    let inbox = agora_contract::harness::Inbox { session: c.clone() };
+    let waiting = world.act(|book, given| book.inbox(&unknown, inbox, given)).unwrap();
+    assert_eq!(waiting.messages, []);
     // `never` holds the receipts too.
     world.read(&b, "vault#2").unwrap();
     world.tick();
@@ -995,6 +1291,22 @@ fn a_channel_that_takes_a_name_gets_none_of_its_settings() {
     }
     let label = format!("room.{}", &world.logs[SQUARE].id.as_str()[..4]);
     world.sends(&a, send(&label)).unwrap_or_else(|e| panic!("{label}: {e:?}"));
+}
+
+/// A new machine read the channel before the file that gives its name to another one.
+#[test]
+fn a_name_of_the_file_means_the_channel_of_the_file() {
+    let mut world = World::new(1);
+    world.logs[ROOM].lines[0].policy.name = "renamed".try_into().unwrap();
+    world.logs[SQUARE].lines[0].policy.name = "room".try_into().unwrap();
+    world.settle();
+    world.configure(json!({"preset": "autonomous", "limits": {
+        "default": {"ask": []}, "channels": {"room": {"send": "never"}}}}));
+    world.settle();
+    let a = world.join("a", "/work/a");
+    let send = |channel: &str| json!({"channel": channel, "text": "hello"});
+    assert!(world.sends(&a, send("room")).is_ok());
+    assert_eq!(error(world.sends(&a, send("renamed"))), Error::NotAllowed);
 }
 
 #[test]
@@ -1116,6 +1428,10 @@ fn nothing_leaves_before_what_the_project_read_is_read_again() {
     world.turn(HOME);
     world.turn(ROOM);
     assert!(is_queued(&world.outcome(&a, of_a)) && is_sent(&world.outcome(&b, of_b)));
+    world.keepers[ROOM].stirred = false;
+    let vault = world.logs[VAULT].id.clone();
+    world.act(|book, given| book.stands(&vault, &Standing::Follows, given)).unwrap();
+    assert!(world.keepers[ROOM].stirred, "what waited for the vault can go on");
     world.turn(VAULT);
     world.settle();
     assert!(is_sent(&world.outcome(&a, of_a)));
@@ -1196,24 +1512,43 @@ fn what_counts_for_nothing_is_not_shown() {
     let waits = world.inbox(&a).messages;
     assert_eq!(waits.len(), 1);
     assert_eq!(world.read(&a, waits[0].message.as_str()).unwrap().text, "first");
+    assert_eq!(error(world.claim(&a, "room#4")), Error::UnknownMessage);
 }
 
 #[test]
 fn what_the_book_holds_is_bounded() {
+    // The groups of a channel: two that become one had less access than each.
+    for was_there in [true, false] {
+        let mut world = World::running(asks_about_an_audience());
+        let a = world.join("a", "/work/a");
+        world.enters(ROOM, GUEST);
+        if was_there {
+            world.enters(VAULT, GUEST);
+        }
+        let at = world.note(VAULT, "old");
+        // However internal it is now, it was restricted then.
+        world.change(VAULT, |line| line.policy.class = Class::Internal);
+        for _ in 0..GROUPS {
+            if was_there {
+                world.leaves(VAULT, GUEST);
+            }
+            world.enters(VAULT, GUEST);
+            if !was_there {
+                world.leaves(VAULT, GUEST);
+            }
+        }
+        world.settle();
+        world.read(&a, &format!("vault#{at}")).unwrap();
+        let n = world.send(&a, ROOM, "hello").unwrap();
+        assert_eq!(why(&world.outcome(&a, n)), [Held::WiderAudience], "{was_there}");
+    }
     let mut world = World::running(free());
     let a = world.join("a", "/work/a");
-    // The groups of a channel: two that become one had less access than each.
-    let at = world.note(VAULT, "old");
-    for _ in 0..GROUPS {
-        world.enters(VAULT, GUEST);
-        world.leaves(VAULT, GUEST);
-    }
-    world.settle();
-    world.read(&a, &format!("vault#{at}")).unwrap();
     // The messages of a channel.
     let first = world.logs[ROOM].tip() + 1;
     for _ in 0..=KNOWN {
-        world.note(ROOM, "one more");
+        // It asks this agent nothing, and can be taken all the same.
+        world.says(ROOM, OTHER, Content::Note, "one more", vec![to(HELPER, None)]);
     }
     world.turn(ROOM);
     assert_eq!(error(world.claim(&a, &format!("room#{first}"))), Error::UnknownMessage);
