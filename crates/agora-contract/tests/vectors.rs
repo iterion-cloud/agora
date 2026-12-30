@@ -295,6 +295,32 @@ fn every_character_of_a_text() {
     failures.done();
 }
 
+#[test]
+fn every_character_of_a_folder() {
+    let at = "/$defs/Config/properties/limits/properties/projects/propertyNames";
+    let read = |text: &str| Folder::try_from(text).is_ok();
+    let texts = Texts::new("agora.config.0.json", at, read);
+    let mut failures = Failures::default();
+    let (seen, refused): (Vec<char>, Vec<char>) =
+        ('\0'..=char::MAX).partition(|c| read(&format!("~/a{c}b")));
+    for chunk in seen.chunks(500) {
+        let text = format!("~/a{}", chunk.iter().collect::<String>());
+        texts.same(&mut failures, "characters that both accept", &text);
+    }
+    for c in refused {
+        texts.same(&mut failures, "a character that both refuse", &format!("~/a{c}b"));
+    }
+    // Python has no `\u{…}`: the pattern holds the characters themselves.
+    let pattern = schema("agora.config.0.json").pointer(&format!("{at}/pattern")).cloned();
+    failures.same(
+        "a folder",
+        "a pattern of JavaScript alone",
+        pattern.unwrap().as_str().unwrap().contains(r"\u{"),
+        false,
+    );
+    failures.done();
+}
+
 /// The same for every other text: each character of a good one is replaced,
 /// removed and doubled.
 #[test]

@@ -46,9 +46,9 @@ The file is YAML 1.2, and says only what a JSON document can say:
   with the capitals that YAML allows. `no`, `off` and `yes` are text. A name is always text.
 - A number is whole, from 0, in digits alone. `0x10`, `1.5`, `-1`, `007` and `.inf` are refused.
   Put quotes around a text that looks like a number, such as an identifier that has only digits.
-- A name holds on one line, and shows all that it holds. A folder that really has a no-break
-  space, a joiner or a direction mark is written between quotes, with an escape:
-  `"~/my\u00a0work"`.
+- A name holds on one line, and shows all that it holds. A folder that really has
+  [a character that does not show](#limits) is written between double quotes, with an escape:
+  `"~/my\u00a0work"`. An escape is read nowhere else, so a `\` in another name is refused.
 - U+0085, U+2028 and U+2029 are refused everywhere. Some readers and editors start a line there,
   and YAML 1.2 does not: a limit after one of them would be lost.
 
@@ -68,8 +68,8 @@ An error has no path, and repeats no word of the file longer than the name of a 
 agent may read it, and someone else may have written the file. When the same person or the same
 agent has two names, the line is the one of `people`.
 
-When the file is not YAML, the line is the one where the reader stopped. Look at the lines above
-too: a `:`, a quote or a bracket that is missing there often shows only later.
+When the file is not YAML, the line is the one where the reader stopped. Look around it: a `:`, a
+quote or a bracket that is missing often shows only later, and a tab can be on a line below.
 
 | Setting | |
 |---|---|
@@ -144,9 +144,14 @@ When no such session is open, the message stays in the inbox, for the next one t
 - A rule of `wake` never passes a limit. When no program is left, the message is kept.
 - The owner can approve a message that was held. Nothing approves one that `never` stops.
 - A folder is a path that starts with `/` or `~/`, without a `/` at its end, `.` or `..`,
-  and without [a character that does not show](message.md): a person confirms what they see. The
-  client follows the links of that path and of the working directory before it compares them.
-  For every folder of the machine, write the limit in `default`.
+  and without [the characters that no text needs](message.md#text). A folder whose real name has
+  one cannot be written: limit the folder above it. The client follows the links of that path and
+  of the working directory before it compares them. For every folder of the machine, write the
+  limit in `default`.
+- A folder can hold characters that do not show and that some names need: a space other than the
+  usual one, a joiner (U+200C, U+200D), a direction mark (U+200E, U+200F, U+061C), a variation
+  (U+FE0E, U+FE0F) or the empty braille pattern (U+2800). **The screen where the owner confirms
+  shows each of them as its escape**, since a person confirms what they see.
 
 ### When the client asks
 
@@ -182,6 +187,9 @@ limits: { channels: [release-room], send: ask }
 wakes nobody, widens nothing and sends nothing elsewhere. When it stops a message, the client
 tells the agent that the `.agora.yaml` of this project did, without its path: someone else may
 have chosen the name of the folder.
+
+**When this file is refused, nothing is done from this folder until it is corrected**, and the agent
+tells its owner. Its limits are unknown then, and must not fall in silence.
 
 It names channels as the client of this owner calls them. A name that means nothing here
 matches no channel.

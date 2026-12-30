@@ -406,10 +406,13 @@ fn a_name_shows_all_that_it_holds() {
         assert_eq!(got.line, 8, "{name:?}");
         got.why
     };
-    for c in ['\u{a0}', '\u{202f}', '\u{3000}', '\u{61c}', '\u{200c}', '\u{200f}', '\t'] {
+    for c in [
+        '\u{a0}', '\u{202f}', '\u{3000}', '\u{61c}', '\u{200c}', '\u{200d}', '\u{200e}',
+        '\u{200f}', '\u{2800}', '\u{fe0e}', '\u{fe0f}', '\t',
+    ] {
         let code = u32::from(c);
         let why = format!(
-            "U+{code:04X} does not show in this name: take it out, or write `\\u{code:04x}` between quotes"
+            "U+{code:04X} does not show in this name: put a usual space or nothing there, or write `\\u{code:04x}` between double quotes if the folder has it"
         );
         let quoted = [format!("\"~/a{c}\""), format!("'{c}~/a'"), format!("~/a{c}b")];
         assert!(quoted.iter().all(|name| on_line_8(name) == why), "{why}");
@@ -418,7 +421,8 @@ fn a_name_shows_all_that_it_holds() {
         assert_eq!(folders(&around).unwrap().len(), 5, "{around:?}");
         if c != '\t' {
             assert_eq!(on_line_8(&format!("{c}~/a")), why);
-            let escaped = format!("{before}    \"~/a\\u{code:04x}\": {{}}\n");
+            // The same character as it is, right after the name, is not in it.
+            let escaped = format!("{before}    \"~/a\\u{code:04x}\": #{c}\n      {{}}\n");
             assert!(folders(&escaped).unwrap().contains(&format!("~/a{c}")), "{escaped:?}");
         }
     }
@@ -431,10 +435,35 @@ fn a_name_shows_all_that_it_holds() {
     assert_eq!(folders("    ~/my work: {}\n").unwrap(), ["~/my work"]);
 }
 
+/// Elsewhere than between double quotes, an escape would be a folder that is not there.
+#[test]
+fn a_backslash_in_a_name_is_an_escape() {
+    let why = "a `\\` in a name is read between double quotes only: `\\\\` there is a backslash";
+    for name in [r"'~/my\u00a0work'", r"~/my\u00a0work", r"~/a\b"] {
+        refuses(&format!("limits:\n  projects:\n    {name}: {{}}\n"), 4, why);
+    }
+    assert_eq!(folders("    \"~/a\\\\b\": {}\n").unwrap(), [r"~/a\b"]);
+}
+
+/// The parser counts it with the name.
+#[test]
+fn what_follows_a_quoted_name_is_not_in_it() {
+    for name in [
+        "\"~/a\"\t: {}",
+        "'~/a'\t: {}",
+        "? \"~/a\" # nothing\u{a0}: leaves\n    : {}",
+        "? \"~/a\"\t# nothing\n    : {}",
+    ] {
+        assert_eq!(folders(&format!("    {name}\n")).unwrap(), ["~/a"], "{name:?}");
+    }
+    let json = "{\n\t\"version\"\t: \"agora.config/0\",\n\t\"preset\"\t: \"quiet\"\n}\n";
+    assert_eq!(config(json.as_bytes()).unwrap()["preset"], "quiet");
+}
+
 /// Two folders without the comma between them would make one that is neither.
 #[test]
 fn a_name_holds_on_one_line() {
-    let why = "a name holds on one line: a comma may be missing";
+    let why = "a name holds on one line: put it on one line, or add the comma that is missing";
     refuses("limits: { projects: {\n  ~/a\n  ~/b: { send: never } } }\n", 3, why);
     refuses("limits: { projects: { \"~/a\n  b\": {} } }\n", 2, why);
     // A value may take several lines.
@@ -449,6 +478,8 @@ fn an_empty_value_has_the_line_of_its_name() {
     refuses("limits: { default: { send: never, hops\n\n\n } }\n", 2, "expected a number");
     refuses("limits:\n  ? default\n\n\n  ? channels\n  : {}\n", 3, names);
     refuses("limits:\n  default:\n\nwake: []\n", 3, names);
+    // A value that is there has its own.
+    refuses("limits:\n  default:\n    hops:\n\n      33\n", 6, "more than a limit can allow");
 }
 
 /// A no-break space alone is a text for YAML: the mistake is there, and not above.

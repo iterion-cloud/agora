@@ -116,7 +116,8 @@ fn code(c: char) -> String {
 /// Whether a person who reads the file takes it for a space, or does not see it. The contract takes
 /// these in a folder, and refuses the others that do not show.
 fn hidden(c: char) -> bool {
-    c.is_whitespace() && c != ' ' || matches!(c, '\u{61c}' | '\u{200c}'..='\u{200f}')
+    c.is_whitespace() && c != ' '
+        || matches!(c, '\u{61c}' | '\u{200c}'..='\u{200f}' | '\u{2800}' | '\u{fe0e}' | '\u{fe0f}')
 }
 
 /// What a JSON document can say, and the line where it starts.
@@ -177,16 +178,24 @@ fn document(text: &str) -> Result<Node, Refused> {
         let name = open.last().and_then(|open| open.name.as_ref());
         let names =
             matches!(open.last(), Some(Open { node: Node { is: Is::Map(_), .. }, name: None, .. }));
-        if names && matches!(event, Event::Scalar(..)) {
+        if names && let Event::Scalar(text, style, ..) = &event {
             if span.end.line() > line {
-                return refused(line, "a name holds on one line: a comma may be missing");
+                return refused(
+                    line,
+                    "a name holds on one line: put it on one line, or add the comma that is missing",
+                );
             }
-            if let Some(c) = within(&hidden, span) {
+            // For the parser, the spaces and the comment after a quote belong to the name.
+            if let Some(c) = within(&hidden, span).filter(|c| text.contains(*c)) {
                 let why = format!(
-                    "{} does not show in this name: take it out, or write `\\u{:04x}` between quotes",
+                    "{} does not show in this name: put a usual space or nothing there, or write `\\u{:04x}` between double quotes if the folder has it",
                     code(c),
                     u32::from(c)
                 );
+                return refused(line, why);
+            }
+            if *style != ScalarStyle::DoubleQuoted && text.contains('\\') {
+                let why = "a `\\` in a name is read between double quotes only: `\\\\` there is a backslash";
                 return refused(line, why);
             }
         }
