@@ -322,6 +322,13 @@ fn a_newcomer_accepts_a_historical_signer_without_restoring_signing_rights() {
     for person in [&g.admin_person, &g.member_person] {
         assert!(owners.iter().any(|owner| owner.person() == person));
     }
+    // The one who signed the policy goes out before anyone else comes in.
+    let statement = current.number;
+    let (entry, _) = post(&bob, current, Detail::Revocation { statement }, vec![]);
+    second.revoke(&b, &g.ledger, &entry).unwrap();
+    let removal = second.remove(&b, &bob, now, alice.device).unwrap();
+    let (entry, _) = post(&bob, current, Detail::Change, removal);
+    second.apply_change(&b, &g.ledger, &entry).unwrap();
     let package = agent.package(&c).unwrap();
     assert!(matches!(first.invite(&a, &alice, now, agent.device, &package), Err(Error::Identity)));
     let (commit, w) = second.invite(&b, &bob, now, agent.device, &package).unwrap();
@@ -338,7 +345,7 @@ fn a_newcomer_accepts_a_historical_signer_without_restoring_signing_rights() {
     );
     let third = agent
         .join(&c, &log, &g.ledger, &change, pos, &welcome)
-        .expect("historical policy and existing leaf");
+        .expect("a policy signed before the revocation");
     assert_eq!(third.policy(), second.policy());
 }
 

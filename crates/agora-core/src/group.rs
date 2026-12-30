@@ -8,7 +8,7 @@ use crate::{
 use agora_contract::{
     directory::Owner,
     frame::{Envelope, Point},
-    ids::{DeviceId, LogId, Payload},
+    ids::{DeviceId, EntryNumber, LogId, Payload},
     policy::{InForce, Invited, Rejected},
     relay::{Append, Entry, Kind},
 };
@@ -162,8 +162,9 @@ impl<'a> Snapshot<'a> {
     pub fn point(&self) -> Point {
         self.point
     }
-    fn revoked(self, id: &DeviceId) -> bool {
-        self.ledger.revoked(id).is_some_and(|line| line <= self.point.number)
+    /// The line that revoked this device, up to the point.
+    fn revoked(self, id: &DeviceId) -> Option<EntryNumber> {
+        self.ledger.revoked(id).filter(|line| *line <= self.point.number)
     }
     fn owner(self, id: &DeviceId, key: &[u8]) -> Result<&'a Owner, Error> {
         self.ledger
@@ -362,7 +363,7 @@ impl Group {
         plaintext: &[u8],
     ) -> Result<Append, Error> {
         self.local(id, snapshot.ledger)?;
-        self.ready_to_send()?;
+        self.ready_to_send(snapshot)?;
         if envelope.log != &self.rules.policy.channel {
             return Err(Error::WrongGroup);
         }
@@ -428,7 +429,7 @@ impl Group {
     ) -> Result<(Vec<u8>, Vec<u8>), Error> {
         self.local(id, snapshot.ledger)?;
         let author = snapshot.owner(id.device, id.pair.key.as_bytes())?;
-        self.ready_to_send()?;
+        self.ready_to_send(snapshot)?;
         self.check_position(snapshot.point)?;
         self.check_newcomers(snapshot)?;
         self.allowed(to)?;
