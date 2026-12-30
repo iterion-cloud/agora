@@ -8,7 +8,7 @@ use agora_awslc::AwsLc;
 use agora_client::{Error, Provider};
 use agora_contract::{
     frame::{Detail, Envelope, Frame, Header},
-    ids::{DeviceId, LogId},
+    ids::{DeviceId, LogId, RequestId},
     policy::Class,
     relay::{
         Access, Chain, Code, Entry, Grant, KeyPackage, Kind, Publish, Role, Slot, Stock, Taken,
@@ -86,6 +86,10 @@ fn role(g: &Grown, log: &LogId, account: &str) -> Option<Role> {
     let access: Access = serde_json::from_slice(&answer.body).unwrap();
     access.accounts.iter().find(|place| place.account.as_str() == account).map(|place| place.role)
 }
+fn begin(host: &mut Host) -> Option<RequestId> {
+    let at = pair::now(&host.ledger);
+    host.client.as_mut().unwrap().begin(&host.id, at).unwrap()
+}
 fn restart(host: &mut Host, link: &Link) {
     host.reopen();
     host.read(link);
@@ -102,10 +106,6 @@ fn nobody_reads_a_log_before_its_first_entry() {
     let carol = Newcomer::new(&crowd, CAROL);
     let to = [carol.publish().id.device.clone()];
     alice.read(&link);
-    let mut begin = |alice: &mut Host| {
-        let at = pair::now(&g.ledger);
-        alice.client().begin(&crowd.id(0), at).unwrap()
-    };
     let first = begin(&mut alice);
     assert!(first.is_some() && first == begin(&mut alice));
     assert!(matches!(alice.take(&link, &to[0]), Err(Error::Pending)));
@@ -471,6 +471,9 @@ fn nobody_is_added_to_the_list_of_a_public_channel() {
     for (class, place) in [(Class::Public, None), (Class::Internal, Some(Role::Member))] {
         let (log, chain, p, group) = made(g, class);
         let mut alice = pair::host(g, crowd.id(0), log.clone(), &chain, p, group);
+        alice.read(&link);
+        begin(&mut alice);
+        alice.flush(&link);
         alice.read(&link);
         alice.take(&link, agent.publish().id.device).unwrap();
         assert_eq!(role(g, &log, "account-2"), place);

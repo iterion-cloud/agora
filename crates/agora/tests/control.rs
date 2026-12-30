@@ -324,6 +324,20 @@ fn a_refusal_names_the_device_or_the_rule() {
     assert_eq!(four.new_ones().len(), 1);
 }
 
+/// The welcome of the only one was for nobody.
+#[test]
+fn a_device_revoked_on_its_way_in_is_not_said_to_be_in() {
+    let four = Four::new();
+    let [mut alice, _] = four.inside();
+    let agent = four.outside(2);
+    let answered = invite(&mut alice, &[&agent]);
+    alice.turn();
+    revoke(&four.crowd.g, agent.device());
+    (0..6).for_each(|_| _ = alice.later());
+    let why = refused(&answered);
+    assert!(matches!(&why, Undone::Device(who, _) if who == agent.device()), "{why:?}");
+}
+
 /// One of those let in is revoked before the welcome leaves, which is then for nobody.
 #[test]
 fn whoever_would_read_nothing_is_let_in_again_or_named() {

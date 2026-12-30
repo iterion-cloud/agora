@@ -434,12 +434,8 @@ impl<'a> Keeper<'a> {
             };
             let is_owed = owes && matches!(asked.wish, Wish::Invite(_));
             let how = match mute {
-                Some(one) if self.left => Err(Undone::Mute(one)),
-                // It goes out first, then it is let in again.
-                Some(_) => {
-                    asked.counted = false;
-                    return Ok(());
-                }
+                // This device may not take it out, or that change would wait.
+                Some(one) => Err(Undone::Mute(one)),
                 // Someone else may have undone since what the log has counted.
                 None if asked.counted && !is_owed || is_so => Ok(()),
                 None => return Ok(()),
@@ -572,6 +568,13 @@ impl<'a> Keeper<'a> {
         // Even when it failed: another note may have been let go before.
         self.give_back(desk)?;
         refused?;
+        let client = self.client.as_ref().ok_or(Error::Reopen)?;
+        if let Some(Asked { wish: Wish::Invite(to), counted, .. }) = self.asked.first_mut()
+            && client.unwelcomed()?.iter().any(|one| to.contains(one))
+        {
+            // It goes out first, then it is let in again.
+            *counted = false;
+        }
         if closed {
             let client = self.client.as_mut().ok_or(Error::Reopen)?;
             for request in client.waiting()? {
