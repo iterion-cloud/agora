@@ -3,6 +3,7 @@
 use agora::{
     link::{Link, socket},
     mcp,
+    say::say_last,
     watch::{End, PATIENCE, Watch},
 };
 use agora_contract::ids::{Program, Session};
@@ -25,7 +26,8 @@ usage: agora mcp [--program <name>]
        agora watch [--session <session>] [--json] [--program <name>]
 
   mcp        the tools of Agora, as an MCP server on the standard input and output
-  watch      one line for each event, for this session or for those of this folder
+  watch      one line for each event, for this session or for those of this folder;
+             it ends with its reader, or with the process that started it
 
   --program  the program that runs the agent, as its adapter calls it: claude-code
   --session  the identifier that agora_join gave
@@ -55,7 +57,7 @@ fn options(watch: bool, mut args: impl Iterator<Item = String>) -> Result<Option
     Ok(options)
 }
 
-/// Ends the watch when the program that started it ends. When it writes to a file, no
+/// Ends the watch when the process that started it ends. When it writes to a file, no
 /// reader leaves.
 fn end_with_the_program() -> io::Result<()> {
     let program = getppid();
@@ -63,7 +65,9 @@ fn end_with_the_program() -> io::Result<()> {
         while getppid() == program {
             thread::sleep(Duration::from_secs(2));
         }
-        process::exit(0);
+        // It may be a shell that ended, and the program still counts on this watch.
+        say_last("agora: what started this watch has ended, so nothing wakes its session");
+        process::exit(1);
     })?;
     Ok(())
 }
@@ -106,21 +110,21 @@ fn main() -> ExitCode {
             return ExitCode::SUCCESS;
         }
         _ => {
-            eprintln!("{USAGE}");
+            say_last(USAGE);
             return ExitCode::from(2);
         }
     };
     let options = match options(watch, args) {
         Ok(options) => options,
         Err(why) => {
-            eprintln!("agora: {why}\n\n{USAGE}");
+            say_last(&format!("agora: {why}\n\n{USAGE}"));
             return ExitCode::from(2);
         }
     };
     match run(watch, options) {
         Ok(()) => ExitCode::SUCCESS,
         Err(why) => {
-            eprintln!("agora: {why}");
+            say_last(&format!("agora: {why}"));
             ExitCode::FAILURE
         }
     }

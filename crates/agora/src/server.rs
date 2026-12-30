@@ -2,6 +2,7 @@
 
 use crate::{
     peer,
+    say::say,
     wire::{self, ANSWER_BYTES, Ask, HAND_OVER, NEXT, Next, REQUEST_BYTES, Reply, Version, WAIT},
 };
 use agora_contract::{
@@ -209,7 +210,7 @@ fn answer(stream: &UnixStream, service: &impl Service) -> Option<Reply> {
     };
     let caller = &Caller { folder, program: ask.program };
     let given = &ask.arguments;
-    match ask.ask.as_str() {
+    let reply = match ask.ask.as_str() {
         "agora_join" => tool(given, |r| service.join(caller, r)),
         "agora_inbox" => tool(given, |r| service.inbox(caller, r)),
         "agora_read" => tool(given, |r| service.read(caller, r)),
@@ -221,7 +222,11 @@ fn answer(stream: &UnixStream, service: &impl Service) -> Option<Reply> {
             Err(e) => failed(e.to_string()),
         },
         _ => failed("it does not know this question".into()),
+    };
+    if let Some(Reply::TooLong) = reply {
+        say(&format!("agora: the answer to {} is too long to be given", ask.ask));
     }
+    reply
 }
 
 fn tool<Q: Request, A: Serialize>(
@@ -243,14 +248,15 @@ fn hint(error: Error) -> &'static str {
     }
 }
 
-/// Nothing for an answer that cannot be given: it may be the one of a call that took
-/// effect, so the program must not hear that nothing was done.
+/// An answer that is too long may be the one of a call that took effect: the program must
+/// not hear that nothing was done.
 fn reply(result: Result<impl Serialize, Fault>) -> Option<Reply> {
     let (raw, wrap): (_, fn(_) -> _) = match &result {
         Ok(done) => (to_raw_value(done), Reply::Done),
         Err(Fault::Refused(refusal)) => (to_raw_value(refusal), Reply::Refused),
         Err(Fault::Failed(why)) => return Some(Reply::Failed(why.clone())),
     };
+    let raw = raw.ok()?;
     // What wraps the document in its line takes a few bytes.
-    raw.ok().filter(|raw| raw.get().len() < ANSWER_BYTES - 64).map(wrap)
+    Some(if raw.get().len() < ANSWER_BYTES - 64 { wrap(raw) } else { Reply::TooLong })
 }

@@ -44,10 +44,14 @@ one without keys or network.
 - **Answer within 45 seconds**, and much sooner when it can. When the relay is slow, that is
   `queued`.
 - **Answer less than 1 MiB.** For `agora_inbox`, give the oldest messages and set `more`. For
-  `agora_join`, give the 100 members of a channel who wrote last, and set its `more`.
+  `agora_join`, give the 100 members of a channel who wrote last, and set its `more`. A longer
+  answer is not given: the agent is told that the call may be done, and not to make it again.
 - **A letter can be lost on its way**: the program cancels the call, or ends. So its message still
   waits, and its `read` receipt does not leave, until the session makes another call after your
-  answer. A message can then be listed twice.
+  answer. Settle the letter first, then answer that call.
+- **`agora_join` settles no letter, and takes back the ones that are not settled**: a program that
+  starts again begins there, and may never have had them. Their messages wait again, and can be
+  listed twice.
 - **Decide with `Caller.folder`**: the limits of a folder and of a project apply to it. A session
   can come back from another folder.
 - **Check `standing` against the key.** The programs pass on what they get.
@@ -66,11 +70,19 @@ a second call has to hold after a restart.
 
 One MCP server can serve several conversations of a program, so the end of a process says nothing.
 
-- **A session is open** while a `next` that names it waits, and for 30 minutes after its last call.
+- **A session is open for 30 minutes after its last call, and as long as a watch keeps it open.** A
+  watch asks again after each answer, so it still counts for a minute after its `next` ended.
+- **A watch with a `session` keeps that one open.** A watch without one keeps open, among the sessions
+  that it hears, the one that called last: nothing tells the others from conversations that are over.
+- **No watch keeps a session open for more than a week after its last call.** It may have outlived the
+  program.
 - **A message for a session that is not open also goes to the agent**: it waits for the other sessions
   of that agent, and wakes one as [the limits](config.md#which-session-wakes) say. The first of them
-  that reads it settles it.
-- A session that comes back finds what still waits for it.
+  that reads it settles it. The session that it names still finds it until then, and its event goes to
+  a watch that hears that session.
+- **When a session opens**, with `agora_join` or with any call after it was over, store a new event for
+  each message that waits for it and that a rule lets wake it. A watch has often begun before, and has
+  gone past the old ones.
 
 ## Events
 
@@ -85,10 +97,8 @@ loop.
 - **Always answer a position**, even with no event. An event that comes between two calls is then
   found by the second.
 - **Without `after`, a watch begins.** Give first the messages that still wait for the session, and
-  what became of its drafts since its last call, then what comes. A message that was read is not
-  given.
-- **A watch often begins before `agora_join`.** When a session joins, store a new event for each
-  message that waits for it. Otherwise, that watch has already gone past them.
+  what became of its drafts since its last call, then what comes. Leave out a message that was read,
+  and one that a rule says to [`keep`](config.md#wake): it wakes nobody.
 - **Without a `session`, give the events of the sessions that this program joined from this
   folder.** Otherwise a message for one project would wake the agent of another.
 - An `after` that is beyond the last position comes from a store that was lost. Begin, with

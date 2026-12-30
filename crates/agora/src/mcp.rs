@@ -5,6 +5,7 @@
 
 use crate::{
     link::{Broken, Link},
+    say::say,
     wire::REQUEST_BYTES,
 };
 use agora_contract::{
@@ -19,10 +20,7 @@ use serde_json::{
 use std::{
     collections::{BTreeMap, HashMap},
     io::{self, BufRead, Read, Write},
-    sync::{
-        Arc, Mutex, MutexGuard,
-        atomic::{AtomicBool, Ordering::Relaxed},
-    },
+    sync::{Arc, Mutex, MutexGuard},
     thread,
     time::Duration,
 };
@@ -388,9 +386,8 @@ impl Mcp {
                 _ = Self::give(&mut shared, &to, called);
             }
             drop(shared);
-            // After the answer: the error output may be closed, or nobody may read it.
             if let Some(line) = note {
-                tell(&line);
+                say(&format!("agora mcp: {line}"));
             }
         });
         if started.is_err() {
@@ -413,7 +410,7 @@ impl Mcp {
         let called = match self.link.ask(tool.name, arguments, PATIENCE) {
             Ok(Ok(document)) => match again(tool, document.get().as_bytes()) {
                 Some(document) => called(document, false),
-                None => said(format!("Agora gave an answer that cannot be read. {}", after(tool))),
+                None => said(format!("The answer of Agora cannot be read. {UNGIVEN}")),
             },
             Ok(Err(refusal)) => refused(&refusal),
             Err(Broken::Unreachable(e)) => {
@@ -429,19 +426,17 @@ impl Mcp {
                 said(format!("Agora stopped before it answered. {}", after(tool)))
             }
             Err(Broken::Failed(why)) => said(format!("Agora could not do it: {why}.")),
+            Err(Broken::TooLong) => {
+                said(format!("The answer of Agora is too long to be given. {UNGIVEN}"))
+            }
         };
         (called, note)
     }
 }
 
-/// One line at a time on the error output: when nobody reads it, the others are dropped.
-fn tell(line: &str) {
-    static BUSY: AtomicBool = AtomicBool::new(false);
-    if !BUSY.swap(true, Relaxed) {
-        _ = writeln!(io::stderr(), "agora mcp: {line}");
-        BUSY.store(false, Relaxed);
-    }
-}
+/// The same call would end the same way, and a second `agora_join` opens a second session.
+const UNGIVEN: &str = "What you asked for may be done already. Do not ask for it again: tell your \
+                       owner that Agora has a defect.";
 
 /// Which version this request speaks. After `initialize`, a request says nothing.
 fn version(meta: &Meta, legacy: bool) -> Result<(), Wrong> {

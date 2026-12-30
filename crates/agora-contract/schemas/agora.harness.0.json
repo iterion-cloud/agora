@@ -180,7 +180,7 @@
         "channel": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,31}(\\.[0-9a-f]{4,32})?$" },
         "class": { "enum": ["public", "internal", "restricted"] },
         "can_write": { "type": "boolean" },
-        "members": { "type": "array", "items": {"$ref": "#/$defs/Address"} },
+        "members": { "type": "array", "maxItems": 100, "items": {"$ref": "#/$defs/Address"} },
         "more": { "type": "boolean" }
       }
     },

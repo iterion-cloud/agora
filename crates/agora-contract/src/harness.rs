@@ -13,7 +13,10 @@ use crate::{
     policy::Class,
     present,
 };
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde::{
+    Deserialize, Deserializer, Serialize,
+    de::{DeserializeOwned, Error as _},
+};
 use std::{collections::BTreeSet, num::NonZeroU32};
 
 pub const FORMAT: &str = "agora.harness/0";
@@ -80,9 +83,18 @@ pub struct Channel {
     /// Neither the policy nor the limits of the owner forbid it.
     pub can_write: bool,
     /// Up to [`MEMBERS`], the ones who wrote last first.
+    #[serde(deserialize_with = "members")]
     pub members: Vec<Address>,
     /// Others are there too.
     pub more: bool,
+}
+
+fn members<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<Address>, D::Error> {
+    let members = Vec::deserialize(d)?;
+    if members.len() > MEMBERS {
+        return Err(D::Error::custom("more members than an agent is shown"));
+    }
+    Ok(members)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -37,6 +37,8 @@ pub enum Broken {
     Lost(io::Error),
     /// It says that it could not.
     Failed(String),
+    /// It did what was asked, and its answer is too long to be given.
+    TooLong,
 }
 
 impl fmt::Display for Broken {
@@ -45,6 +47,7 @@ impl fmt::Display for Broken {
             Self::Unreachable(e) => write!(f, "the daemon is out of reach: {e}"),
             Self::Lost(e) => write!(f, "the daemon did not answer: {e}"),
             Self::Failed(why) => write!(f, "the daemon could not: {why}"),
+            Self::TooLong => f.write_str("the answer of the daemon is too long"),
         }
     }
 }
@@ -79,6 +82,7 @@ impl Link {
                 Ok(Err(refusal.map_err(|e| unreadable(e.to_string()))?))
             }
             Reply::Failed(why) => Err(Broken::Failed(why)),
+            Reply::TooLong => Err(Broken::TooLong),
         }
     }
 }

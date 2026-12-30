@@ -273,7 +273,8 @@ fn a_refusal_or_a_failure_of_the_daemon_reaches_the_agent() {
     };
     assert!(read("fails").contains("its disk is full"));
     // It took effect all the same.
-    assert!(read("long").contains("may be done already"));
+    let long = read("long");
+    assert!(long.contains("too long") && long.contains("may be done already"), "{long}");
     assert!(read("panics").contains("stopped before it answered"));
     assert_eq!(mcp.call("agora_read", READ)["isError"], false);
 }

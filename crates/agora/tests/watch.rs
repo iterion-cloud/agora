@@ -134,16 +134,43 @@ fn it_says_when_the_daemon_stays_away() {
     assert_eq!(out, b"");
 }
 
+/// The error output is closed, or nobody reads it.
 #[test]
-fn it_goes_on_without_an_error_output() {
-    let home = Home::new();
-    let mut watch = watch(&home, &["--json"]);
-    drop(watch.child.stderr.take());
-    // It has tried by then, and had something to say.
-    std::thread::sleep(Duration::from_millis(500));
-    home.serve();
-    home.event(&note(1));
-    assert_eq!(number(&watch.line()), 1);
+fn it_goes_on_and_ends_when_nobody_hears_its_errors() {
+    for closed in [true, false] {
+        let home = Home::new();
+        let daemon = home.listen();
+        daemon.set_nonblocking(true).unwrap();
+        let mut watch = watch(&home, &["--json"]);
+        if closed {
+            drop(watch.child.stderr.take());
+        }
+        let reply = |reply: Value| {
+            let mut came = None;
+            until("a question", || {
+                came = daemon.accept().ok();
+                came.is_some()
+            });
+            let (mut stream, _) = came.unwrap();
+            stream.set_nonblocking(false).unwrap();
+            question(&stream);
+            stream.write_all(format!("{reply}\n").as_bytes()).unwrap();
+        };
+        // It says each time that it tries again: more than a pipe holds.
+        for position in 1..=9 {
+            reply(json!({"failed": "a".repeat(20_000)}));
+            reply(json!({"done": {"position": position}}));
+        }
+        reply(json!({"done": {"position": 10, "event": note(10)}}));
+        assert_eq!(number(&watch.line()), 10);
+        reply(json!({"refused": {"error": "unknown_session", "hint": "Call agora_join."}}));
+        let mut code = None;
+        until("its end", || {
+            code = watch.child.try_wait().unwrap();
+            code.is_some()
+        });
+        assert_eq!(code.unwrap().code(), Some(1));
+    }
 }
 
 /// It writes to a file, so no reader leaves.
@@ -153,7 +180,8 @@ fn it_ends_with_the_program_that_started_it() {
     let daemon = home.serve();
     let watch = home.agora(&["watch"]);
     let mut shell = Command::new("/bin/sh");
-    shell.args(["-c", "\"$0\" watch > lines & echo $!; read _"]).arg(watch.get_program());
+    let line = "\"$0\" watch > lines 2> errors & echo $!; read _";
+    shell.args(["-c", line]).arg(watch.get_program());
     shell.env_clear().env("HOME", home.path()).current_dir(home.path());
     let mut shell = shell.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
     let mut id = String::new();
@@ -164,6 +192,8 @@ fn it_ends_with_the_program_that_started_it() {
     drop(shell.stdin.take());
     shell.wait().unwrap();
     until("its end", || !runs());
+    let errors = std::fs::read_to_string(home.path().join("errors")).unwrap();
+    assert!(errors.contains("nothing wakes its session"), "{errors}");
 }
 
 /// The program that started it is gone, and no event comes to show it.

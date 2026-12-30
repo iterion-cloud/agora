@@ -2,6 +2,7 @@
 
 use crate::{
     link::{Broken, Link},
+    say::say,
     server::Heard,
     wire::{NEXT, Next, WAIT},
 };
@@ -68,8 +69,7 @@ impl Watch {
                 Ok(Err(refusal)) => return End::Refused(refusal),
                 Err(broken) => {
                     if away.is_none() {
-                        // Nobody may read it: that is no reason to stop.
-                        _ = writeln!(io::stderr(), "agora watch: {broken}. It tries again.");
+                        say(&format!("agora watch: {broken}. It tries again."));
                     }
                     if away.get_or_insert_with(Instant::now).elapsed() >= self.patience {
                         return End::Gone(broken);

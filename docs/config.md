@@ -83,7 +83,7 @@ an introduction never comes here.
 ### Which session wakes
 
 Only a session whose [limits](#limits) let the message in: its program, its folder, the
-channel. Among those that are open:
+channel. Among those that are [open](daemon.md#sessions):
 
 1. the one that the message names, when it names one;
 2. then by program: in the order of `prefer`, and the other programs after;

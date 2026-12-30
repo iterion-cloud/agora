@@ -62,6 +62,8 @@ pub(crate) enum Reply {
     Refused(Box<RawValue>),
     /// The daemon could not do it. In its own words.
     Failed(String),
+    /// It did what was asked, and its answer is longer than a program takes.
+    TooLong,
 }
 
 fn left(deadline: Instant) -> io::Result<Duration> {
