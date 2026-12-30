@@ -6,6 +6,8 @@
 
 A policy names its log, so the log comes first. Draw a request, write it down, and call `make`: the relay gives the same log for the same request, however often it is asked. Sign the [policy](policy.md) that names it, call `Identity::create`, then `Client::create` with the start of the log, `Chain::start`. **Look in the log first**: when it holds a change, there is a group already, and the members of another one could not read it. `let_in_by` then names this very device, until `know_who_let_in`.
 
+**Call `begin`, then `flush_one`, and read the log, before you let anyone in.** It signs a checkpoint, the first entry of the log. Whoever is on the access list can write, and the [first entry](daemon.md#what-surrounds-the-keepers) says whether a log is a channel. `take` answers `Pending` as long as the log is empty.
+
 ## What is stored
 
 The client locks the directory for its lifetime. Each operation reads a private working copy. A single AES-256-GCM record contains the MLS provider data, group policy and membership, requests to send, fetched entries, chain position and highest known number. The format, device and channel are authenticated.
@@ -115,7 +117,7 @@ Each step can be started again from the list, after a crash or after someone els
 | `Group(Mls(_))`, from `invite` | Two of these packages show the same key, so one of these devices copied the other. Invite them one at a time: `take` then refuses the package that shows a key of a member |
 | `NotTaken(device)` | Call `take` for that one first. It also comes after a change that the relay dated outside the life of a package |
 | `TooLarge` | Invite fewer devices at once. If one alone is too many, the group is too large for this relay |
-| `Pending` | Read on. After `consume` settled your change, call `welcome` first |
+| `Pending` | Read on. After `consume` settled your change, call `welcome` first. In an empty log, [`begin`](#opening-a-channel) |
 
 `asking` names the devices that posted a request to come in, and that the directory given does not revoke. Whether to let them in is for the [policy](policy.md) and the owner. Several members see the same request, so wait up to 10 seconds, drawn at random, before you `take`.
 

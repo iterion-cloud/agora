@@ -417,13 +417,13 @@ impl<'a> Keeper<'a> {
     }
 
     /// Answer the wishes that are granted, up to the first that is not. The log was read to its
-    /// end.
+    /// end, and no change waits.
     fn finish(&mut self) -> Result<(), Error> {
         while let Some(asked) = self.asked.first_mut() {
             let client = self.client.as_ref().ok_or(Error::Reopen)?;
             let look = |g: &Group| (g.members().collect::<BTreeSet<_>>(), g.policy().clone());
             let (members, rules) = client.group(look)?;
-            let (waits, owes) = (client.waiting_change()?.is_some(), client.owes_welcome()?);
+            let owes = client.owes_welcome()?;
             let (is_so, mute) = match &asked.wish {
                 Wish::Open(policy) | Wish::Rules(policy) => (rules.is(policy), None),
                 Wish::Remove(one) => (!members.contains(one), None),
@@ -441,7 +441,7 @@ impl<'a> Keeper<'a> {
                     return Ok(());
                 }
                 // Someone else may have undone since what the log has counted.
-                None if asked.counted && !is_owed || is_so && !waits => Ok(()),
+                None if asked.counted && !is_owed || is_so => Ok(()),
                 None => return Ok(()),
             };
             self.asked.remove(0).end(how);
@@ -450,7 +450,10 @@ impl<'a> Keeper<'a> {
     }
     /// Make the change that the oldest wish asks for, unless one waits.
     fn grant(&mut self, t: &impl Transport, snapshot: Snapshot<'_>) -> Result<(), Halt> {
-        let id = identity(self.machine);
+        let (id, client) = (identity(self.machine), self.client.as_ref().ok_or(Error::Reopen)?);
+        if client.waiting_change()?.is_some() {
+            return Ok(());
+        }
         loop {
             self.finish()?;
             let Some(Asked { wish, tries, counted, .. }) = self.asked.first() else {
@@ -458,7 +461,8 @@ impl<'a> Keeper<'a> {
             };
             let (wish, tries, counted) = (wish.clone(), *tries, *counted);
             let client = self.client.as_mut().ok_or(Error::Reopen)?;
-            if counted || client.waiting_change()?.is_some() {
+            let is_empty = client.position()?.number == Number::default();
+            if counted || is_empty {
                 return Ok(());
             }
             let made = match &wish {
@@ -581,6 +585,7 @@ impl<'a> Keeper<'a> {
         let client = self.client.as_mut().ok_or(Error::Reopen)?;
         // Nobody else can make it, and those it lets in cannot read before.
         client.welcome(&id, snapshot)?;
+        client.begin(&id, snapshot)?;
         let look = |g: &Group| (g.unannounced(&id, snapshot), g.shut_out().next());
         let (line, shut_out) = client.group(look)?;
         // A device that is out has nothing else to say.

@@ -586,8 +586,13 @@ impl<T: Relay> Door<'_, '_, T> {
         let (id, p) = (identity(machine), Provider::default());
         let group = id.create(&p, log, Snapshot::last(&ledger)?, policy)?;
         let audience = audience(group.policy().policy.class);
-        if !logs(relay, id.device)?.iter().any(|one| one.log == *log && one.audience == audience) {
+        let mut logs = logs(relay, id.device)?.into_iter();
+        let Some(one) = logs.find(|one| one.log == *log && one.audience == audience) else {
             return Err(group::Error::Rejected(Rejected::Class).into());
+        };
+        if !self.is_channel(&one)? && self.channels.contains_key(log) {
+            // The deposit of a newcomer: nobody would look for a channel there.
+            return Err(Error::Exists.into());
         }
         // Whoever came in by this group would be apart from those of the other one.
         let has_group = |slot: &Slot| match slot {

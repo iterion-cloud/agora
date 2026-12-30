@@ -91,9 +91,9 @@ fn restart(host: &mut Host, link: &Link) {
     host.read(link);
 }
 
-/// Its log is empty: nothing can be cited yet.
+/// Whoever is let in the log could write its first entry, and have it taken for another log.
 #[test]
-fn the_first_change_of_a_channel_can_be_an_invitation() {
+fn nobody_reads_a_log_before_its_first_entry() {
     let crowd = Crowd::new();
     let g = &crowd.g;
     let (log, chain, p, group) = made(g, Class::Internal);
@@ -102,13 +102,28 @@ fn the_first_change_of_a_channel_can_be_an_invitation() {
     let carol = Newcomer::new(&crowd, CAROL);
     let to = [carol.publish().id.device.clone()];
     alice.read(&link);
+    let mut begin = |alice: &mut Host| {
+        let at = pair::now(&g.ledger);
+        alice.client().begin(&crowd.id(0), at).unwrap()
+    };
+    let first = begin(&mut alice);
+    assert!(first.is_some() && first == begin(&mut alice));
+    assert!(matches!(alice.take(&link, &to[0]), Err(Error::Pending)));
+    assert_eq!((role(g, &log, "account-4"), carol.left()), (None, 1));
+    alice.flush(&link);
+    assert_eq!(alice.read(&link).1, ["checkpoint"]);
+    assert_eq!(begin(&mut alice), None);
     alice.take(&link, &to[0]).unwrap();
     alice.invite(&to).unwrap();
     alice.flush(&link);
     assert_eq!(alice.read(&link).1, ["change"]);
+    assert!(alice.client().owes_welcome().unwrap());
     alice.welcome().unwrap().unwrap();
     alice.queue(b"hello").unwrap();
     alice.flush(&link);
+    assert!(alice.client().owes_welcome().unwrap());
+    alice.read(&link);
+    assert!(!alice.client().owes_welcome().unwrap());
     assert_eq!(carol.enter(&log).unwrap(), [b"hello"]);
 }
 

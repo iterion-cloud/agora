@@ -246,9 +246,13 @@ would undo that. One channel makes one change at a time, in the order of the que
   last one in a channel stays there.
 - **Only the device that let someone in can make the welcome.** Stopped in between, it makes it at its
   next start, without being asked.
+- **Whoever opens a channel writes its first entry before anyone else can read the log**, a signed
+  [checkpoint](frame.md#what-each-kind-holds). An account on the access list can write too: a guest who came
+  first could have the log taken for the deposit of a newcomer. After a crash, nobody is let in before the
+  log shows that entry.
 - A log that was made and never opened stays empty, and is no channel for anyone.
-- `Open` looks in the log first, and refuses one where a change was posted: two groups in one log could not
-  read each other.
+- `Open` looks in the log first, and refuses the deposit of a newcomer, and one where a change was posted:
+  two groups in one log could not read each other.
 - Two programs of one owner are two devices, each with its folder. When both ask for a change at once, one
   of them is second and makes its own again.
 

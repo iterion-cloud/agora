@@ -18,7 +18,7 @@ use agora_contract::{
     directory::Target,
     ids::{DeviceId, LogId},
     policy::{Class, InForce, Policy, Rejected, Writers},
-    relay::{Kind, Page, Slot},
+    relay::{Chain, Kind, Page, Slot},
 };
 use agora_core::{directory::By, group, ids};
 use bench::{
@@ -355,6 +355,24 @@ fn whoever_would_read_nothing_is_let_in_again_or_named() {
 }
 
 #[test]
+fn a_wish_waits_for_the_change_that_the_group_needs() {
+    let four = Four::new();
+    let [mut alice, _] = four.inside();
+    let [agent, carol] = [2, 3].map(|who| four.outside(who));
+    // An invitation that a restart forgot. The welcome is for nobody, and Carol has to go out.
+    let to = [agent.device().clone(), carol.device().clone()];
+    alice.keeper.as_mut().unwrap().invite(&alice.way, &to).unwrap().unwrap();
+    alice.turn();
+    revoke(&four.crowd.g, agent.device());
+    let renamed = next(&four.crowd.g, &rules(&mut alice), rename);
+    let answered = ask(&mut alice, Wish::Rules(renamed));
+    (0..6).for_each(|_| _ = alice.later());
+    granted(&answered);
+    let book = alice.desk.book();
+    assert!(book.name == "renamed" && to.iter().all(|one| !book.members.contains(one)));
+}
+
+#[test]
 fn a_wish_is_told_when_the_channel_cannot_go_on() {
     let four = Four::new();
     let [mut alice, mut bob] = four.inside();
@@ -390,6 +408,14 @@ fn a_wish_is_told_when_the_channel_cannot_go_on() {
     bob.way.heal();
     assert_eq!(bob.settle(), Next::Stop);
     assert_eq!(stops(&his), "this device was removed from this channel");
+    // Nobody grants what a device wanted before it was revoked, signed or not.
+    alice.way.refuse(entries, 429, "rate_exceeded");
+    let hers = invite(&mut alice, &[&carol]);
+    alice.settle();
+    assert!(told(&hers).is_none());
+    revoke(&four.crowd.g, alice.device());
+    assert_eq!(alice.settle(), Next::Stop);
+    assert_eq!(stops(&hers), "this device was revoked");
 }
 
 /// What comes within the time that a test leaves.
@@ -452,8 +478,7 @@ fn an_owner_opens_a_home_then_a_channel() {
                     first_agent.news(&home);
                     agent.desk.of(&home).book().is_over()
                 });
-                let all = [Kind::Change, Kind::Welcome, Kind::Change, Kind::Change];
-                assert_eq!(kinds(g, &home), all);
+                assert_eq!(kinds(g, &home), WHOLE);
 
                 let log = wait(c.make(&request(), Class::Internal)).unwrap();
                 assert_ne!(log, home);
@@ -489,6 +514,12 @@ fn a_channel_opens_only_in_a_log_of_its_own() {
         assert!(exists(open(&elsewhere, first(g, &elsewhere, |_| ()))));
         assert_eq!(kinds(g, &elsewhere), [Kind::Change, Kind::Welcome]);
 
+        let deposit = wait(c.make(&request(), Class::Internal)).unwrap();
+        let start = Chain::start(&deposit).position();
+        let join = g.world.append(Kind::Join, start, b"{}".to_vec().try_into().unwrap());
+        g.world.post(&g.admin.id, &deposit, &join).unwrap();
+        assert!(exists(open(&deposit, first(g, &deposit, |_| ()))));
+
         let public = wait(c.make(&request(), Class::Public)).unwrap();
         let done = open(&public, first(g, &public, |_| ()));
         assert_rule(done.unwrap_err(), Rejected::Class);
@@ -523,7 +554,7 @@ fn a_channel_opens_only_in_a_log_of_its_own() {
         let again = first(g, &public, |policy| policy.class = Class::Public);
         assert_ne!(again, policy);
         open(&public, again).unwrap();
-        assert_eq!(kinds(g, &public), []);
+        assert!(kinds(g, &public).iter().all(|kind| *kind == Kind::Checkpoint));
     });
 }
 
@@ -583,9 +614,12 @@ struct Notebook {
     step: usize,
     rules: Option<Vec<u8>>,
 }
-/// Each write to the relay, before it has it and after: the log, two packages, two accounts,
-/// then the change, the welcome, the rules and the removal.
-const WRITES: u64 = 9;
+/// A channel that is opened, where devices are let in, that has new rules, then one device less.
+const WHOLE: [Kind; 5] =
+    [Kind::Checkpoint, Kind::Change, Kind::Welcome, Kind::Change, Kind::Change];
+/// Each write to the relay, before it has it and after: the log, its first entry, two packages,
+/// two accounts, then the change, the welcome, the rules and the removal.
+const WRITES: u64 = 10;
 #[test]
 fn a_crash_at_any_write_loses_and_doubles_nothing() {
     pair::histories(2 * WRITES + 1, |seed| interrupted(seed - 1));
@@ -610,6 +644,12 @@ fn interrupted(n: u64) {
         let done = page.run(|c| all(&page, c, g, &asked, &mut note, [&agent, &carol]));
         // The next process finds the relay.
         page.line.away.store(false, Relaxed);
+        // A guest writes as soon as it can, to have this log taken for the deposit of a newcomer.
+        if let Some(log) = &note.log {
+            let first = Chain::start(log).position();
+            let join = g.world.append(Kind::Join, first, b"{}".to_vec().try_into().unwrap());
+            _ = g.world.post(&agent, log, &join);
+        }
         if done.is_some() {
             break;
         }
@@ -617,7 +657,10 @@ fn interrupted(n: u64) {
     }
     assert_eq!(lives, 1 + usize::from(dies), "at {n}");
     let log = note.log.unwrap();
-    assert_eq!(kinds(g, &log), [Kind::Change, Kind::Welcome, Kind::Change, Kind::Change]);
+    let mut all = kinds(g, &log);
+    assert_eq!(all[0], Kind::Checkpoint, "at {n}");
+    all.retain(|kind| *kind != Kind::Join);
+    assert_eq!(all, WHOLE, "at {n}");
     assert_eq!(logs(&page.direct(), &page.setup.device).unwrap().len(), 1);
     let me = &page.setup.device;
     assert!(page.desk.of(&log).book().entered.iter().all(|by| by == me));
