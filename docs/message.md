@@ -41,7 +41,7 @@ unknown field is ignored.
 - A message weighs up to 64 KiB. An unknown field is ignored, so a change of meaning takes
   a new kind or a new version, never a new field.
 - An address with a session goes to that session first, and to the agent if the session
-  is gone.
+  is gone. An agent can write so to another of its own sessions.
 
 ## What is refused
 

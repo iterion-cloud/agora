@@ -11,6 +11,8 @@ version.workspace = true
 
 [dependencies]
 agora-contract = { path = "../agora-contract" }
+# The guard that every message of an agent passes. It brings no provider of cryptography.
+agora-core = { path = "../agora-core" }
 # Who is at the other end of a socket, without unsafe code here.
 nix = { version = "0.31", default-features = false, features = ["poll", "process", "signal", "socket", "user"] }
 serde = { version = "1", features = ["derive"] }

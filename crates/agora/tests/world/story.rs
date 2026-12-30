@@ -1,0 +1,1012 @@
+//! Stories at random. The rules of the pages are written here a second time, from what
+//! happened in the logs, and looked at each time something is given to a keeper, and at the
+//! end, once every obstacle is gone.
+
+use super::world::*;
+use agora::server::Fault;
+use agora_contract::{
+    claims::{Claims, Holder},
+    harness::{Error, Held, Outcome},
+    ids::{LogId, MessageId, PersonId, Session},
+    message::{Address, Claim, Content, Message, Receipt, Reference, Scope, State},
+    policy::{Class, Writers},
+};
+use serde_json::{Value, json};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::atomic::{AtomicU64, Ordering::Relaxed},
+};
+
+type People = BTreeSet<PersonId>;
+
+/// One file of the owner, as the rules below read it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Wants {
+    asks: bool,
+    always: bool,
+    /// Nothing may be sent in the room.
+    never: bool,
+    per_hour: usize,
+}
+impl Wants {
+    const FREE: Self = Self { asks: false, always: false, never: false, per_hour: 3600 };
+    const ALL: [Self; 5] = [
+        Self::FREE,
+        Self { asks: true, ..Self::FREE },
+        Self { asks: true, per_hour: 3, ..Self::FREE },
+        Self { always: true, ..Self::FREE },
+        Self { never: true, asks: true, ..Self::FREE },
+    ];
+    fn file(self) -> Value {
+        let ask = ["wider_audience", "first_contact", "secret"];
+        let ask = if self.asks { &ask[..] } else { &[] };
+        let send = if self.always { "ask" } else { "freely" };
+        let room = if self.never { json!({"send": "never"}) } else { json!({}) };
+        json!({"preset": "autonomous", "limits": {
+            "default": {"ask": ask, "send": send, "per_hour": self.per_hour},
+            "channels": {"room": room}}})
+    }
+}
+
+/// What a session gave to send.
+struct Text {
+    session: Session,
+    project: usize,
+    channel: usize,
+    n: u64,
+    is_secret: bool,
+    to: Vec<PersonId>,
+    /// The channels that its project had read then.
+    knew: BTreeSet<usize>,
+    /// Every reason to ask that there was, since it was given.
+    reasons: BTreeSet<Held>,
+    declined: bool,
+}
+
+/// A draft, as the home has it.
+#[derive(Clone)]
+struct Asked {
+    why: Vec<Held>,
+    sources: Vec<usize>,
+    channel: usize,
+    /// How far the channel of the message was read when the draft was written, at the latest.
+    seen: u64,
+    /// The time of the approval that counts, and how far it goes.
+    approved: Option<(u64, Scope)>,
+    /// The last decision of the home when it was written.
+    decided: u64,
+    is_answered: bool,
+}
+
+/// What this machine read, and what follows from it.
+#[derive(Default)]
+struct Pages {
+    read: BTreeMap<usize, u64>,
+    /// The configuration in force, with the entry of the last decision.
+    wants: Option<Wants>,
+    decided: u64,
+    is_stopped: bool,
+    is_halted: bool,
+    /// By the entry that holds it.
+    files: BTreeMap<u64, (Wants, u64, bool)>,
+    /// Which project read what: the people who had it, and the strictest class since.
+    had: Vec<(usize, usize, People, bool)>,
+    contacts: BTreeSet<PersonId>,
+    wrote_in: BTreeSet<usize>,
+    texts: BTreeMap<String, Text>,
+    asked: BTreeMap<MessageId, Asked>,
+    /// When something of the agent was given to the keeper of a channel, by its text, or by the
+    /// identifier of a claim.
+    left: BTreeMap<(usize, String), u64>,
+    /// Who has the letter of which message.
+    got: BTreeMap<(usize, u64), Session>,
+    called: BTreeMap<Session, u64>,
+    /// The messages that came while this device was out.
+    missed: BTreeSet<(usize, u64)>,
+    /// When someone came in a channel, the last time.
+    joined: BTreeMap<(usize, PersonId), u64>,
+}
+
+struct Story {
+    world: World,
+    pages: Pages,
+    sessions: Vec<Session>,
+    said: Vec<String>,
+    count: usize,
+    /// A note that was given up can come after what took its place.
+    has_ghosts: bool,
+    /// The channels that this device was put out of, once at least.
+    was_out: BTreeSet<usize>,
+}
+
+fn person(one: usize) -> PersonId {
+    owner(one).person().clone()
+}
+fn people(line: &Line) -> People {
+    line.members.iter().map(|one| person(*one)).collect()
+}
+
+impl Story {
+    fn new(seed: u64) -> Self {
+        let mut world = World::new(seed);
+        world.breaks = [0, 40, 12][seed as usize % 3];
+        let has_ghosts = seed % 2 == 1;
+        world.keeps_limbo = has_ghosts;
+        let pages = Pages { is_stopped: true, ..Pages::default() };
+        Self {
+            world,
+            pages,
+            sessions: vec![],
+            said: vec![format!("seed {seed}")],
+            count: 0,
+            has_ghosts,
+            was_out: BTreeSet::new(),
+        }
+    }
+    fn why(&self) -> String {
+        self.said.join("\n")
+    }
+    fn line(&self, c: usize) -> &Line {
+        &self.world.logs[c].lines[self.pages.read[&c] as usize - 1]
+    }
+
+    /// Whether nobody but the owner and the agent is in the home.
+    fn is_closed(&self) -> bool {
+        self.pages.read.contains_key(&HOME) && !self.line(HOME).members.contains(&INTRUDER)
+    }
+    fn is_stopped(&self) -> bool {
+        self.pages.is_stopped || self.pages.is_halted || !self.is_closed()
+    }
+
+    // What the machine learns.
+
+    fn came(&mut self, c: usize, at: u64) {
+        if self.pages.read.get(&c).is_some_and(|read| at <= *read) {
+            return;
+        }
+        let line = self.world.logs[c].lines[at as usize - 1].clone();
+        // After a hole, nobody knows who was there meanwhile.
+        let last = self.pages.read.get(&c).copied().unwrap_or(0);
+        self.pages.missed.extend((last + 1..at).map(|at| (c, at)));
+        let before =
+            (at > 1 && last + 1 == at).then(|| self.world.logs[c].lines[at as usize - 2].clone());
+        self.pages.read.insert(c, at);
+        let was = before.as_ref().map(people).unwrap_or_default();
+        for one in people(&line).difference(&was) {
+            self.pages.joined.insert((c, one.clone()), at);
+        }
+        if line.policy.class == Class::Restricted {
+            let had = self.pages.had.iter_mut().filter(|(_, channel, ..)| *channel == c);
+            had.for_each(|(.., restricted)| *restricted = true);
+        }
+        if c == HOME {
+            let came = before
+                .is_none_or(|before| line.members.iter().any(|one| !before.members.contains(one)));
+            if came {
+                self.pages.decided = at;
+            }
+            self.home(at, &line);
+        }
+        self.look();
+    }
+
+    fn home(&mut self, at: u64, line: &Line) {
+        let (author, bytes) = match &line.put {
+            Put::Note(author, bytes) => (*author, bytes),
+            Put::Mine(_, bytes) => (ME, bytes),
+            _ => return,
+        };
+        let message = Message::read(bytes, &identity(author)).unwrap();
+        let mut before = self.world.logs[HOME].messages().into_iter();
+        if before.any(|(n, by, one)| n < at && one.id == message.id && by == author) {
+            return;
+        }
+        match message.content {
+            Content::Stop => {
+                (self.pages.is_stopped, self.pages.decided) = (true, at);
+                self.pages.is_halted &= author != ME;
+            }
+            Content::Configuration(_) => {
+                let (wants, after, is_signed) = self.pages.files[&at];
+                if is_signed && after >= self.pages.decided && self.is_closed() {
+                    self.pages.wants = Some(wants);
+                    (self.pages.is_stopped, self.pages.decided) = (false, at);
+                }
+            }
+            Content::Approval(approval) if self.is_closed() => {
+                let is_signed = message.text == "Yes.";
+                if let Some(asked) = self.pages.asked.get_mut(&approval.of.id)
+                    && !asked.is_answered
+                    && is_signed
+                {
+                    (asked.is_answered, asked.approved) = (true, Some((line.time, approval.scope)));
+                }
+            }
+            Content::Decline(decline) if self.is_closed() => {
+                let of = decline.of.id;
+                if let Some(asked) = self.pages.asked.get_mut(&of).filter(|one| !one.is_answered) {
+                    asked.is_answered = true;
+                    let drafts = self.world.drafts();
+                    let text = &drafts.iter().find(|(_, draft, _)| draft.id == of).unwrap().1.text;
+                    // Another draft may have taken its place.
+                    let text = self.pages.texts.get_mut(text).unwrap();
+                    let outcome = self.world.book.outcome(&text.session, text.n);
+                    text.declined |= matches!(outcome, Some(Outcome::Declined { .. }));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    // What the pages ask.
+
+    fn sources(&self, project: usize, c: usize) -> BTreeSet<usize> {
+        let line = self.line(c);
+        let present = people(line);
+        let had = self.pages.had.iter().filter(|(of, ..)| *of == project);
+        let wider = had.filter(|(_, _, had, restricted)| {
+            line.policy.class == Class::Public || (*restricted && !present.is_subset(had))
+        });
+        wider.map(|(_, channel, ..)| *channel).collect()
+    }
+    fn reasons(&self, text: &Text) -> BTreeSet<Held> {
+        let wants = self.pages.wants.unwrap_or(Wants::FREE);
+        let mut reasons = BTreeSet::new();
+        let to = if text.to.is_empty() {
+            people(self.line(text.channel)).into_iter().collect()
+        } else {
+            text.to.clone()
+        };
+        if wants.asks {
+            if !self.sources(text.project, text.channel).is_empty() {
+                reasons.insert(Held::WiderAudience);
+            }
+            let is_new = !self.pages.wrote_in.contains(&text.channel)
+                || to.iter().any(|one| !self.pages.contacts.contains(one));
+            if is_new {
+                reasons.insert(Held::FirstContact);
+            }
+            if text.is_secret {
+                reasons.insert(Held::Secret);
+            }
+        }
+        if wants.always {
+            reasons.insert(Held::Always);
+        }
+        reasons
+    }
+    /// Notes what holds each text now.
+    fn look(&mut self) {
+        let known = |c: &usize| self.pages.read.contains_key(c);
+        let now: Vec<_> = self
+            .pages
+            .texts
+            .iter()
+            .filter(|(_, text)| known(&text.channel))
+            .map(|(name, text)| (name.clone(), self.reasons(text)))
+            .collect();
+        for (name, reasons) in now {
+            self.pages.texts.get_mut(&name).unwrap().reasons.extend(reasons);
+        }
+    }
+
+    /// Nobody came in since this entry.
+    fn is_same(&self, c: usize, seen: u64) -> bool {
+        let present = people(self.line(c));
+        present.iter().all(|one| self.pages.joined[&(c, one.clone())] <= seen)
+    }
+
+    /// The keeper of this channel is given these bytes, to encrypt for those who are there.
+    fn writes(&mut self, c: usize, bytes: &[u8]) {
+        let message = Message::read(bytes, &identity(ME)).unwrap();
+        let why = format!("{} in {}\n{}", message.text, NAMES[c], self.why());
+        if message.content == Content::Stop {
+            assert!(self.pages.is_halted, "nobody asked for a stop: {why}");
+            return;
+        }
+        assert!(!self.is_stopped(), "a stopped agent writes: {why}");
+        assert_eq!(self.line(c).policy.writers, Writers::Everyone, "it may not write: {why}");
+        let wants = self.pages.wants.expect("it is not stopped");
+        let now = self.world.now();
+        match &message.content {
+            Content::Draft(body) => {
+                assert_eq!(c, HOME, "{why}");
+                let text = &self.pages.texts[&message.text];
+                assert_eq!(Some(&text.session), message.session.as_ref());
+                assert!(!text.declined, "{why}");
+                let channel =
+                    self.world.logs.iter().position(|log| log.id == body.channel).unwrap();
+                assert_eq!(channel, text.channel);
+                for reason in body.why.iter() {
+                    assert!(text.reasons.contains(reason), "{reason:?} is no reason: {why}");
+                }
+                let of = |log: &LogId| self.world.logs.iter().position(|it| it.id == *log).unwrap();
+                let asked = Asked {
+                    why: body.why.to_vec(),
+                    sources: body.sources.iter().map(of).collect(),
+                    channel,
+                    seen: self.pages.read[&channel],
+                    approved: None,
+                    decided: self.pages.decided,
+                    is_answered: false,
+                };
+                self.pages.asked.entry(message.id.clone()).or_insert(asked);
+                return;
+            }
+            Content::Note | Content::Question | Content::Action => {
+                assert!(!(wants.never && c == ROOM), "`never`: {why}");
+                let text = &self.pages.texts[&message.text];
+                assert_eq!((text.channel, Some(&text.session)), (c, message.session.as_ref()));
+                assert!(!text.declined, "it was declined: {why}");
+                let left = self.pages.left.iter();
+                let left = left.filter(|((channel, id), at)| {
+                    *channel == c && *id != message.text && now - **at < HOUR
+                });
+                assert!(left.count() < wants.per_hour, "too many in an hour: {why}");
+                let reasons = self.reasons(text);
+                if !reasons.is_empty() {
+                    self.is_agreed(&message, &reasons, &why);
+                }
+                let to = text.to.clone();
+                let to =
+                    if to.is_empty() { people(self.line(c)).into_iter().collect() } else { to };
+                self.pages.contacts.extend(to);
+                self.pages.wrote_in.insert(c);
+            }
+            Content::Claim(_) => {
+                assert!(!(wants.never && c == ROOM), "`never`: {why}");
+            }
+            Content::Receipt(_) => {
+                assert!(!(wants.never && c == ROOM), "`never`: {why}");
+                return;
+            }
+            Content::Introduction(who) => {
+                if who.role.is_some() && (wants.asks || wants.always) {
+                    // Its words are those of an agent.
+                    let project = self.project(message.session.as_ref().unwrap());
+                    assert!(!wants.always, "{why}");
+                    let sources = self.sources(project, c);
+                    assert!(sources.is_empty() || self.has_day(c, &sources), "{why}");
+                }
+                return;
+            }
+            other => panic!("{other:?}: {why}"),
+        }
+        let is_claim = matches!(message.content, Content::Claim(_));
+        let name = if is_claim { message.id.to_string() } else { message.text.clone() };
+        self.pages.left.insert((c, name), now);
+        self.look();
+    }
+
+    fn has_day(&self, c: usize, sources: &BTreeSet<usize>) -> bool {
+        let now = self.world.now();
+        self.pages.asked.values().any(|asked| {
+            let is_day = |(at, scope)| scope == Scope::Day && (at..at + DAY).contains(&now);
+            asked.channel == c
+                && asked.approved.is_some_and(is_day)
+                && sources.iter().all(|one| asked.sources.contains(one))
+                && asked.decided == self.pages.decided
+                && self.is_same(c, asked.seen)
+        })
+    }
+
+    /// The owner let this one go, or all of this kind for a day.
+    fn is_agreed(&self, message: &Message, reasons: &BTreeSet<Held>, why: &str) {
+        let text = &self.pages.texts[&message.text];
+        let c = text.channel;
+        let sources = self.sources(text.project, c);
+        let by_day = |one: &Held| *one == Held::WiderAudience && self.has_day(c, &sources);
+        let Some(asked) = self.pages.asked.get(&message.id) else {
+            let is_let = reasons.iter().all(by_day);
+            assert!(is_let, "the owner was not asked, for {reasons:?} and {sources:?}: {why}");
+            return;
+        };
+        assert!(asked.approved.is_some(), "nobody approved it: {why}");
+        // What was read after a text was written is no source of it.
+        let is_source =
+            |source: &&usize| asked.sources.contains(source) || text.knew.contains(source);
+        let sources: Vec<_> = sources.iter().filter(is_source).collect();
+        let is_left = |one: &&Held| **one != Held::WiderAudience || !sources.is_empty();
+        let mut left = reasons.iter().filter(|one| !by_day(one)).filter(is_left).peekable();
+        if left.peek().is_some() {
+            assert!(self.is_same(c, asked.seen), "someone came in since: {why}");
+        }
+        for one in left {
+            let is_seen = match one {
+                Held::WiderAudience => sources.iter().all(|one| asked.sources.contains(one)),
+                other => asked.why.contains(other),
+            };
+            assert!(is_seen, "{one:?} is another reason: {why}");
+        }
+    }
+
+    fn project(&self, session: &Session) -> usize {
+        usize::from(!session.as_str().starts_with('a'))
+    }
+
+    /// What the keepers did since the last time.
+    fn follows(&mut self) {
+        for did in std::mem::take(&mut self.world.did) {
+            match did {
+                Did::Came(c, at) => self.came(c, at),
+                Did::Write(c, bytes) => self.writes(c, &bytes),
+            }
+        }
+        assert_eq!(self.world.book.is_stopped(), self.is_stopped(), "{}", self.why());
+    }
+
+    fn turn(&mut self) {
+        let world = &self.world;
+        let busy = |(log, keeper): (&Log, &Keeper)| {
+            keeper.stirred || (!world.is_away && !keeper.is_out && keeper.read < log.lines.len())
+        };
+        let busy: Vec<_> = world
+            .logs
+            .iter()
+            .zip(&world.keepers)
+            .enumerate()
+            .filter(|(_, it)| busy(*it))
+            .map(|(c, _)| c)
+            .collect();
+        if !busy.is_empty() {
+            let c = busy[self.world.dice.roll(busy.len())];
+            self.world.turn(c);
+        }
+        self.follows();
+    }
+
+    // What everyone does.
+
+    fn step(&mut self) {
+        let what = self.world.dice.roll(30);
+        self.world.later(1);
+        let said = match what {
+            0..=5 => self.writes_text(),
+            6 | 7 => self.reads_letter(),
+            8 => self.works(),
+            9..=12 => self.others_write(),
+            13 | 14 => self.owner_answers(),
+            15 | 16 => self.owner_confirms(),
+            17 if self.world.dice.chance(2) => {
+                let one = [OWNER, TWIN][self.world.dice.roll(2)];
+                self.world.says(HOME, one, Content::Stop, "Stop.", vec![]);
+                format!("{one} stops the agent")
+            }
+            18 if self.world.dice.chance(4) => {
+                self.world.act(|book, given| book.halt(given));
+                self.pages.is_halted |= self.pages.read.contains_key(&HOME);
+                self.follows();
+                "the agent is stopped on this machine".into()
+            }
+            19 | 20 => {
+                let moved = self.someone_moves();
+                if self.world.dice.chance(2) {
+                    return self.breaks_after(moved);
+                }
+                moved
+            }
+            21 => {
+                self.world.is_away = !self.world.is_away;
+                self.world.keepers.iter_mut().for_each(|keeper| keeper.stirred = true);
+                format!("the relay is away: {}", self.world.is_away)
+            }
+            22 => {
+                self.world.restart();
+                "the daemon starts again".into()
+            }
+            23 => {
+                let time = [MINUTE, 20 * MINUTE, HOUR, DAY][self.world.dice.roll(4)];
+                self.world.later(time);
+                self.world.keepers.iter_mut().for_each(|keeper| keeper.stirred = true);
+                format!("{time} s pass")
+            }
+            24 => {
+                if self.world.limbo.is_empty() {
+                    return;
+                }
+                let i = self.world.dice.roll(self.world.limbo.len());
+                let (c, request, bytes, epoch) = self.world.limbo.remove(i);
+                self.world.lands(c, request, bytes, epoch);
+                format!("a note that was given up lands in {}", NAMES[c])
+            }
+            25 => self.looks(),
+            26 => self.goes_out(),
+            _ => {
+                (0..4).for_each(|_| self.turn());
+                "the keepers work".into()
+            }
+        };
+        self.said.push(format!("{} {said}", self.world.now() - START));
+        self.follows();
+        if self.world.dice.chance(2) {
+            self.turn();
+        }
+    }
+
+    fn session(&mut self) -> Session {
+        if self.sessions.len() < 3 {
+            let topic = ["a", "a-2", "b"][self.sessions.len()];
+            let session = self.world.join(topic, &format!("/work/{}", &topic[..1]));
+            self.sessions.push(session);
+        }
+        let session = self.sessions[self.world.dice.roll(self.sessions.len())].clone();
+        self.pages.called.insert(session.clone(), self.world.now());
+        session
+    }
+
+    fn writes_text(&mut self) -> String {
+        let session = self.session();
+        let channel = [ROOM, ROOM, VAULT, SQUARE][self.world.dice.roll(4)];
+        self.count += 1;
+        let is_secret = self.world.dice.chance(6);
+        let key = if is_secret { format!(" ghp_{}", "a1B2c3".repeat(6)) } else { String::new() };
+        let text = format!("text {}{key}", self.count);
+        let mut send = json!({"channel": NAMES[channel], "text": text});
+        send["kind"] = ["note", "question", "action"][self.world.dice.roll(3)].into();
+        let has_key = self.world.dice.chance(2);
+        if has_key {
+            send["key"] = format!("k{}", self.count).into();
+        }
+        let mut to = vec![];
+        if self.world.dice.chance(3) {
+            // Every identifier here starts alike: a name takes all of it.
+            send["to"] = json!([person(OTHER)]);
+            to.push(person(OTHER));
+        }
+        let sent = self.world.sends(&session, send.clone());
+        let n = match sent {
+            Ok(n) => n,
+            Err(Fault::Refused(refusal)) => {
+                let wants = self.pages.wants;
+                let expected = match refusal.error {
+                    Error::Stopped => self.is_stopped(),
+                    Error::UnknownChannel => !self.world.is_in(channel),
+                    Error::NotAllowed => {
+                        wants.is_some_and(|wants| {
+                            (wants.never && channel == ROOM) || wants.per_hour == 3
+                        }) || self.line(channel).policy.writers != Writers::Everyone
+                    }
+                    _ => false,
+                };
+                assert!(expected, "{refusal:?}\n{}", self.why());
+                return format!("{session} may not write {text:?}: {:?}", refusal.error);
+            }
+            Err(e) => panic!("{e:?}"),
+        };
+        assert!(!self.is_stopped(), "{}", self.why());
+        if has_key {
+            assert_eq!(self.world.sends(&session, send.clone()).unwrap(), n);
+            send["text"] = "something else".into();
+            assert_eq!(error(self.world.sends(&session, send)), Error::KeyUsed);
+        }
+        let project = self.project(&session);
+        let reasons = BTreeSet::new();
+        let knew = self.pages.had.iter().filter(|(of, ..)| *of == project);
+        let knew = knew.map(|(_, c, ..)| *c).collect();
+        let written = Text {
+            session: session.clone(),
+            project,
+            channel,
+            n,
+            is_secret,
+            to,
+            knew,
+            reasons,
+            declined: false,
+        };
+        self.pages.texts.insert(text.clone(), written);
+        self.look();
+        format!("{session} writes {text:?} in {}", NAMES[channel])
+    }
+
+    fn reads_letter(&mut self) -> String {
+        let session = self.session();
+        let waiting = self.world.inbox(&session);
+        // What waits is what others wrote, for all or for this agent, and that nobody has.
+        let mut expected = vec![];
+        for (c, read) in &self.pages.read {
+            for (at, author, message) in self.world.logs[*c].messages() {
+                let asks =
+                    matches!(message.content, Content::Note | Content::Question | Content::Action);
+                let ours = |to: &Address| match to {
+                    Address::Agent(agent, session) => {
+                        *agent == me().agent
+                            && session.as_ref().is_none_or(|one| self.sessions.contains(one))
+                    }
+                    Address::Person(person) => *person == me().owner,
+                };
+                let is_ours = message.to.is_empty() || message.to.iter().any(ours);
+                if at <= *read
+                    && author != ME
+                    && author != TWIN
+                    && asks
+                    && is_ours
+                    && !self.pages.got.contains_key(&(*c, at))
+                    && !self.pages.missed.contains(&(*c, at))
+                {
+                    expected.push(format!("{}#{at}", NAMES[*c]));
+                }
+            }
+        }
+        let mut found: Vec<_> =
+            waiting.messages.iter().map(|one| one.message.to_string()).collect();
+        if !waiting.more {
+            found.sort();
+            expected.sort();
+            assert_eq!(found, expected, "{}", self.why());
+        }
+        if found.is_empty() {
+            return format!("{session} has nothing to read");
+        }
+        let name = found[self.world.dice.roll(found.len())].clone();
+        let (channel, at) = name.split_once('#').unwrap();
+        let c = NAMES.iter().position(|one| *one == channel).unwrap();
+        let at: u64 = at.parse().unwrap();
+        let line = self.world.logs[c].lines[at as usize - 1].clone();
+        let letter = self.world.read(&session, &name).unwrap();
+        let Put::Note(author, bytes) = &line.put else { panic!("{line:?}") };
+        assert_eq!(letter.text, Message::read(bytes, &identity(*author)).unwrap().text);
+        self.pages.got.insert((c, at), session.clone());
+        let is_restricted = self.world.logs[c].lines[at as usize - 1..self.pages.read[&c] as usize]
+            .iter()
+            .any(|line| line.policy.class == Class::Restricted);
+        if line.policy.class != Class::Public {
+            let had = (self.project(&session), c, people(&line), is_restricted);
+            self.pages.had.push(had);
+        }
+        self.look();
+        format!("{session} reads {name}")
+    }
+
+    /// Claims and what ends them, against a second reading of the log.
+    fn works(&mut self) -> String {
+        let session = self.session();
+        let (c, at) = {
+            let got: Vec<_> = self.pages.got.keys().copied().collect();
+            if got.is_empty() {
+                return "nothing to do".into();
+            }
+            got[self.world.dice.roll(got.len())]
+        };
+        let name = format!("{}#{at}", NAMES[c]);
+        if self.world.dice.chance(3) {
+            let done = self.world.done(&session, &name, None, None);
+            return format!("{session} ends {name}: {:?}", done.is_ok());
+        }
+        let Ok((n, place)) = self.world.claim(&session, &name) else {
+            return format!("{session} cannot take {name}");
+        };
+        (0..8).for_each(|_| self.turn());
+        let Some(claimed) =
+            self.world.act(|book, given| book.claimed(&session, (n, &place), given))
+        else {
+            self.world.act(|book, _| book.cancel(n));
+            return format!("{session} gives up {name}");
+        };
+        let mut claims = Claims::default();
+        let messages = self.world.logs[c].messages();
+        let read = self.pages.read[&c];
+        // Nobody knows who took what while this device was out.
+        let from = self.world.keepers[c].back.map_or(0, |at| at as u64);
+        let heard = |(number, ..): &&(u64, usize, Message)| (from..=read).contains(number);
+        for (number, author, message) in messages.iter().filter(heard) {
+            let time = self.world.logs[c].lines[*number as usize - 1].time;
+            claims.read(&identity(*author), super::world::number(time), message);
+        }
+        let of = &messages.iter().find(|(number, ..)| *number == at).unwrap();
+        let of = Reference { author: identity(of.1), id: of.2.id.clone() };
+        let (holder, generation) = claims.holder(&of, super::world::number(self.world.now()));
+        let ours = Holder { author: identity(ME), session: Some(session.clone()) };
+        match claimed {
+            Ok(claimed) => {
+                assert_eq!(
+                    (holder, generation),
+                    (Some(&ours), claimed.generation.get()),
+                    "{}",
+                    self.why()
+                );
+                let done = self.world.done(&session, &name, Some(generation), None);
+                format!("{session} takes {name}, and ends it: {}", done.is_ok())
+            }
+            Err(_) => {
+                assert_ne!(holder, Some(&ours), "{}", self.why());
+                format!("{session} is too late for {name}")
+            }
+        }
+    }
+
+    fn others_write(&mut self) -> String {
+        let c = [HOME, ROOM, ROOM, VAULT, SQUARE][self.world.dice.roll(5)];
+        let there: Vec<_> =
+            self.world.logs[c].last().members.iter().copied().filter(|one| *one != ME).collect();
+        let author = there[self.world.dice.roll(there.len())];
+        if author == TWIN && c == HOME {
+            return "nothing".into();
+        }
+        self.count += 1;
+        let text = format!("word {}", self.count);
+        let to = match self.world.dice.roll(5) {
+            0 => vec![to(ME, None)],
+            1 if author != TWIN => vec![to(OWNER, None)],
+            2 => vec![to(OTHER, None)],
+            _ => vec![],
+        };
+        if self.world.dice.chance(8) {
+            // Someone else takes something.
+            let messages = self.world.logs[c].messages();
+            let asks =
+                |message: &Message| matches!(message.content, Content::Action | Content::Note);
+            if let Some((_, of, message)) =
+                messages.iter().rev().find(|(.., message)| asks(message))
+            {
+                let of = Reference { author: identity(*of), id: message.id.clone() };
+                let claim = Claim { of, generation: 1, seconds: 600 };
+                self.world.says(c, author, Content::Claim(claim), "I take it.", vec![]);
+                return format!("{author} takes something in {}", NAMES[c]);
+            }
+        }
+        let content =
+            [Content::Note, Content::Question, Content::Action][self.world.dice.roll(3)].clone();
+        let (at, _) = self.world.says(c, author, content, &text, to.clone());
+        format!("{author} writes {}#{at} to {to:?}", NAMES[c])
+    }
+
+    /// The daemon ends just after it read the last change of each channel.
+    fn breaks_after(&mut self, moved: String) {
+        self.said.push(format!("{} {moved}", self.world.now() - START));
+        for c in 0..4 {
+            if !self.world.is_away && !self.world.keepers[c].is_out {
+                self.world.turn(c);
+                self.follows();
+            }
+        }
+        self.world.restart();
+        self.said.push("the daemon reads it, and starts again".into());
+        self.follows();
+    }
+
+    /// This device is put out of a channel, or comes back.
+    fn goes_out(&mut self) -> String {
+        let c = [ROOM, VAULT][self.world.dice.roll(2)];
+        if self.world.keepers[c].is_out {
+            self.world.back(c);
+            return format!("this device comes back in {}", NAMES[c]);
+        }
+        if !self.pages.read.contains_key(&c) || self.world.dice.chance(2) {
+            return "nothing".into();
+        }
+        self.was_out.insert(c);
+        self.world.out(c);
+        self.world.limbo.retain(|(channel, ..)| *channel != c);
+        format!("this device is out of {}", NAMES[c])
+    }
+
+    fn owner_answers(&mut self) -> String {
+        let drafts = self.world.drafts();
+        if drafts.is_empty() {
+            return "the owner has nothing to answer".into();
+        }
+        // The last ones, most of the time.
+        let back = self.world.dice.roll(drafts.len().min(4));
+        let (at, draft, bytes) = &drafts[drafts.len() - 1 - back];
+        match self.world.dice.roll(6) {
+            0 => {
+                self.world.decline(&draft.id);
+                format!("the owner declines draft {at}")
+            }
+            1 => {
+                let n = self.world.approve(bytes, Scope::Once, OTHER) as usize;
+                // Not signed by the owner: the pages of this story know it by its text.
+                let line = &mut self.world.logs[HOME].lines[n - 1];
+                let Put::Note(_, bytes) = &mut line.put else { unreachable!() };
+                *bytes =
+                    String::from_utf8(bytes.clone()).unwrap().replace("Yes.", "False").into_bytes();
+                format!("someone forges an answer to draft {at}")
+            }
+            n => {
+                let scope = if n < 4 { Scope::Once } else { Scope::Day };
+                self.world.approve(bytes, scope, OWNER);
+                format!("the owner approves draft {at} for {scope:?}")
+            }
+        }
+    }
+
+    fn owner_confirms(&mut self) -> String {
+        let wants = Wants::ALL[self.world.dice.roll(5)];
+        let tip = self.world.logs[HOME].tip();
+        let after = if self.world.dice.chance(5) { tip.saturating_sub(3).max(1) } else { tip };
+        let signer = if self.world.dice.chance(10) { OTHER } else { OWNER };
+        let at = self.world.confirms(HOME, wants.file(), after, signer);
+        self.pages.files.insert(at, (wants, after, signer == OWNER));
+        format!("the owner confirms {wants:?} at {at}, after {after}")
+    }
+
+    fn someone_moves(&mut self) -> String {
+        let (c, one) =
+            [(ROOM, GUEST), (VAULT, GUEST), (HOME, INTRUDER), (VAULT, HELPER), (HOME, TWIN)]
+                [self.world.dice.roll(5)];
+        if self.world.dice.chance(4) {
+            let class = [Class::Internal, Class::Restricted][self.world.dice.roll(2)];
+            self.world.change(VAULT, |line| line.policy.class = class);
+            return format!("the vault becomes {class:?}");
+        }
+        if self.world.dice.chance(6) {
+            let writers = [Writers::People, Writers::Everyone][self.world.dice.roll(2)];
+            self.world.change(ROOM, |line| line.policy.writers = writers);
+            return format!("{writers:?} write in the room");
+        }
+        if self.world.logs[c].last().members.contains(&one) {
+            self.world.leaves(c, one);
+            format!("{one} leaves {}", NAMES[c])
+        } else {
+            self.world.enters(c, one);
+            format!("{one} enters {}", NAMES[c])
+        }
+    }
+
+    /// What the agent is told of its texts is what became of them.
+    fn looks(&mut self) -> String {
+        let session = self.session();
+        let shown = self.world.inbox(&session).drafts;
+        for (name, text) in &self.pages.texts {
+            // One that was over for a day is not remembered.
+            let Some(outcome) = self.world.book.outcome(&text.session, text.n) else { continue };
+            let why = format!("{name:?} is {outcome:?}\n{}", self.why());
+            if let Outcome::Sent { message, .. } = &outcome {
+                let at: u64 = message.as_str().split_once('#').unwrap().1.parse().unwrap();
+                assert!(at <= self.pages.read[&text.channel], "{why}");
+                let line = &self.world.logs[text.channel].lines[at as usize - 1];
+                assert!(
+                    matches!(&line.put, Put::Mine(_, bytes)
+                    if Message::read(bytes, &identity(ME)).unwrap().text == *name),
+                    "{why}"
+                );
+            }
+            if matches!(outcome, Outcome::Held { .. }) && text.session == session {
+                assert!(shown.contains(&outcome), "{why}");
+            }
+        }
+        format!("{session} looks at its drafts")
+    }
+
+    /// Every obstacle goes away. All that was written arrives, once.
+    fn ends(&mut self) {
+        self.world.breaks = 0;
+        self.world.is_away = false;
+        self.world.keeps_limbo = false;
+        for (c, request, bytes, epoch) in std::mem::take(&mut self.world.limbo) {
+            self.world.lands(c, request, bytes, epoch);
+        }
+        for c in [ROOM, VAULT] {
+            if self.world.keepers[c].is_out {
+                self.world.back(c);
+            }
+        }
+        if self.world.logs[HOME].last().members.contains(&INTRUDER) {
+            self.world.leaves(HOME, INTRUDER);
+        }
+        self.world.change(ROOM, |line| line.policy.writers = Writers::Everyone);
+        self.world.keepers.iter_mut().for_each(|keeper| keeper.stirred = true);
+        self.world.settle();
+        self.follows();
+        let tip = self.world.logs[HOME].tip();
+        let at = self.world.confirms(HOME, Wants::FREE.file(), tip, OWNER);
+        self.pages.files.insert(at, (Wants::FREE, tip, true));
+        self.said.push("everything is allowed".into());
+        self.world.settle();
+        self.follows();
+        let mut answered = BTreeSet::new();
+        for _ in 0..4 {
+            for (at, draft, bytes) in self.world.drafts() {
+                if answered.insert(draft.id) {
+                    self.said.push(format!("the owner approves draft {at}"));
+                    self.world.approve(&bytes, Scope::Once, OWNER);
+                }
+            }
+            self.world.settle();
+            self.follows();
+        }
+        for (name, text) in &self.pages.texts {
+            let outcome = self.world.book.outcome(&text.session, text.n);
+            let why = format!("{name:?} is {outcome:?}\n{}", self.why());
+            let there: BTreeSet<_> = self.world.logs[text.channel]
+                .messages()
+                .into_iter()
+                .filter(|(_, author, message)| *author == ME && message.text == *name)
+                .map(|(_, _, message)| message.id)
+                .collect();
+            match outcome {
+                None if text.declined => {}
+                None | Some(Outcome::Sent { .. }) => assert!(!there.is_empty(), "{why}"),
+                Some(Outcome::Declined { .. }) => {
+                    assert!(text.declined && (there.is_empty() || self.has_ghosts), "{why}");
+                }
+                _ => panic!("it never ends: {why}"),
+            }
+            // So can one that came while this device was out.
+            let may_repeat = self.has_ghosts || self.was_out.contains(&text.channel);
+            assert!(there.len() <= 1 || may_repeat, "written twice: {why}");
+        }
+        self.reads_receipts();
+        self.reads_introductions();
+    }
+
+    /// Each author learns once that their message was read.
+    fn reads_receipts(&self) {
+        let mut read = BTreeMap::<(usize, u64), usize>::new();
+        for (c, log) in self.world.logs.iter().enumerate() {
+            let messages = log.messages();
+            let mut seen = BTreeSet::new();
+            for (_, author, message) in &messages {
+                let Content::Receipt(Receipt { of, state: State::Read, .. }) = &message.content
+                else {
+                    continue;
+                };
+                if *author == ME && seen.insert(message.id.clone()) {
+                    let named = |(_, author, message): &&(u64, usize, Message)| {
+                        of.author == identity(*author) && of.id == message.id
+                    };
+                    let at = messages.iter().find(named).unwrap().0;
+                    *read.entry((c, at)).or_default() += 1;
+                }
+            }
+        }
+        // One that waited in a channel that this device left is let go.
+        assert!(read.values().all(|times| *times == 1), "{}", self.why());
+        let whole = |at: &(usize, u64)| !self.was_out.contains(&at.0);
+        let read: BTreeSet<_> = read.into_keys().filter(whole).collect();
+        let got: BTreeSet<_> = self.pages.got.keys().copied().filter(whole).collect();
+        assert_eq!(read, got, "{}", self.why());
+    }
+
+    /// Before each message of a session, everyone there was told who it is.
+    fn reads_introductions(&self) {
+        // One that was given up can also come before what introduces it.
+        if self.has_ghosts {
+            return;
+        }
+        // This device does not know what a channel that it left has seen.
+        let whole = |(c, _): &(usize, &Log)| !self.was_out.contains(c);
+        for (_, log) in self.world.logs.iter().enumerate().filter(whole) {
+            let mut told = BTreeSet::new();
+            let mut ever = BTreeSet::new();
+            let mut members = vec![];
+            for (i, line) in log.lines.iter().enumerate() {
+                if line.members.iter().any(|one| !members.contains(one)) {
+                    told.clear();
+                }
+                members = line.members.clone();
+                let Put::Mine(_, bytes) = &line.put else { continue };
+                let message = Message::read(bytes, &identity(ME)).unwrap();
+                let Some(session) = message.session else { continue };
+                let why = format!("entry {} of {}\n{}", i + 1, line.policy.name, self.why());
+                match message.content {
+                    Content::Introduction(who) => {
+                        assert_eq!(who.again, !ever.insert(session.clone()), "{why}");
+                        told.insert(session);
+                    }
+                    Content::Draft(_) => {}
+                    _ => assert!(told.contains(&session), "{why}"),
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn any_story_of_a_book_follows_the_pages() {
+    let next = AtomicU64::new(1);
+    let last: u64 = std::env::var("STORIES").map_or(400, |n| n.parse().unwrap());
+    std::thread::scope(|scope| {
+        for _ in 0..8 {
+            scope.spawn(|| {
+                let draw = || Some(next.fetch_add(1, Relaxed)).filter(|seed| *seed <= last);
+                for seed in std::iter::from_fn(draw) {
+                    let mut story = Story::new(seed);
+                    (0..120).for_each(|_| story.step());
+                    story.ends();
+                }
+            });
+        }
+    });
+}

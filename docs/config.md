@@ -220,7 +220,7 @@ same reason, the first that applies in this order:
 | `channels` | Not exactly the names that the file uses, or two names for one channel |
 | `agent` | Confirmed for another agent |
 | `signer` | `by` is not the author of the message, or not a device of the owner of this agent |
-| `after` | Another configuration, a stop or a new device came since, this client starts later, or the digest is not the one of this log |
+| `after` | Another configuration, a stop or a new device came since, this client starts later, it is more than 1,000 entries back, or the digest is not the one of this log |
 | `signature` | Not 4627 bytes, or it does not hold |
 
 ## What this does not do

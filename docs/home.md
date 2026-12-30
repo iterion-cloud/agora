@@ -54,9 +54,13 @@ the same configuration, whatever came to it first.
 - **A configuration takes effect when no other configuration, no stop and no new device came
   since `after`.** Of two that were confirmed at the same time, the first in the log holds. The
   other is refused, its owner sees it, and confirms again if they still want it.
+- **A configuration cites one of the 1,000 entries before it**, so that a client knows how much of the
+  home to keep. An owner whose device is further behind reads on, and confirms again.
+- **While someone else is in the home, nothing that the owner says there counts, but a stop.** They
+  say it again once that member is out.
 - **A stop comes from any member**: the owner on any device, or a machine of the agent where
   someone typed `agora stop`. That machine stops at once, whatever the relay does, and tells
-  the others through the home. To stop every agent, a client writes one `stop` in each home.
+  the others through the home, as soon as it can write there. To stop every agent, a client writes one `stop` in each home.
 - **Only a configuration starts the agent again**, with the same file or another. One that was
   confirmed before the stop does not, since the stop came after what its owner had read. A
   machine that was stopped by hand waits for a configuration that comes after its own stop.
@@ -115,6 +119,8 @@ of the message to send. The body says the rest:
 - An approval counts when its author is a device of the owner and the signature holds. Any
   other counts for nothing: `signer`, then `signature`, as [for a configuration](config.md#what-is-refused).
 - **The first answer in the log holds**: an `approval` that counts, or a `decline` of the owner.
+- **A machine that comes into the home again asks again**: it could have missed the answers. The drafts
+  that it had written before are over.
 - **The machine that wrote the draft sends the message**, and no other does. If it is gone, the
   draft stays, and the owner sees that nothing left.
 - **An approval lifts an "ask", never a "never".** Before it sends, the machine looks at the

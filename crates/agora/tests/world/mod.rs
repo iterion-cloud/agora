@@ -1,0 +1,749 @@
+//! Logs in memory, the people who write in them, and keepers that hold no key. A keeper does
+//! what `docs/client.md` says, and can stop between any two of its steps.
+#![allow(dead_code)]
+
+use agora::{
+    book::{Book, Carried, Given, Machine, Me, Unreadable},
+    mail::At,
+    room::{By, Came, Order, Room, Standing, What},
+    server::{Caller, Fault},
+};
+use agora_contract::{
+    config::{Active, Config},
+    directory::{Device, Owner, fingerprint},
+    harness::{self, Claimed, Error, Event, Letter, Outcome, Waiting},
+    ids::{DeviceId, Digest, EntryNumber, Folder, LogId, MessageId, Number, RequestId, Session},
+    message::{
+        Address, Approval, Configuration, Content, Decline, Identity, Message, Reference, Scope,
+    },
+    policy::{Class, Policy, Writers},
+    relay::{Kind, Position},
+};
+use serde_json::{Value, json};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+    sync::{
+        Mutex,
+        atomic::{AtomicU64, Ordering::Relaxed},
+    },
+};
+
+pub const START: u64 = 1_798_000_000;
+pub const MINUTE: u64 = 60;
+pub const HOUR: u64 = 3600;
+pub const DAY: u64 = 86_400;
+
+pub fn id<T: TryFrom<String, Error: std::fmt::Debug>>(kind: u8, n: u64) -> T {
+    T::try_from(format!("{kind:02x}{n:030x}")).unwrap()
+}
+pub fn number(n: u64) -> Number {
+    n.try_into().unwrap()
+}
+pub fn entry(n: u64) -> EntryNumber {
+    n.try_into().unwrap()
+}
+
+/// Everyone, by a number: 0 is the owner, 1 their agent on this machine, 2 the same agent on
+/// another machine, 3 someone else, 4 the agent of that one, 5 one who comes and goes, 6 an
+/// intruder.
+pub const OWNER: usize = 0;
+pub const ME: usize = 1;
+pub const TWIN: usize = 2;
+pub const OTHER: usize = 3;
+pub const HELPER: usize = 4;
+pub const GUEST: usize = 5;
+pub const INTRUDER: usize = 6;
+
+pub fn owner(one: usize) -> Owner {
+    match one {
+        ME | TWIN => Owner::Agent(id(3, 0), id(2, 0)),
+        HELPER => Owner::Agent(id(3, 3), id(2, 3)),
+        person => Owner::Person(id(2, person as u64)),
+    }
+}
+pub fn device(one: usize) -> DeviceId {
+    id(4, one as u64)
+}
+pub fn identity(one: usize) -> Identity {
+    match owner(one) {
+        Owner::Person(person) => Identity::Person(person),
+        Owner::Agent(agent, _) => Identity::Agent(agent),
+    }
+}
+pub fn enrolled(one: usize) -> Device {
+    let is_person = matches!(owner(one), Owner::Person(_));
+    Device {
+        owner: owner(one),
+        key: vec![],
+        authority: is_person.then(|| format!("authority of {one}").into_bytes()),
+        level: None,
+        enrolled: entry(1),
+        revoked: None,
+    }
+}
+pub fn me() -> Me {
+    Me { agent: id(3, 0), owner: id(2, 0) }
+}
+
+/// Not a signature: a digest of the key and of what is signed, repeated.
+pub fn sign(key: &[u8], signed: &[u8]) -> Vec<u8> {
+    let digest = fingerprint(&[key, signed].concat());
+    digest.as_bytes().iter().copied().cycle().take(4627).collect()
+}
+
+pub fn session(name: &str) -> Session {
+    name.try_into().unwrap()
+}
+
+/// The machine of the agent, whose clock and files a test decides.
+#[derive(Default)]
+pub struct Here {
+    pub now: AtomicU64,
+    pub drawn: AtomicU64,
+    pub files: Mutex<BTreeMap<PathBuf, Result<Carried, Unreadable>>>,
+}
+impl Machine for Here {
+    fn clock(&self) -> u64 {
+        self.now.load(Relaxed) * 1000
+    }
+    fn draw(&self) -> [u8; 16] {
+        let n = self.drawn.fetch_add(1, Relaxed);
+        fingerprint(&n.to_be_bytes()).as_bytes()[..16].try_into().unwrap()
+    }
+    fn project(&self, folder: &Path) -> Result<Carried, Unreadable> {
+        self.files.lock().unwrap().get(folder).cloned().unwrap_or(Ok(None))
+    }
+    fn inside(&self, limit: &Folder, folder: &Path) -> bool {
+        folder.starts_with(limit.as_str())
+    }
+    fn holds(&self, key: &[u8], signed: &[u8], signature: &[u8]) -> bool {
+        signature == sign(key, signed)
+    }
+}
+
+pub struct Dice(pub u64);
+impl Dice {
+    pub fn new(seed: u64) -> Self {
+        Self(0x9e37_79b9_7f4a_7c15_u64.wrapping_mul(seed) | 1)
+    }
+    pub fn roll(&mut self, sides: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 % sides as u64) as usize
+    }
+    pub fn chance(&mut self, of: usize) -> bool {
+        self.roll(of) == 0
+    }
+}
+
+#[derive(Clone, Debug)]
+pub enum Put {
+    /// Of another device.
+    Note(usize, Vec<u8>),
+    Mine(RequestId, Vec<u8>),
+    /// A note of this device that nobody can open: the group had changed.
+    Late(RequestId),
+    /// The group is as the line says from there on.
+    Change(usize),
+    Nothing,
+}
+
+#[derive(Clone, Debug)]
+pub struct Line {
+    pub time: u64,
+    pub put: Put,
+    pub policy: Policy,
+    pub members: Vec<usize>,
+}
+
+/// A log. Entry 1 is the change that lets this device in.
+#[derive(Clone, Debug)]
+pub struct Log {
+    pub id: LogId,
+    pub lines: Vec<Line>,
+}
+impl Log {
+    pub fn last(&self) -> &Line {
+        self.lines.last().unwrap()
+    }
+    pub fn digest(&self, at: u64) -> Digest {
+        fingerprint(format!("{} {at}", self.id).as_bytes())
+    }
+    pub fn tip(&self) -> u64 {
+        self.lines.len() as u64
+    }
+    /// How many times the group had changed after this entry.
+    pub fn epoch(&self, at: usize) -> usize {
+        self.lines[..at].iter().filter(|line| matches!(line.put, Put::Change(_))).count()
+    }
+    /// The messages of the log, with the number and the author of each.
+    pub fn messages(&self) -> Vec<(u64, usize, Message)> {
+        let read = |(i, line): (usize, &Line)| {
+            let (author, bytes) = match &line.put {
+                Put::Note(author, bytes) => (*author, bytes),
+                Put::Mine(_, bytes) => (ME, bytes),
+                _ => return None,
+            };
+            Some((i as u64 + 1, author, Message::read(bytes, &identity(author)).ok()?))
+        };
+        self.lines.iter().enumerate().filter_map(read).collect()
+    }
+}
+
+/// What the keeper of one channel stores.
+#[derive(Clone, Debug, Default)]
+pub struct Keeper {
+    /// The last entry that is settled. Nothing before this device came in.
+    pub read: usize,
+    /// What it queued: under which request, what, at which epoch, and whether it was posted.
+    pub outbox: Vec<(RequestId, Vec<u8>, usize, bool)>,
+    /// It has something to do.
+    pub stirred: bool,
+    /// This device was put out of the channel.
+    pub is_out: bool,
+    /// The change that lets it in again.
+    pub back: Option<usize>,
+}
+
+/// What happened in one turn, for a test that looks.
+#[derive(Clone, Debug)]
+pub enum Did {
+    Came(usize, u64),
+    Write(usize, Vec<u8>),
+}
+
+pub const HOME: usize = 0;
+pub const ROOM: usize = 1;
+pub const VAULT: usize = 2;
+pub const SQUARE: usize = 3;
+pub const NAMES: [&str; 4] = ["home", "room", "vault", "square"];
+
+pub struct World {
+    pub here: Here,
+    pub book: Book,
+    pub logs: Vec<Log>,
+    pub keepers: Vec<Keeper>,
+    pub dice: Dice,
+    /// One step in this many stops halfway. 0 for never.
+    pub breaks: usize,
+    pub is_away: bool,
+    /// Notes that were given up and that the relay may still take.
+    pub limbo: Vec<(usize, RequestId, Vec<u8>, usize)>,
+    pub keeps_limbo: bool,
+    pub did: Vec<Did>,
+    ids: u64,
+}
+
+impl World {
+    /// The agent is in its home and in three rooms, and its owner has not let it go on.
+    pub fn new(seed: u64) -> Self {
+        let here = Here::default();
+        here.now.store(START, Relaxed);
+        let mut world = Self {
+            book: Book::new(me(), START * 1000),
+            here,
+            logs: vec![],
+            keepers: vec![],
+            dice: Dice::new(seed),
+            breaks: 0,
+            is_away: false,
+            limbo: vec![],
+            keeps_limbo: false,
+            did: vec![],
+            ids: 0,
+        };
+        world.open("home", Class::Restricted, &[OWNER, ME, TWIN]);
+        world.open("room", Class::Internal, &[OWNER, ME, TWIN, OTHER, HELPER]);
+        world.open("vault", Class::Restricted, &[OWNER, ME, OTHER]);
+        world.open("square", Class::Public, &[OWNER, ME, OTHER, HELPER]);
+        world
+    }
+
+    /// The same, once its owner has confirmed this file and every log is read.
+    pub fn running(config: Value) -> Self {
+        let mut world = Self::new(1);
+        world.settle();
+        world.configure(config);
+        world.settle();
+        assert!(!world.book.is_stopped());
+        world
+    }
+
+    pub fn now(&self) -> u64 {
+        self.here.now.load(Relaxed)
+    }
+    pub fn later(&self, seconds: u64) {
+        self.here.now.fetch_add(seconds, Relaxed);
+    }
+    pub fn id<T: TryFrom<String, Error: std::fmt::Debug>>(&mut self) -> T {
+        self.ids += 1;
+        id(9, self.ids)
+    }
+
+    /// Another channel, that lets this device in with its first entry.
+    pub fn open(&mut self, name: &str, class: Class, members: &[usize]) -> usize {
+        let log: LogId = id(1, self.logs.len() as u64);
+        let policy = Policy {
+            channel: log.clone(),
+            name: name.try_into().unwrap(),
+            home: name.starts_with("home").then(|| id(3, 0)),
+            class,
+            writers: Writers::Everyone,
+            admins: vec![id(2, OWNER as u64)],
+            by: device(OWNER),
+            replaces: None,
+        };
+        let line =
+            Line { time: self.now(), put: Put::Change(OWNER), policy, members: members.to_vec() };
+        self.logs.push(Log { id: log, lines: vec![line] });
+        self.keepers.push(Keeper { stirred: true, ..Keeper::default() });
+        self.logs.len() - 1
+    }
+
+    // What the others do.
+
+    pub fn put(&mut self, channel: usize, put: Put) -> u64 {
+        let line = Line { time: self.now(), put, ..self.logs[channel].last().clone() };
+        self.logs[channel].lines.push(line);
+        self.logs[channel].tip()
+    }
+    pub fn change(&mut self, channel: usize, change: impl FnOnce(&mut Line)) {
+        let mut line = self.logs[channel].last().clone();
+        (line.time, line.put) = (self.now(), Put::Change(OWNER));
+        change(&mut line);
+        self.logs[channel].lines.push(line);
+    }
+    pub fn enters(&mut self, channel: usize, one: usize) {
+        self.change(channel, |line| line.members.push(one));
+    }
+    pub fn leaves(&mut self, channel: usize, one: usize) {
+        self.change(channel, |line| line.members.retain(|it| *it != one));
+    }
+    /// Someone writes. Answers the number of the entry, and how the message is named.
+    pub fn says(
+        &mut self,
+        channel: usize,
+        author: usize,
+        content: Content,
+        text: &str,
+        to: Vec<Address>,
+    ) -> (u64, Reference) {
+        let is_agent = matches!(identity(author), Identity::Agent(_));
+        let speaks = is_agent && content != Content::Stop;
+        let message = Message {
+            id: self.id(),
+            text: text.into(),
+            session: speaks.then(|| session("other-0000")),
+            to,
+            reply_to: None,
+            hops: 0,
+            content,
+        };
+        self.posts(channel, author, &message)
+    }
+    pub fn posts(&mut self, channel: usize, author: usize, message: &Message) -> (u64, Reference) {
+        let bytes = message.write(&identity(author)).unwrap();
+        let name = Reference { author: identity(author), id: message.id.clone() };
+        (self.put(channel, Put::Note(author, bytes)), name)
+    }
+    pub fn note(&mut self, channel: usize, text: &str) -> u64 {
+        self.says(channel, OTHER, Content::Note, text, vec![]).0
+    }
+
+    /// The owner confirms this file, after all that the home says.
+    pub fn configure(&mut self, config: Value) -> u64 {
+        let after = self.logs[HOME].tip();
+        self.confirms(HOME, config, after, OWNER)
+    }
+    pub fn confirms(&mut self, home: usize, config: Value, after: u64, signer: usize) -> u64 {
+        let mut config = config;
+        config["version"] = "agora.config/0".into();
+        let config = Config::read(&serde_json::to_vec(&config).unwrap()).unwrap();
+        // The names of the file are those of the channels.
+        let text = serde_json::to_string(&config).unwrap();
+        let named = |i: &usize| text.contains(&format!("\"{}\"", NAMES[*i]));
+        let named = (0..4).filter(named);
+        let active = Active {
+            agent: me().agent,
+            config,
+            channels: named
+                .map(|i| (NAMES[i].try_into().unwrap(), self.logs[i].id.clone()))
+                .collect(),
+            by: device(OWNER),
+            after: Position { number: number(after), digest: self.logs[home].digest(after) },
+        };
+        let bytes = serde_json::to_vec(&active).unwrap();
+        let key = enrolled(signer).authority.unwrap();
+        let sealed = Active::seal(&bytes, &sign(&key, &Active::to_sign(&bytes)));
+        let content = Content::Configuration(Configuration { active: sealed.try_into().unwrap() });
+        self.says(home, OWNER, content, "Confirmed.", vec![]).0
+    }
+
+    /// The drafts of the home, with their number, whether they were answered or not.
+    pub fn drafts(&self) -> Vec<(u64, Message, Vec<u8>)> {
+        let drafts = self.logs[HOME].lines.iter().enumerate().filter_map(|(i, line)| {
+            let Put::Mine(_, bytes) = &line.put else { return None };
+            let message = Message::read(bytes, &identity(ME)).unwrap();
+            let is_draft = matches!(message.content, Content::Draft(_));
+            is_draft.then(|| (i as u64 + 1, message, bytes.clone()))
+        });
+        drafts.collect()
+    }
+    pub fn approve(&mut self, draft: &[u8], scope: Scope, signer: usize) -> u64 {
+        let message = Message::read(draft, &identity(ME)).unwrap();
+        let signed = Approval::to_sign(&me().agent, scope, draft);
+        let signature = sign(&enrolled(signer).authority.unwrap(), &signed);
+        let of = Reference { author: identity(ME), id: message.id };
+        let approval = Approval { of, scope, signature: signature.try_into().unwrap() };
+        self.says(HOME, OWNER, Content::Approval(approval), "Yes.", vec![]).0
+    }
+    pub fn decline(&mut self, draft: &MessageId) -> u64 {
+        let of = Reference { author: identity(ME), id: draft.clone() };
+        self.says(HOME, OWNER, Content::Decline(Decline { of }), "No.", vec![]).0
+    }
+
+    /// This device is put out of a channel, and its keeper goes with what it had.
+    pub fn out(&mut self, channel: usize) {
+        self.keepers[channel].is_out = true;
+        self.keepers[channel].outbox.clear();
+        let log = self.logs[channel].id.clone();
+        let over = Standing::Over("this device is out".into());
+        self.act(|book, given| book.stands(&log, &over, given)).unwrap();
+    }
+    /// Whether the book knows that this device is in this channel.
+    pub fn is_in(&self, channel: usize) -> bool {
+        let keeper = &self.keepers[channel];
+        !keeper.is_out && keeper.read > keeper.back.unwrap_or(0)
+    }
+    /// Someone lets it in again. What was said meanwhile is not for it.
+    pub fn back(&mut self, channel: usize) {
+        self.change(channel, |_| {});
+        let at = self.logs[channel].lines.len() - 1;
+        let keeper = &mut self.keepers[channel];
+        (keeper.is_out, keeper.read, keeper.back) = (false, at, Some(at));
+    }
+
+    // The daemon.
+
+    /// One call, that is stored or not at all.
+    pub fn act<T>(&mut self, call: impl FnOnce(&mut Book, &Given) -> T) -> T {
+        let given = Given::new(self.now(), &self.here);
+        let answer = call(&mut self.book, &given);
+        self.stir();
+        answer
+    }
+    fn stir(&mut self) {
+        let stirred = self.book.stirred();
+        for (log, keeper) in self.logs.iter().zip(&mut self.keepers) {
+            keeper.stirred |= stirred.contains(&log.id);
+        }
+    }
+    fn stops(&mut self) -> bool {
+        self.breaks > 0 && self.dice.chance(self.breaks)
+    }
+    /// A call of a keeper. Nothing when the store failed: nothing changed then.
+    fn tells<T>(
+        &mut self,
+        call: impl FnOnce(&mut Book, &Given) -> std::io::Result<T>,
+    ) -> Option<T> {
+        if self.stops() {
+            return None;
+        }
+        Some(self.act(call).unwrap())
+    }
+
+    /// The daemon ends, however it does, and starts again from what it stored.
+    pub fn restart(&mut self) {
+        let stored = serde_json::to_vec(&self.book).unwrap();
+        let read: Book = serde_json::from_slice(&stored).unwrap();
+        assert_eq!(read, self.book, "the store changes nothing");
+        self.book = read;
+        self.act(|book, given| book.start(given));
+        self.keepers.iter_mut().for_each(|keeper| keeper.stirred = true);
+    }
+
+    /// The keeper of this channel does all that it can. It may stop halfway, and is then stirred.
+    pub fn turn(&mut self, channel: usize) {
+        self.keepers[channel].stirred = false;
+        if self.turns(channel).is_none() {
+            self.keepers[channel].stirred = true;
+        }
+    }
+
+    fn turns(&mut self, c: usize) -> Option<()> {
+        let log = self.logs[c].id.clone();
+        if self.keepers[c].is_out {
+            return Some(());
+        }
+        if self.is_away && !self.is_in(c) {
+            return Some(());
+        }
+        if self.is_away {
+            return self.tells(|book, given| book.stands(&log, &Standing::Away, given));
+        }
+        loop {
+            while self.keepers[c].read < self.logs[c].lines.len() {
+                self.reads(c)?;
+            }
+            let waiting: Vec<_> = self.keepers[c].outbox.iter().map(|out| out.0.clone()).collect();
+            let line = self.logs[c].last().clone();
+            let order = self.tells(|book, given| {
+                in_room(&log, &line, |room| book.next(room, &waiting, given))
+            })?;
+            match order {
+                Order::Write(bytes) => {
+                    self.did.push(Did::Write(c, bytes.clone()));
+                    if self.stops() {
+                        return None;
+                    }
+                    let request: RequestId = self.id();
+                    let epoch = self.logs[c].epoch(self.keepers[c].read);
+                    self.keepers[c].outbox.push((request.clone(), bytes, epoch, false));
+                    self.tells(|book, _| book.queued(&log, &request))?;
+                }
+                Order::Recall(request) => self.drops(c, &request)?,
+                Order::Nothing => {
+                    if !self.posts_all(c) {
+                        return Some(());
+                    }
+                }
+            }
+        }
+    }
+
+    /// The keeper lets go of a note, then says so.
+    fn drops(&mut self, c: usize, request: &RequestId) -> Option<()> {
+        let log = self.logs[c].id.clone();
+        let place = self.keepers[c].outbox.iter().position(|out| out.0 == *request);
+        if let Some(i) = place {
+            let (request, bytes, epoch, posted) = self.keepers[c].outbox.remove(i);
+            if !posted && self.keeps_limbo && self.dice.chance(3) {
+                self.limbo.push((c, request, bytes, epoch));
+            }
+        }
+        if self.stops() {
+            return None;
+        }
+        self.tells(|book, _| book.dropped(&log, request))
+    }
+
+    fn reads(&mut self, c: usize) -> Option<()> {
+        let log = self.logs[c].id.clone();
+        let i = self.keepers[c].read;
+        let line = self.logs[c].lines[i].clone();
+        let at = i as u64 + 1;
+        let digest = self.logs[c].digest(at);
+        if i == 0 || self.keepers[c].back == Some(i) {
+            let at = Position { number: number(at), digest };
+            self.tells(|book, given| {
+                in_room(&log, &line, |room| book.entered(room, &device(OWNER), at, given))
+            })?;
+        } else {
+            self.tells(|book, given| {
+                in_room(&log, &line, |room| {
+                    in_what(&line.put, |what| {
+                        let (number, time) = (entry(at), number(line.time));
+                        book.came(room, Came { number, digest, time, what }, given)
+                    })
+                })
+            })?;
+        }
+        self.did.push(Did::Came(c, at));
+        if self.stops() {
+            return None;
+        }
+        self.keepers[c].read += 1;
+        match &line.put {
+            Put::Mine(request, _) => {
+                self.keepers[c].outbox.retain(|out| out.0 != *request);
+            }
+            Put::Late(request) => self.drops(c, request)?,
+            Put::Change(_) => {
+                let waiting = self.keepers[c].outbox.to_vec();
+                for (request, _, epoch, posted) in waiting {
+                    if !posted && epoch < self.logs[c].epoch(i + 1) {
+                        self.drops(c, &request)?;
+                    }
+                }
+            }
+            _ => {}
+        }
+        Some(())
+    }
+
+    /// Whether the log has more to read.
+    fn posts_all(&mut self, c: usize) -> bool {
+        let mut any = false;
+        for i in 0..self.keepers[c].outbox.len() {
+            let (request, bytes, epoch, posted) = self.keepers[c].outbox[i].clone();
+            if posted {
+                continue;
+            }
+            self.keepers[c].outbox[i].3 = true;
+            self.lands(c, request, bytes, epoch);
+            any = true;
+        }
+        any
+    }
+    pub fn lands(&mut self, c: usize, request: RequestId, bytes: Vec<u8>, epoch: usize) {
+        let is_late = epoch < self.logs[c].epoch(self.logs[c].lines.len());
+        self.put(c, if is_late { Put::Late(request) } else { Put::Mine(request, bytes) });
+    }
+
+    /// Every keeper goes on until none has anything to do.
+    pub fn settle(&mut self) {
+        for _ in 0..200 {
+            let busy = |(log, keeper): (&Log, &Keeper)| {
+                keeper.stirred || (!self.is_away && !keeper.is_out && keeper.read < log.lines.len())
+            };
+            let busy = self.logs.iter().zip(&self.keepers).position(busy);
+            let Some(c) = busy else { return };
+            self.turn(c);
+        }
+        panic!("the keepers never rest");
+    }
+    /// A minute goes by: each keeper asks once more.
+    pub fn tick(&mut self) {
+        self.keepers.iter_mut().for_each(|keeper| keeper.stirred = true);
+        self.settle();
+    }
+
+    // The agent.
+
+    pub fn join(&mut self, topic: &str, folder: &str) -> Session {
+        let join: harness::Join =
+            serde_json::from_value(json!({"topic": topic, "role": "tests"})).unwrap();
+        let caller = caller(folder);
+        self.act(|book, given| book.join(&caller, join, given)).unwrap().session
+    }
+    pub fn send(&mut self, from: &Session, channel: usize, text: &str) -> Result<u64, Fault> {
+        self.sends(from, json!({"channel": NAMES[channel], "text": text}))
+    }
+    pub fn sends(&mut self, from: &Session, mut send: Value) -> Result<u64, Fault> {
+        send["session"] = from.as_str().into();
+        if send["kind"].is_null() {
+            send["kind"] = "note".into();
+        }
+        let send = harness::read(&serde_json::to_vec(&send).unwrap()).unwrap();
+        self.act(|book, given| book.send(&at_work(from), send, given))
+    }
+    pub fn read(&mut self, by: &Session, name: &str) -> Result<Letter, Fault> {
+        let read = harness::Read { session: by.clone(), message: name.try_into().unwrap() };
+        let caller = at_work(by);
+        let letter = self.act(|book, given| book.read(&caller, read.clone(), given))?;
+        self.act(|book, given| book.got(&caller, &read, given));
+        Ok(letter)
+    }
+    pub fn inbox(&mut self, of: &Session) -> Waiting {
+        let inbox = harness::Inbox { session: of.clone() };
+        self.act(|book, given| book.inbox(&at_work(of), inbox, given)).unwrap()
+    }
+    pub fn claim(&mut self, by: &Session, name: &str) -> Result<(u64, At), Fault> {
+        let claim = harness::Claim {
+            session: by.clone(),
+            message: name.try_into().unwrap(),
+            seconds: None,
+        };
+        self.act(|book, given| book.claim(&at_work(by), claim, given))
+    }
+    /// A claim, until its answer.
+    pub fn takes(&mut self, by: &Session, name: &str) -> Result<Claimed, Fault> {
+        let (n, at) = self.claim(by, name)?;
+        self.settle();
+        self.act(|book, given| book.claimed(by, (n, &at), given)).expect("it is over")
+    }
+    pub fn done(
+        &mut self,
+        by: &Session,
+        name: &str,
+        generation: Option<u32>,
+        text: Option<&str>,
+    ) -> Result<u64, Fault> {
+        let done = harness::Done {
+            session: by.clone(),
+            message: name.try_into().unwrap(),
+            generation: generation.map(|n| n.try_into().unwrap()),
+            text: text.map(Into::into),
+        };
+        self.act(|book, given| book.done(&at_work(by), done, given))
+    }
+    pub fn outcome(&self, of: &Session, n: u64) -> Outcome {
+        self.book.outcome(of, n).expect("it is known")
+    }
+    /// What a watch that begins prints for this session.
+    pub fn events(&mut self, of: &Session) -> Vec<Event> {
+        let caller = at_work(of);
+        let mut after = None;
+        let mut events = vec![];
+        loop {
+            let watch =
+                self.act(|book, given| book.watch(&caller, Some(of), after, given)).unwrap();
+            after = Some(watch.1.position);
+            let Some(event) = watch.1.event else { return events };
+            self.act(|book, given| book.heard(&caller, Some(of), after.unwrap(), given));
+            events.push(event);
+        }
+    }
+
+    /// What this device wrote in a channel, but for introductions.
+    pub fn mine(&self, channel: usize) -> Vec<Message> {
+        let mine = self.logs[channel].messages().into_iter().filter(|(_, author, message)| {
+            *author == ME && !matches!(message.content, Content::Introduction(_))
+        });
+        mine.map(|(_, _, message)| message).collect()
+    }
+    pub fn texts(&self, channel: usize) -> Vec<String> {
+        self.mine(channel).into_iter().map(|message| message.text).collect()
+    }
+}
+
+pub fn caller(folder: &str) -> Caller {
+    Caller { folder: folder.into(), program: Some("claude-code".try_into().unwrap()) }
+}
+/// A session works in the folder that its topic names.
+pub fn at_work(session: &Session) -> Caller {
+    let topic = session.as_str().rsplit_once('-').unwrap().0;
+    caller(&format!("/work/{}", topic.split('-').next().unwrap()))
+}
+
+pub fn in_room<T>(log: &LogId, line: &Line, call: impl FnOnce(Room<'_>) -> T) -> T {
+    let members: Vec<_> = line.members.iter().map(|one| (device(*one), owner(*one))).collect();
+    call(Room { log, policy: &line.policy, members: &members })
+}
+pub fn in_what<T>(put: &Put, call: impl FnOnce(What<'_>) -> T) -> T {
+    match put {
+        Put::Note(one, bytes) => {
+            let by = By { device: &device(*one), enrolled: &enrolled(*one) };
+            call(What::Note { by, bytes })
+        }
+        Put::Mine(request, _) => call(What::Sent(request)),
+        Put::Change(one) => {
+            let by = By { device: &device(*one), enrolled: &enrolled(*one) };
+            call(What::Control { by, kind: Kind::Change })
+        }
+        Put::Late(_) | Put::Nothing => call(What::Nothing),
+    }
+}
+
+/// Why a call did nothing.
+pub fn error<T: std::fmt::Debug>(result: Result<T, Fault>) -> Error {
+    match result {
+        Err(Fault::Refused(refusal)) => refusal.error,
+        other => panic!("{other:?}"),
+    }
+}
+pub fn hint<T: std::fmt::Debug>(result: Result<T, Fault>) -> String {
+    match result {
+        Err(Fault::Refused(refusal)) => refusal.hint,
+        Err(Fault::Failed(why)) => why,
+        other => panic!("{other:?}"),
+    }
+}
+pub fn to(one: usize, session: Option<&Session>) -> Address {
+    match identity(one) {
+        Identity::Person(person) => Address::Person(person),
+        Identity::Agent(agent) => Address::Agent(agent, session.cloned()),
+    }
+}
