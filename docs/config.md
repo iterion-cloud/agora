@@ -86,8 +86,11 @@ Only a session whose [limits](#limits) let the message in: its program, its fold
 channel. Among those that are open:
 
 1. the one that the message names, when it names one;
-2. then by program: in the order of `prefer`, and the other programs after;
-3. then the one that wrote last in this channel, or else the one that was busy last.
+2. then those that an `agora watch` hears: nothing wakes the others;
+3. then by program: in the order of `prefer`, and the other programs after;
+4. then the one that wrote last in this channel, or else the one that was busy last.
+
+It keeps the message until it is [over](daemon.md#sessions).
 
 **`prefer` is an order, not a limit**: a program it leaves out still comes after the others,
 and an empty list says nothing. To keep a program out, use `deliver_to`.

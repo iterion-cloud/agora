@@ -76,9 +76,11 @@ loop.
   print it: `after` does not prove it, since a program can stop its watch at the first line.
 - **Always answer a position**, even with no event. An event that comes between two calls is then
   found by the second.
-- **Without `after`, a watch begins**: give first what still has to be heard, then what comes.
+- **Without `after`, a watch begins**: give first [what still has to be heard](#sessions), then what
+  comes.
 - **Without a `session`, give the events of the sessions that this program joined from this
-  folder.** Otherwise a message for one project would wake the agent of another.
+  folder.** Otherwise a message for one project would wake the agent of another. A watch that begins
+  is first given only those of the session that it keeps: the others are conversations of the past.
 - An `after` that is beyond the last position comes from a store that was lost. Begin, with
   positions above it: the watch never prints an event that does not move forward.
 - While the owner has every agent stopped, `next` still answers. A refusal ends the watch, and
@@ -90,6 +92,40 @@ The watch tries again when the daemon is away: after 100 ms, then twice as long 
 seconds. After 5 minutes, it says so and ends with an error, since a watch that hears nothing looks
 like a quiet channel. A watch that a program starts again begins again, so an event can come twice,
 as [the page](harness.md#events) says.
+
+## Sessions
+
+`agora::mail` keeps what an agent has in hand on this machine: its sessions, the messages that wait
+for them, and the events. It holds the rules below, reads no clock and touches no file. The daemon
+gives it the time, stores it whole with each entry that changes it, and calls `Mail::start` when it
+starts.
+
+- **A session is open for 30 minutes after its last call.** A program can work longer than that
+  without a call, or wait for its owner. So a watch keeps one session open for as long as it asks,
+  and a minute more, up to a week after the last call. It keeps the one that it names, or else the
+  one that called last among those that it hears.
+- **What a watch kept open when the daemon ended stays open for a minute** when it starts again: the
+  watch needs a few seconds to come back.
+- [One session wakes](config.md#which-session-wakes) for a message. When none is open, the message
+  wakes the next one that opens.
+- **A session that is over gives back what woke it and that it did not read**: it goes to another
+  one, as if it had just come. So does a message that no watch has printed, when a watch begins to
+  hear another session.
+- A message that names a session that is over goes to another one, and the watch of the first one is
+  told all the same, if it still runs.
+- **A message that names an open session, which the limits let it reach, waits for that one alone**:
+  the others do not see it in their inbox, and one that reads it by its name does not settle it. Otherwise it waits for
+  every session that the limits let it reach, and the first that has the letter settles it. A claim
+  or an `agora_done` shows that its session has the letter.
+- **What a session still has to hear is what its own watch has not printed** (`heard`), and that
+  `agora_inbox` has not shown it. No other call counts: the agent learned nothing from it. A line
+  that was printed in the conversation of another session does not count either.
+- **A message is told three times at most to a session that never looks at its inbox**, once for each
+  watch that begins. A program that one line wakes would otherwise turn for ever.
+- **A stop is told to the sessions that are open. Its end is told to every one that knew of the
+  stop**, however late it comes back: it was told to send nothing.
+- 1,000 sessions and 2,000 messages are remembered. The session that called the longest ago goes
+  first, then its identifier is `unknown_session`. Messages that were read go first, then the oldest.
 
 ## On the wire
 
@@ -105,11 +141,6 @@ reads another `format` says which one it speaks, and the program has to be start
 `ask` is the name of a tool, or `next` with `session` and `after`. The answer is one of
 `{"done":…}`, `{"refused":…}` with a `Refusal`, `{"failed":"…"}` and `"toolong"`.
 
-## What is not written yet
-
-**Which sessions are open, which one a message wakes, and what a watch that begins still has to
-hear.** These rules come with the daemon, in the change that also runs them.
-
 ## What this does not do
 
 - **A program of the same account can go around it**: start `agora mcp` in another folder, give
@@ -118,3 +149,5 @@ hear.** These rules come with the daemon, in the change that also runs them.
 - A program that changes folder after it started `agora mcp` is still known by the first one.
 - On macOS, the account and the folder come from other calls of the system. That code compiles,
   and has not run yet.
+- A program that ends just after `agora_inbox` showed it a message is not woken for it again while
+  its session is open. The message stays in the inbox.

@@ -23,6 +23,10 @@ const OPEN: u64 = 30 * 60;
 const HEARD: u64 = 60;
 /// The most that a watch keeps a session open after its last call.
 const KEPT: u64 = 7 * 86_400;
+/// How many times a session that does not look at its inbox hears of one message.
+const TOLD: u8 = 3;
+/// How many sessions are remembered. The one that called the longest ago goes first.
+pub const SEATS: usize = 1000;
 /// How many messages are remembered, those that were read included.
 pub const LETTERS: usize = 2000;
 /// How many messages one answer lists.
@@ -44,15 +48,22 @@ pub struct Seat {
     called: u64,
     /// The last time that a watch asked, and kept it open.
     heard: Option<u64>,
+    /// It was told that the owner stopped every agent, and not that they let them go on.
+    stopped: bool,
     /// When it wrote last in each channel.
     wrote: BTreeMap<LogId, u64>,
 }
 
 impl Seat {
+    // A clock that was set back makes nothing last longer.
+    fn is_heard(&self, now: u64) -> bool {
+        self.heard.is_some_and(|heard| now.abs_diff(heard) < HEARD)
+    }
+    fn is_watched(&self, now: u64) -> bool {
+        self.is_heard(now) && now.abs_diff(self.called) < KEPT
+    }
     fn is_open(&self, now: u64) -> bool {
-        let called = now.saturating_sub(self.called);
-        let watched = |heard| now.saturating_sub(heard) < HEARD && called < KEPT;
-        called < OPEN || self.heard.is_some_and(watched)
+        now.abs_diff(self.called) < OPEN || self.is_watched(now)
     }
 }
 
@@ -75,8 +86,17 @@ struct Held {
     came: Arrived,
     /// No session has the letter, as far as anyone knows.
     waits: bool,
-    /// This session was woken for it.
-    told: Option<Session>,
+    told: Option<Told>,
+}
+
+/// The session that was woken for a message.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct Told {
+    session: Session,
+    /// How many times its watch has printed it.
+    heard: u8,
+    /// Its inbox showed it.
+    listed: bool,
 }
 
 impl Held {
@@ -84,6 +104,9 @@ impl Held {
         let name = self.came.letter.message.as_str();
         let label = name.split_once('#').expect("a name holds a label and a number").0;
         label.try_into().expect("the label of a name is one")
+    }
+    fn names(&self, session: &Session) -> bool {
+        self.came.to.as_ref() == Some(session)
     }
 }
 
@@ -102,20 +125,44 @@ fn session(event: &Event) -> &Session {
         | Event::Resumed { session } => session,
     }
 }
+fn message(event: &Event) -> Option<&MessageName> {
+    match event {
+        Event::Message { message, .. } => Some(message),
+        _ => None,
+    }
+}
+fn tells(letter: &Letter, session: Session) -> Event {
+    let kind: Asked = letter.kind;
+    Event::Message { session, message: letter.message.clone(), kind }
+}
 
 /// This client never gave this identifier, or forgot it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Unknown;
+
+/// What one watch is there for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Hears {
+    /// Every session whose events it prints.
+    pub all: Vec<Session>,
+    /// The one that it keeps open, whose agent reads what it prints.
+    pub keeps: Option<Session>,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Mail {
     seats: BTreeMap<Session, Seat>,
     /// In the order they came.
     letters: VecDeque<Held>,
-    /// What a watch still has to hear, in the order of their positions.
+    /// What a watch still has to hear, in the order of their positions. A message is there
+    /// once for each session at most.
     events: VecDeque<Stored>,
     /// The last position that was given to an event.
     last: u64,
+    /// The owner stopped every agent.
+    stopped: bool,
+    /// The last time that it was given.
+    now: u64,
 }
 
 impl Mail {
@@ -126,21 +173,43 @@ impl Mail {
             letters: VecDeque::new(),
             events: VecDeque::new(),
             last: clock,
+            stopped: false,
+            now: 0,
         }
+    }
+
+    /// The daemon starts again. A watch comes back within a few seconds: until then, what
+    /// it kept open when the daemon ended stays open.
+    pub fn start(&mut self, now: u64) {
+        let then = self.now;
+        self.seats.values_mut().filter(|seat| seat.is_watched(then)).for_each(|seat| {
+            seat.heard = Some(now);
+        });
     }
 
     pub fn seat(&self, session: &Session) -> Option<&Seat> {
         self.seats.get(session)
     }
 
-    /// `agora_join`, for a new session or for one that comes back.
-    pub fn join(&mut self, session: &Session, caller: &Caller, now: u64) {
+    /// `agora_join`, for a new session or for one that comes back. Answers the session that
+    /// is forgotten to make room for it: its keys and its drafts go too.
+    pub fn join(&mut self, session: &Session, caller: &Caller, now: u64) -> Option<Session> {
+        if self.call(session, caller, now).is_ok() {
+            return None;
+        }
         let Caller { folder, program } = caller.clone();
-        let before = self.seats.remove(session);
-        let (heard, wrote) = before.map_or_else(Default::default, |seat| (seat.heard, seat.wrote));
-        let seat = Seat { folder, program, called: now, heard, wrote };
+        let (stopped, wrote) = (self.stopped, BTreeMap::new());
+        let seat = Seat { folder, program, called: now, heard: None, stopped, wrote };
+        let forgotten = (self.seats.len() >= SEATS).then(|| {
+            let by_age = |(_, seat): &(&Session, &Seat)| (seat.is_open(now), seat.called);
+            self.seats.iter().min_by_key(by_age).expect("there are some").0.clone()
+        });
         self.seats.insert(session.clone(), seat);
-        self.forget(session);
+        if let Some(old) = &forgotten {
+            self.seats.remove(old);
+            self.events.retain(|stored| self::session(&stored.event) != old);
+        }
+        forgotten
     }
 
     /// Any other call.
@@ -148,16 +217,9 @@ impl Mail {
         let seat = self.seats.get_mut(session).ok_or(Unknown)?;
         (seat.folder, seat.program) = (caller.folder.clone(), caller.program.clone());
         seat.called = now;
-        self.forget(session);
+        // The answer says so.
+        seat.stopped |= self.stopped;
         Ok(())
-    }
-
-    /// It learns the rest from the answers of the tools.
-    fn forget(&mut self, session: &Session) {
-        self.events.retain(|stored| {
-            let is_message = matches!(stored.event, Event::Message { .. });
-            is_message || self::session(&stored.event) != session
-        });
     }
 
     /// It wrote in this channel: the next message there wakes it first.
@@ -187,12 +249,43 @@ impl Mail {
         }
     }
 
-    /// Something else for a session: what became of a draft, a stop, or its end.
+    /// What became of a draft of a session.
     pub fn tell(&mut self, event: Event) {
         self.store(event);
     }
 
+    /// The owner stops every agent, or lets them go on. Every open session hears of a stop,
+    /// and every one that knew of it hears of its end, however late it comes back.
+    pub fn stop(&mut self, stopped: bool, now: u64) {
+        if std::mem::replace(&mut self.stopped, stopped) == stopped {
+            return;
+        }
+        for (_, seat) in self.seats.iter_mut().filter(|(_, seat)| seat.is_open(now)) {
+            seat.stopped |= stopped;
+        }
+        // The last word of the owner takes the place of those that were not heard.
+        self.events.retain(|stored| {
+            !matches!(stored.event, Event::Stopped { .. } | Event::Resumed { .. })
+        });
+        let knows = |seat: &Seat| seat.stopped && (!stopped || seat.is_open(now));
+        let told = self.seats.iter().filter(|(_, seat)| knows(seat));
+        let told: Vec<_> = told.map(|(session, _)| session.clone()).collect();
+        for session in told {
+            self.store(if stopped {
+                Event::Stopped { session }
+            } else {
+                Event::Resumed { session }
+            });
+        }
+    }
+
     fn store(&mut self, event: Event) {
+        if message(&event).is_some() {
+            self.events.retain(|stored| {
+                message(&stored.event) != message(&event)
+                    || session(&stored.event) != session(&event)
+            });
+        }
         self.last += 1;
         self.events.push_back(Stored { position: self.last, event });
     }
@@ -202,69 +295,108 @@ impl Mail {
     /// session opened, or another one closed. `may` says whether the limits let this
     /// channel reach a session. Tells whether a watch has something to hear.
     pub fn wake(&mut self, may: impl Fn(&Seat, &ChannelLabel) -> bool, now: u64) -> bool {
+        self.now = now;
         let open: Vec<_> = self.seats.iter().filter(|(_, seat)| seat.is_open(now)).collect();
-        let is_open = |one: &Session| open.iter().any(|(session, _)| *session == one);
-        let mut woken = vec![];
+        let mut moves = vec![];
         for (i, held) in self.letters.iter().enumerate() {
             let came = &held.came;
-            let has = |one: &Option<Session>| one.as_ref().is_some_and(is_open);
-            let is_done = has(&held.told) && (held.told == came.to || !has(&came.to));
-            if !held.waits || !came.wakes || is_done {
+            if !held.waits || !came.wakes {
                 continue;
             }
             let label = held.label();
-            let named = |session: &Session| came.to.as_ref() == Some(session);
             let rank = |seat: &Seat| {
                 let is = |program: &Program| Some(program) == seat.program.as_ref();
                 came.prefer.iter().position(is).unwrap_or(came.prefer.len())
             };
-            let reached = open.iter().filter(|(_, seat)| may(seat, &label));
-            let best = reached.max_by_key(|(session, seat)| {
+            let reached = || open.iter().filter(|(_, seat)| may(seat, &label));
+            // Nothing wakes a session that no watch hears.
+            let best = reached().max_by_key(|(session, seat)| {
                 let wrote = seat.wrote.get(&came.at.channel);
-                (named(session), Reverse(rank(seat)), wrote, seat.called)
+                let watched = seat.is_watched(now);
+                (held.names(session), watched, Reverse(rank(seat)), wrote, seat.called)
             });
-            // Once woken, an open session keeps it, unless the one that is named opens.
-            if let Some((session, _)) = best
-                && held.told.as_ref() != Some(session)
-                && (named(session) || !has(&held.told))
-            {
-                woken.push((i, (*session).clone()));
+            let told = held.told.as_ref();
+            let told = told.and_then(|told| {
+                let (_, seat) = reached().find(|(session, _)| **session == told.session)?;
+                Some((told, seat.is_watched(now) || told.heard > 0 || told.listed))
+            });
+            let stays = match (told, best) {
+                (None, None) => held.told.is_none(),
+                (None, Some(_)) => false,
+                // It keeps what it knows of, unless the one that is named opens.
+                (Some((told, knows)), Some((best, seat))) => {
+                    told.session == **best || !held.names(best) && (knows || !seat.is_watched(now))
+                }
+                (Some(_), None) => unreachable!("the best is at least that one"),
+            };
+            if !stays {
+                moves.push((i, best.map(|(session, _)| (*session).clone())));
             }
         }
-        let some = !woken.is_empty();
-        for (i, session) in woken {
+        let some = moves.iter().any(|(_, to)| to.is_some());
+        for (i, to) in moves {
             let held = &mut self.letters[i];
-            held.told = Some(session.clone());
-            let event = tells(&held.came.letter, session);
-            self.store(event);
+            let told = to.clone().map(|session| Told { session, heard: 0, listed: false });
+            let before = std::mem::replace(&mut held.told, told);
+            let letter = held.came.letter.clone();
+            // The one that is named may still hear of it.
+            if let Some(before) = before.filter(|before| !held.names(&before.session)) {
+                let event = tells(&letter, before.session);
+                self.events.retain(|stored| stored.event != event);
+            }
+            if let Some(session) = to {
+                self.store(tells(&letter, session));
+            }
         }
         some
     }
 
-    /// Whether this session finds this message in its inbox.
-    fn finds(&self, held: &Held, session: &Session, now: u64) -> bool {
-        let other = held.came.to.as_ref().filter(|to| *to != session);
-        let seat = other.and_then(|to| self.seats.get(to));
-        held.waits && !seat.is_some_and(|seat| seat.is_open(now))
+    /// Whether this message waits for this session: another one that it names, that is open
+    /// and that the limits let it reach, has it for itself.
+    fn waits(
+        &self,
+        held: &Held,
+        session: &Session,
+        may: impl Fn(&Seat, &ChannelLabel) -> bool,
+        now: u64,
+    ) -> bool {
+        let label = held.label();
+        let reached = |one: &Session| self.seats.get(one).filter(|seat| may(seat, &label));
+        let named = held.came.to.as_ref().filter(|to| *to != session).and_then(reached);
+        held.waits && reached(session).is_some() && !named.is_some_and(|seat| seat.is_open(now))
     }
 
-    /// The oldest messages that wait for this session, and whether others do.
+    /// The oldest messages that wait for this session, and whether others do. It knows of
+    /// them from there on, and of what became of its drafts, which the same answer holds.
     pub fn inbox(
-        &self,
+        &mut self,
         session: &Session,
         may: impl Fn(&Seat, &ChannelLabel) -> bool,
         now: u64,
     ) -> Result<(Vec<Envelope>, bool), Unknown> {
-        let seat = self.seats.get(session).ok_or(Unknown)?;
-        let found = |held: &&Held| self.finds(held, session, now) && may(seat, &held.label());
-        let mut list: Vec<_> = self.letters.iter().filter(found).take(LISTED + 1).collect();
+        // While agents are stopped, nobody gets this answer.
+        self.seats.get_mut(session).ok_or(Unknown)?.stopped = false;
+        let found = |(_, held): &(usize, &Held)| self.waits(held, session, &may, now);
+        let found = self.letters.iter().enumerate().filter(found).map(|(i, _)| i);
+        let mut list: Vec<_> = found.take(LISTED + 1).collect();
         let more = list.len() > LISTED;
         list.truncate(LISTED);
-        let envelope = |held: &Held| {
+        let mut envelopes = vec![];
+        for i in list {
+            let held = &mut self.letters[i];
+            if let Some(told) = held.told.as_mut().filter(|told| told.session == *session) {
+                told.listed = true;
+            }
             let Letter { message, kind, from, standing, .. } = held.came.letter.clone();
-            Envelope { message, kind, from, standing }
-        };
-        Ok((list.into_iter().map(envelope).collect(), more))
+            envelopes.push(Envelope { message, kind, from, standing });
+        }
+        self.events.retain(|stored| {
+            let listed =
+                |name: &MessageName| envelopes.iter().any(|envelope| envelope.message == *name);
+            self::session(&stored.event) != session
+                || message(&stored.event).is_some_and(|name| !listed(name))
+        });
+        Ok((envelopes, more))
     }
 
     /// Where the message of this name is, and its letter. It stays there once read.
@@ -273,14 +405,23 @@ impl Mail {
         Some((&held.came.at, &held.came.letter))
     }
 
-    /// A program has this letter: it is read. Tells whether its receipt has to leave: the
-    /// first session that has it settles it.
-    pub fn got(&mut self, at: &At) -> bool {
-        let Some(held) = self.letters.iter_mut().find(|held| held.came.at == *at && held.waits)
-        else {
+    /// The program of this session has this letter, or the session claims or ends the work
+    /// that it asks for. Tells whether its `read` receipt has to leave: the first session
+    /// that it waited for settles it, and nobody else.
+    pub fn got(
+        &mut self,
+        session: &Session,
+        at: &At,
+        may: impl Fn(&Seat, &ChannelLabel) -> bool,
+        now: u64,
+    ) -> bool {
+        let Some(i) = self.letters.iter().position(|held| held.came.at == *at) else {
             return false;
         };
-        held.waits = false;
+        if !self.waits(&self.letters[i], session, may, now) {
+            return false;
+        }
+        self.letters[i].waits = false;
         self.settle();
         true
     }
@@ -289,10 +430,7 @@ impl Mail {
     fn settle(&mut self) {
         let waits = self.letters.iter().filter(|held| held.waits);
         let waits: BTreeSet<_> = waits.map(|held| &held.came.letter.message).collect();
-        self.events.retain(|stored| match &stored.event {
-            Event::Message { message, .. } => waits.contains(message),
-            _ => true,
-        });
+        self.events.retain(|stored| message(&stored.event).is_none_or(|name| waits.contains(name)));
     }
 
     /// A watch asks: the sessions that it hears, one of them kept open.
@@ -301,7 +439,7 @@ impl Mail {
         caller: &Caller,
         session: Option<&Session>,
         now: u64,
-    ) -> Result<Vec<Session>, Unknown> {
+    ) -> Result<Hears, Unknown> {
         let hears = |(one, seat): &(&Session, &mut Seat)| match session {
             Some(session) => *one == session,
             None => seat.folder == caller.folder && seat.program == caller.program,
@@ -311,17 +449,49 @@ impl Mail {
             return Err(Unknown);
         }
         // Nothing tells the others from conversations that are over.
-        if let Some((_, seat)) = heard.iter_mut().max_by_key(|(_, seat)| seat.called) {
+        let kept = heard.iter_mut().max_by_key(|(_, seat)| seat.called).map(|(one, seat)| {
+            let begins = !seat.is_heard(now);
             seat.heard = Some(now);
+            ((*one).clone(), begins)
+        });
+        let all = heard.into_iter().map(|(one, _)| one.clone()).collect();
+        if let Some((one, true)) = &kept {
+            self.again(one);
         }
-        Ok(heard.into_iter().map(|(one, _)| one.clone()).collect())
+        Ok(Hears { all, keeps: kept.map(|(one, _)| one) })
     }
 
-    /// The first event after this position for one of these sessions. Without a position,
-    /// what they still have to hear: a watch that asks again from a position has printed
-    /// what came before.
-    pub fn next(&mut self, hears: &[Session], after: Option<Number>) -> Heard {
-        let after = after.map_or(0, Number::get);
+    /// A watch begins to keep this session. What it still has to hear is told as new, so
+    /// that a watch that is already further finds it.
+    fn again(&mut self, one: &Session) {
+        let is_its = |stored: &Stored| session(&stored.event) == one;
+        let (its, others) = std::mem::take(&mut self.events).into_iter().partition(is_its);
+        self.events = others;
+        let its: VecDeque<Stored> = its;
+        let mut its: Vec<_> = its.into_iter().map(|stored| stored.event).collect();
+        // The program may have ended with the line in its hands.
+        let lost = |told: &Told| (1..TOLD).contains(&told.heard) && !told.listed;
+        for held in self.letters.iter().filter(|held| held.waits) {
+            if held.told.as_ref().is_some_and(|told| told.session == *one && lost(told)) {
+                its.push(tells(&held.came.letter, one.clone()));
+            }
+        }
+        its.into_iter().for_each(|event| self.store(event));
+    }
+
+    /// The first event after this position for what this watch hears. Without one, a watch
+    /// begins: it is given what the session that it keeps still has to hear, and goes on
+    /// from the position that it is told, within the same question too.
+    pub fn next(&mut self, hears: &Hears, after: Option<Number>) -> Heard {
+        let number = |n: u64| n.try_into().expect("positions stay below 2^53");
+        let kept: Vec<_> = hears.keeps.iter().cloned().collect();
+        let (after, all) = match after {
+            Some(after) => (after.get(), &hears.all),
+            None => {
+                kept.iter().for_each(|one| self.again(one));
+                (0, &kept)
+            }
+        };
         if after > self.last {
             // It comes from a store that was lost, and only goes forward.
             self.last = after;
@@ -330,17 +500,17 @@ impl Mail {
                 stored.position = self.last;
             }
         }
-        // It printed what comes before: only a message is worth saying again.
-        self.events.retain(|stored| {
-            let event = &stored.event;
-            let is_message = matches!(event, Event::Message { .. });
-            stored.position > after || is_message || !hears.contains(session(event))
+        // The one that is named and is over, and the one that was woken instead: one line.
+        let is_said_twice = |event: &Event| {
+            let held =
+                self.letters.iter().find(|held| Some(&held.came.letter.message) == message(event));
+            let told = held.and_then(|held| held.told.as_ref()).map(|told| &told.session);
+            message(event).is_some()
+                && told.is_some_and(|told| told != session(event) && all.contains(told))
+        };
+        let found = self.events.iter().find(|Stored { position, event }| {
+            *position > after && all.contains(session(event)) && !is_said_twice(event)
         });
-        let found = self.events.iter().find(|stored| {
-            let event = &stored.event;
-            stored.position > after && hears.contains(session(event))
-        });
-        let number = |n: u64| n.try_into().expect("positions stay below 2^53");
         match found {
             Some(stored) => {
                 Heard { position: number(stored.position), event: Some(stored.event.clone()) }
@@ -348,9 +518,27 @@ impl Mail {
             None => Heard { position: number(self.last), event: None },
         }
     }
-}
 
-fn tells(letter: &Letter, session: Session) -> Event {
-    let kind: Asked = letter.kind;
-    Event::Message { session, message: letter.message.clone(), kind }
+    /// This watch has printed the event of this position. It is not said again, unless it
+    /// was printed in the conversation of another session.
+    pub fn heard(&mut self, hears: &Hears, position: Number) {
+        let is_it = |stored: &Stored| {
+            stored.position == position.get()
+                && hears.keeps.as_ref() == Some(session(&stored.event))
+        };
+        let Some(i) = self.events.iter().position(is_it) else { return };
+        let event = self.events.remove(i).expect("it was found").event;
+        if let Event::Resumed { session } = &event
+            && let Some(seat) = self.seats.get_mut(session)
+        {
+            seat.stopped = false;
+        }
+        let held =
+            self.letters.iter_mut().find(|held| Some(&held.came.letter.message) == message(&event));
+        if let Some(told) = held.and_then(|held| held.told.as_mut())
+            && told.session == *session(&event)
+        {
+            told.heard = told.heard.saturating_add(1);
+        }
+    }
 }

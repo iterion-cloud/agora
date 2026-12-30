@@ -7,6 +7,7 @@ pub mod mail;
 pub mod mcp;
 pub mod names;
 mod peer;
+pub mod room;
 pub mod say;
 pub mod server;
 pub mod watch;
