@@ -482,7 +482,6 @@ fn a_device_that_was_removed_stops_for_good() {
     let (mut alice, mut bob) = (inside(&crowd.g, &a), inside(&crowd.g, &b));
     let id = alice.id();
     by_hand(&mut alice, |client, at| client.remove(&id, at, bob.device()).unwrap());
-    alice.desk.say("secret");
     alice.settle();
     // It has to say so before it stops.
     let calls = 1;
@@ -495,9 +494,14 @@ fn a_device_that_was_removed_stops_for_good() {
     let last = bob.desk.book().heard.last().unwrap().1.clone();
     assert_eq!(last, Heard::Control(alice.device().clone(), Kind::Change));
     // After a start, it says so again, and nothing else.
-    bob.start();
-    assert_eq!(bob.settle(), Next::Stop);
-    assert!(bob.desk.book().refused.is_empty(), "{:?}", bob.desk.book().refused);
+    for text in ["secret", "and more"] {
+        bob.start();
+        assert_eq!(bob.settle(), Next::Stop);
+        assert!(bob.desk.book().refused.is_empty(), "{:?}", bob.desk.book().refused);
+        assert!(bob.desk.book().notes().is_empty());
+        alice.desk.say(text);
+        alice.settle();
+    }
 }
 
 /// Only its arrival opens the channel again for the desk.

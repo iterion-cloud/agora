@@ -620,8 +620,6 @@ impl<T: Relay> Door<'_, '_, T> {
     fn keep(&mut self, place: Place, client: Option<Client>, rest: Duration) {
         let (ways, log) = (self.ways, place.log.clone());
         let bell = ways.control.keeper(&log);
-        // The first wait names it, and answers at once.
-        ways.control.watch(&log, Number::default());
         let keeper = match client {
             Some(client) => Keeper::with(ways.machine, ways.follow, place, client),
             None => Keeper::new(ways.machine, ways.follow, place),

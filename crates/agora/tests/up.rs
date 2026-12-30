@@ -161,6 +161,7 @@ fn a_machine_comes_in_speaks_stops_and_goes_on() {
         agent.desk.panics.store(true, Relaxed);
         alice.desk.say("are you there?");
         alice.settle();
+        control.news(&log);
         agent.until("a failure", |book| matches!(book.standing(), Some(Standing::Paused(_))));
         control.news(&log);
         agent.until("the note", |book| book.notes().len() == 2);
@@ -176,6 +177,7 @@ fn a_machine_comes_in_speaks_stops_and_goes_on() {
         assert_eq!(stores(state.path(), &log), 1);
         // Taken out, then let in again: another store, and the same channel.
         remove(&mut alice, &device);
+        control.news(&log);
         agent.until("it is out", bench::Book::is_over);
         invite(&mut alice);
         until("it is in again", || {
@@ -185,7 +187,16 @@ fn a_machine_comes_in_speaks_stops_and_goes_on() {
         assert_eq!(stores(state.path(), &log), 2);
         alice.desk.say("again");
         alice.settle();
+        control.news(&log);
         agent.until("a note", |book| book.notes().last() == Some(&"again"));
+        // The last store is the one that goes on after a failure.
+        agent.desk.panics.store(true, Relaxed);
+        alice.desk.say("still there?");
+        alice.settle();
+        control.news(&log);
+        agent.until("a failure", |book| matches!(book.standing(), Some(Standing::Paused(_))));
+        control.news(&log);
+        agent.until("the last note", |book| book.notes().last() == Some(&"still there?"));
     });
 }
 /// The store of the channel was made, and the process ended before it wrote down that the
