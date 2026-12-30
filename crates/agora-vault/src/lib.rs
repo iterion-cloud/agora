@@ -74,6 +74,9 @@ pub enum Error {
     /// No keyring answers in this session.
     KeyringAbsent,
     KeyringLocked,
+    /// The keyring puts a question to the person before each change. The crate shows none,
+    /// so another way is needed.
+    KeyringAsks,
     /// What the keyring answered: the name or the number of an error, never its text.
     KeyringRefused(String),
     /// The keyring answers, and has no key for this vault.
@@ -108,6 +111,9 @@ impl fmt::Display for Error {
             Self::Reopen => "the last change may not be durable: open the vault again",
             Self::KeyringAbsent => "no system keyring answers in this session",
             Self::KeyringLocked => "the system keyring is locked",
+            Self::KeyringAsks => {
+                "the system keyring asks a question before a change, and nothing here can show it"
+            }
             Self::KeyringWithoutKey => "the system keyring has no key for this vault",
             Self::OldKeyKept => {
                 "the vault changed its key, and the system keyring kept the old one"
@@ -121,7 +127,13 @@ impl std::error::Error for Error {
     }
 }
 
-type Secret = Zeroizing<[u8; 32]>;
+/// A key that stays where it was written: moving it moves a pointer, and leaves no copy.
+type Secret = Box<Zeroizing<[u8; 32]>>;
+fn secret(bytes: &[u8; 32]) -> Secret {
+    let mut out = Secret::default();
+    out.copy_from_slice(bytes);
+    out
+}
 
 pub struct Vault {
     dir: Dir,
@@ -137,7 +149,8 @@ impl fmt::Debug for Vault {
 }
 impl Vault {
     /// The way of the vault in this directory, so that the caller knows what to ask for.
-    /// Nothing proves it before the vault opens.
+    /// Nothing proves it before the vault opens: remember the way you chose, and refuse
+    /// another one.
     pub fn way_of(dir: &Path) -> Result<Way, Error> {
         Ok(Header::parse(&dir::read(dir)?)?.0.way)
     }
@@ -159,6 +172,7 @@ impl Vault {
         if dir.exists()? {
             return Err(Error::Exists);
         }
+        dir.empty = true;
         let lid = install(&mut dir, name, key, &Entries::new(), keyring)?;
         Ok(Self { dir, name: name.into(), lid, keyring })
     }
@@ -174,12 +188,14 @@ impl Vault {
             _ if key.way() != header.way => return Err(Error::OtherWay(header.way)),
             Key::Keyring => kept(keyring, &header)?.ok_or(Error::KeyringWithoutKey)?,
             Key::Passphrase(phrase) => header.stretch(phrase)?,
-            Key::Given(key) => Zeroizing::new(*key),
+            Key::Given(key) => secret(key),
         };
         let vault = Self { dir, name: name.into(), lid: Lid::new(header, &secret)?, keyring };
         vault.read()?;
         Ok(vault)
     }
+    /// After a `rekey` that answers `Reopen`, this is still the way of before, and the file
+    /// has the new one.
     pub fn way(&self) -> Way {
         self.lid.header.way
     }
@@ -205,8 +221,10 @@ impl Vault {
         Ok(found)
     }
     /// Open with this key from now on, and no longer with the one of before. The way may
-    /// stay the same. After any error but `OldKeyKept` and `Reopen`, the vault keeps the
-    /// key it had.
+    /// stay the same. After `OldKeyKept` and `Reopen`, the new key opens it, and the old one
+    /// stays in the keyring. After any other error, the vault keeps the key it had, unless the
+    /// disk is on a network, where a file can be in place and the answer an error: keep both
+    /// keys until it has opened again.
     pub fn rekey(&mut self, key: Key) -> Result<(), Error> {
         let entries = self.read()?;
         let lid = install(&mut self.dir, &self.name, key, &entries, self.keyring)?;
@@ -228,7 +246,8 @@ impl Vault {
 }
 /// Put these entries in place under a new key. The keyring hears of it once the new file
 /// waits on the disk, so a full disk leaves nothing there. A keyring that refuses leaves a
-/// file that nothing opens, and that the next write or opening removes.
+/// file that nothing opens, and that the next write or opening removes. The new key leaves
+/// the keyring again when its file does not take its place.
 fn install(
     dir: &mut Dir,
     name: &str,
@@ -238,28 +257,51 @@ fn install(
 ) -> Result<Lid, Error> {
     let header = Header::new(key.way())?;
     let secret = match key {
-        Key::Keyring => Zeroizing::new(random()?),
+        Key::Keyring => {
+            let mut key = Secret::default();
+            // On the heap at once: an array would come back by the stack.
+            key.copy_from_slice(&Zeroizing::new(AwsLc.random_vec(32).map_err(|_| Error::Random)?));
+            key
+        }
         Key::Passphrase([]) => return Err(Error::EmptyPassphrase),
         Key::Passphrase(phrase) => header.stretch(phrase)?,
-        Key::Given(key) => Zeroizing::new(*key),
+        Key::Given(key) => self::secret(key),
     };
     let lid = Lid::new(header, &secret)?;
     dir.write_next(&lid.seal(name, entries)?)?;
-    if key.way() == Way::Keyring {
-        keyring.set(&lid.header.entry(), &secret)?;
-        // The old key is about to go: a keyring that only says yes is not enough.
-        if kept(keyring, &lid.header)?.as_ref() != Some(&secret) {
-            return Err(Error::KeyringRefused("the key does not come back".into()));
-        }
-        cut("kept");
+    if key.way() != Way::Keyring {
+        dir.swap()?;
+        return Ok(lid);
     }
-    dir.swap()?;
-    Ok(lid)
+    let placed = entrust(keyring, &lid.header, &secret).and_then(|()| dir.swap());
+    // Once the new file is in place, only this key opens it, whatever the answer was.
+    if placed.is_err() && dir.waits() {
+        // The first error is the one to tell. A key that stays opens nothing.
+        _ = keyring.remove(&lid.header.entry());
+    }
+    placed.map(|()| lid)
+}
+/// Give this key to the keyring, and see it come back. The old key is about to go: a keyring
+/// that only says yes is not enough, nor is one that has the key in memory only.
+fn entrust(keyring: &dyn Keyring, header: &Header, secret: &Secret) -> Result<(), Error> {
+    let comes_back = || match kept(keyring, header)? {
+        Some(found) if found == *secret => Ok(()),
+        _ => Err(Error::KeyringRefused("the key does not come back".into())),
+    };
+    keyring.set(&header.entry(), secret)?;
+    comes_back()?;
+    cut("kept");
+    let settles = keyring.settles();
+    if !settles.is_zero() {
+        std::thread::sleep(settles);
+        comes_back()?;
+    }
+    Ok(())
 }
 fn kept(keyring: &dyn Keyring, header: &Header) -> Result<Option<Secret>, Error> {
     let Some(found) = keyring.get(&header.entry())? else { return Ok(None) };
-    let key = <[u8; 32]>::try_from(&found[..]).map_err(|_| Error::Authentication)?;
-    Ok(Some(Zeroizing::new(key)))
+    let key = <&[u8; 32]>::try_from(&found[..]).map_err(|_| Error::Authentication)?;
+    Ok(Some(secret(key)))
 }
 fn random<const N: usize>() -> Result<[u8; N], Error> {
     AwsLc.random_array().map_err(|_| Error::Random)

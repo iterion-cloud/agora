@@ -4,7 +4,7 @@ use crate::{
     link::{Broken, By, Link},
     say::say,
     server::Heard,
-    wire::{NEXT, Next, WAIT},
+    wire::{HAND_OVER, NEXT, Next, WAIT},
 };
 use agora_contract::{
     harness::Refusal,
@@ -21,6 +21,9 @@ use std::{
 /// How long the daemon can be away before the watch ends, and says so.
 pub const PATIENCE: Duration = Duration::from_secs(300);
 
+/// How long `--once` goes on after its first line, when events never stop.
+const MOST: Duration = Duration::from_secs(2);
+
 /// Between two tries: from the first to the second, twice as long each time.
 const PAUSES: (Duration, Duration) = (Duration::from_millis(100), Duration::from_secs(5));
 
@@ -29,6 +32,9 @@ pub struct Watch {
     pub session: Option<Session>,
     /// The event as JSON, for an adapter, and not the line for an agent.
     pub json: bool,
+    /// It prints what waits as soon as there is something, then ends: for a program that the end
+    /// of a command wakes.
+    pub once: bool,
     pub patience: Duration,
 }
 
@@ -38,8 +44,10 @@ pub enum End {
     Refused(Refusal),
     /// The daemon was away for too long.
     Gone(Broken),
-    /// Nobody reads the lines any more.
+    /// Nobody reads the lines any more, or they cannot be written.
     Closed(io::Error),
+    /// It printed what waited, and was asked for no more.
+    Once,
 }
 
 impl Watch {
@@ -49,8 +57,11 @@ impl Watch {
         let mut after = None;
         let mut away: Option<Instant> = None;
         let mut pause = PAUSES.0;
+        let mut first: Option<Instant> = None;
         loop {
-            match self.next(link, after) {
+            // What came with the first event wakes the program once.
+            let rest = self.once && first.is_some();
+            match self.next(link, after, rest) {
                 Ok(Ok((heard, by))) => {
                     if let Some(event) = &heard.event {
                         let line = match self.json {
@@ -63,10 +74,18 @@ impl Watch {
                             return End::Closed(e);
                         }
                         by.got();
+                        by.noted();
+                        let first = *first.get_or_insert_with(Instant::now);
+                        if self.once && first.elapsed() > MOST {
+                            return End::Once;
+                        }
+                    } else if rest {
+                        return End::Once;
                     }
                     after = Some(heard.position);
                     (away, pause) = (None, PAUSES.0);
                 }
+                Ok(Err(_)) | Err(_) if rest => return End::Once,
                 Ok(Err(refusal)) => return End::Refused(refusal),
                 Err(broken) => {
                     if away.is_none() {
@@ -86,11 +105,13 @@ impl Watch {
         &self,
         link: &Link,
         after: Option<Number>,
+        rest: bool,
     ) -> Result<Result<(Heard, By), Refusal>, Broken> {
         let unreadable = |e: String| Broken::Lost(io::Error::new(ErrorKind::InvalidData, e));
-        let next = Next { session: self.session.clone(), after };
+        let next = Next { session: self.session.clone(), after, rest };
         let next = to_raw_value(&next).map_err(|e| unreadable(e.to_string()))?;
-        let (document, by) = match link.ask(NEXT, next, WAIT + Duration::from_secs(10))? {
+        let patience = if rest { HAND_OVER } else { WAIT + Duration::from_secs(10) };
+        let (document, by) = match link.ask(NEXT, next, patience)? {
             Ok(answer) => answer,
             Err(refusal) => return Ok(Err(refusal)),
         };

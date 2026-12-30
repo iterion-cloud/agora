@@ -39,7 +39,7 @@ pub enum Failure {
     Tls(String),
     /// What came is not an answer of the relay.
     Foreign(&'static str),
-    /// Nothing was sent: the server asked to stay away for that long.
+    /// The server asked to stay away for that long. Nothing was sent, or a `417` refused it.
     Paused(Duration),
     /// Nothing was sent: this is not a request.
     Unsendable,
@@ -129,12 +129,14 @@ impl Link {
         if uri.scheme_str() != Some("https") {
             return Err(Invalid("the address starts with https://"));
         }
-        let user = uri.authority().is_none_or(|a| a.as_str().contains('@'));
+        // A name or a number of a machine has at least a letter or a digit.
+        let named = |a: &Authority| a.host().contains(|c: char| c.is_ascii_alphanumeric());
+        let named = uri.authority().is_some_and(|a| named(a) && !a.as_str().contains('@'));
         journal(log::STATIC_MAX_LEVEL)?;
-        if user || address.contains(['?', '#']) {
+        if !named || address.contains(['?', '#']) {
             return Err(Invalid("the address is a server and a path, nothing more"));
         }
-        // `http` drops what is neither the name nor the port, and `ureq` then takes 443.
+        // `http` drops what is neither the name nor the port, and `ureq` goes where the rest says.
         let whole = |a: &Authority| match a.port() {
             Some(port) => a.as_str() == format!("{}:{}", a.host(), port.as_str()),
             None => a.as_str() == a.host(),

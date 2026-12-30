@@ -5,6 +5,7 @@ use security_framework::{
     base,
     passwords::{PasswordOptions, delete_generic_password, generic_password, set_generic_password},
 };
+use std::time::Duration;
 use zeroize::Zeroizing;
 
 const SERVICE: &str = "agora-vault";
@@ -30,6 +31,9 @@ impl Keyring for System {
             Err(e) if e.code() != NOT_FOUND => Err(refusal(e)),
             _ => Ok(()),
         }
+    }
+    fn settles(&self) -> Duration {
+        Duration::ZERO
     }
 }
 fn refusal(e: base::Error) -> Error {

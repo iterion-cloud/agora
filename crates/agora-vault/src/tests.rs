@@ -3,10 +3,12 @@ use std::{
     cell::Cell,
     collections::BTreeMap,
     fs::{self, DirBuilder, File, Permissions},
+    io::ErrorKind,
     os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt, symlink},
     panic::{AssertUnwindSafe, catch_unwind},
     path::PathBuf,
     sync::Mutex,
+    time::{Duration, Instant},
 };
 
 const PHRASE: &[u8] = b"correct horse battery staple";
@@ -32,6 +34,17 @@ struct Fake {
     keys: Mutex<BTreeMap<String, Vec<u8>>>,
     refuse: Mutex<Option<fn() -> Error>>,
     deaf: Mutex<bool>,
+    /// Keeps the key, and answers that it failed.
+    says_no: Mutex<bool>,
+    /// How many readings find a key before it is lost.
+    readings: Mutex<Option<usize>>,
+    /// When each key came, and how long the vault waits for it to be on the disk.
+    came: Mutex<BTreeMap<String, Instant>>,
+    settles: Mutex<Duration>,
+    /// Loses each key this long after it came.
+    loses_after: Mutex<Option<Duration>>,
+    /// Runs while the keyring takes a key.
+    meanwhile: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 impl Fake {
     fn new() -> &'static Self {
@@ -43,6 +56,11 @@ impl Fake {
     fn refuse(&self, why: Option<fn() -> Error>) {
         *self.refuse.lock().unwrap() = why;
     }
+    /// End the keyring as a power cut does, when it writes its file this long after a change.
+    fn cut_power(&self, writes_after: Duration) {
+        let came = self.came.lock().unwrap();
+        self.keys.lock().unwrap().retain(|entry, _| came[entry].elapsed() >= writes_after);
+    }
     fn answer(&self) -> Result<(), Error> {
         self.refuse.lock().unwrap().map_or(Ok(()), |why| Err(why()))
     }
@@ -50,12 +68,30 @@ impl Fake {
 impl Keyring for Fake {
     fn get(&self, entry: &str) -> Result<Option<Zeroizing<Vec<u8>>>, Error> {
         self.answer()?;
+        if let Some(left) = &mut *self.readings.lock().unwrap() {
+            if *left == 0 {
+                return Ok(None);
+            }
+            *left -= 1;
+        }
+        if let Some(after) = *self.loses_after.lock().unwrap()
+            && self.came.lock().unwrap()[entry].elapsed() >= after
+        {
+            return Ok(None);
+        }
         Ok(self.keys.lock().unwrap().get(entry).cloned().map(Zeroizing::new))
     }
     fn set(&self, entry: &str, key: &[u8; 32]) -> Result<(), Error> {
         self.answer()?;
         if !*self.deaf.lock().unwrap() {
             self.keys.lock().unwrap().insert(entry.into(), key.to_vec());
+            self.came.lock().unwrap().insert(entry.into(), Instant::now());
+        }
+        if let Some(run) = self.meanwhile.lock().unwrap().take() {
+            run();
+        }
+        if *self.says_no.lock().unwrap() {
+            return Err(Error::KeyringRefused("TimedOut".into()));
         }
         Ok(())
     }
@@ -63,6 +99,9 @@ impl Keyring for Fake {
         self.answer()?;
         self.keys.lock().unwrap().remove(entry);
         Ok(())
+    }
+    fn settles(&self) -> Duration {
+        *self.settles.lock().unwrap()
     }
 }
 
@@ -381,6 +420,185 @@ fn a_keyring_that_forgets_is_not_trusted() {
     assert_eq!((vault.way(), seed(&vault)), (Way::Given, SEED.to_vec()));
 }
 
+/// As KWallet, which answers from memory before it writes.
+#[test]
+fn a_keyring_that_writes_late_is_waited_for() {
+    let writes_after = Duration::from_millis(300);
+    let late = || {
+        let keyring = Fake::new();
+        *keyring.settles.lock().unwrap() = Duration::from_millis(400);
+        keyring
+    };
+    let keyring = late();
+    let root = root();
+    drop(Vault::create_with(&root, NAME, Key::Keyring, keyring).unwrap());
+    keyring.cut_power(writes_after);
+    assert!(open(&root, Key::Keyring, keyring).is_ok(), "the key of a new vault is lost");
+    for from in [Key::Given(&GIVEN), Key::Keyring] {
+        let keyring = late();
+        let (root, mut vault) = made(from, keyring);
+        vault.rekey(Key::Keyring).unwrap();
+        drop(vault);
+        keyring.cut_power(writes_after);
+        let vault = open(&root, Key::Keyring, keyring).expect("the new key is lost");
+        assert_eq!(seed(&vault), SEED);
+    }
+}
+
+#[test]
+fn a_key_lost_during_the_wait_does_not_take_over() {
+    let keyring = Fake::new();
+    *keyring.settles.lock().unwrap() = Duration::from_millis(1);
+    let (root, mut vault) = made(Key::Given(&GIVEN), keyring);
+    *keyring.readings.lock().unwrap() = Some(1);
+    assert!(matches!(vault.rekey(Key::Keyring), Err(Error::KeyringRefused(_))));
+    drop(vault);
+    assert_eq!(seed(&open(&root, Key::Given(&GIVEN), keyring).unwrap()), SEED);
+}
+
+/// The first reading finds it, and the wait is what shows its loss.
+#[test]
+fn a_key_is_read_again_after_the_wait() {
+    let keyring = Fake::new();
+    let wait = Duration::from_millis(400);
+    *keyring.settles.lock().unwrap() = wait;
+    let (root, mut vault) = made(Key::Given(&GIVEN), keyring);
+    *keyring.loses_after.lock().unwrap() = Some(wait);
+    assert!(matches!(vault.rekey(Key::Keyring), Err(Error::KeyringRefused(_))));
+    drop(vault);
+    assert_eq!(seed(&open(&root, Key::Given(&GIVEN), keyring).unwrap()), SEED);
+}
+
+/// The power goes as soon as the new file is in place.
+#[test]
+fn the_file_waits_for_its_key() {
+    let keyring = Fake::new();
+    *keyring.settles.lock().unwrap() = Duration::from_millis(400);
+    let (root, mut vault) = made(Key::Given(&GIVEN), keyring);
+    stop_at("renamed", move || vault.rekey(Key::Keyring).unwrap());
+    keyring.cut_power(Duration::from_millis(300));
+    assert!(open(&root, Key::Keyring, keyring).is_ok(), "the file came before its key");
+}
+
+/// A rename over a network can be done, and answer an error.
+#[test]
+fn a_key_whose_file_is_in_place_stays() {
+    let keyring = Fake::new();
+    let (root, mut vault) = made(Key::Given(&GIVEN), keyring);
+    let [next, file] = ["vault.next", "vault"].map(|name| root.join(name));
+    let renames = move || fs::rename(next, file).unwrap();
+    *keyring.meanwhile.lock().unwrap() = Some(Box::new(renames));
+    assert!(matches!(vault.rekey(Key::Keyring), Err(Error::Io(_))));
+    drop(vault);
+    assert_eq!(seed(&open(&root, Key::Keyring, keyring).unwrap()), SEED);
+}
+
+/// Someone puts a copy back while the keyring takes its time.
+#[test]
+fn a_vault_that_comes_meanwhile_keeps_its_place() {
+    let keyring = Fake::new();
+    let (before, vault) = made(Key::Given(&GIVEN), keyring);
+    drop(vault);
+    let root = root();
+    let file = root.join("vault");
+    let copies = move || _ = fs::copy(before.join("vault"), file).unwrap();
+    *keyring.meanwhile.lock().unwrap() = Some(Box::new(copies));
+    let made = Vault::create_with(&root, NAME, Key::Keyring, keyring);
+    assert!(matches!(made, Err(Error::Exists)));
+    assert!(keyring.entries().is_empty());
+    assert_eq!(seed(&open(&root, Key::Given(&GIVEN), keyring).unwrap()), SEED);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_real_keyring_gets_more_time_than_kwallet_takes() {
+    assert!(System.settles() > Duration::from_secs(5));
+}
+
+#[test]
+fn a_change_that_fails_leaves_no_key() {
+    let failing: [fn(&Fake); 2] = [
+        |keyring| *keyring.says_no.lock().unwrap() = true,
+        |keyring| *keyring.readings.lock().unwrap() = Some(0),
+    ];
+    for fail in failing {
+        let keyring = Fake::new();
+        let (_, mut vault) = made(Key::Given(&GIVEN), keyring);
+        fail(keyring);
+        assert!(matches!(vault.rekey(Key::Keyring), Err(Error::KeyringRefused(_))));
+        assert!(keyring.entries().is_empty());
+        let made = Vault::create_with(&root(), NAME, Key::Keyring, keyring);
+        assert!(matches!(made, Err(Error::KeyringRefused(_))));
+        assert!(keyring.entries().is_empty());
+        assert_eq!(seed(&vault), SEED);
+    }
+}
+
+/// The other directory holds the same two files: only its identity tells.
+#[test]
+fn a_directory_replaced_while_the_keyring_answers_is_refused() {
+    let keyring = Fake::new();
+    let (root, mut vault) = made(Key::Given(&GIVEN), keyring);
+    let before = fs::read(root.join("vault")).unwrap();
+    let (place, away) = (root.clone(), root.with_extension("away"));
+    *keyring.meanwhile.lock().unwrap() = Some(Box::new(move || {
+        fs::rename(&place, &away).unwrap();
+        DirBuilder::new().mode(0o700).create(&place).unwrap();
+        for file in ["vault", "vault.next"] {
+            fs::copy(away.join(file), place.join(file)).unwrap();
+        }
+    }));
+    assert!(matches!(vault.rekey(Key::Keyring), Err(Error::Replaced)));
+    assert_eq!(fs::read(root.join("vault")).unwrap(), before);
+    assert!(keyring.entries().is_empty());
+}
+
+/// The new file is in place: without its key, nothing would open.
+#[test]
+fn a_change_that_may_not_be_durable_keeps_both_keys() {
+    let keyring = Fake::new();
+    let (root, mut vault) = made(Key::Keyring, keyring);
+    let real = std::mem::replace(&mut vault.dir.lock, File::open("/dev/null").unwrap());
+    assert!(matches!(vault.rekey(Key::Keyring), Err(Error::Reopen)));
+    drop((vault, real));
+    assert_eq!(keyring.entries().len(), 2);
+    assert_eq!(seed(&open(&root, Key::Keyring, keyring).unwrap()), SEED);
+}
+
+/// `docs/vault.md` tells a person where to read it.
+#[test]
+fn the_file_tells_which_key_is_its_own() {
+    let keyring = Fake::new();
+    let (root, _vault) = made(Key::Keyring, keyring);
+    let file = fs::read(root.join("vault")).unwrap();
+    let id: String = file[49..65].iter().map(|b| format!("{b:02x}")).collect();
+    assert_eq!(keyring.entries(), [id]);
+}
+
+/// A key that moves with its owner leaves a copy at each place.
+#[test]
+fn the_key_of_the_file_does_not_move() {
+    let lid = Lid::new(Header::new(Way::Given).unwrap(), &secret(&GIVEN)).unwrap();
+    let place = lid.place();
+    let moved = Box::new(lid);
+    assert_eq!(moved.place(), place);
+}
+
+#[test]
+fn a_header_altered_under_an_open_vault_shows() {
+    let (root, mut vault) = given();
+    let file = fs::read(root.join("vault")).unwrap();
+    let mut bytes = file.clone();
+    // The passes of Argon2id: in range, and without use for this way.
+    let passes = file.windows(12).position(costs_of).unwrap() + 7;
+    bytes[passes] += 1;
+    write(&root, &bytes);
+    assert!(matches!(vault.get("seed"), Err(Error::Authentication)));
+    assert!(matches!(vault.put("seed", b""), Err(Error::Authentication)));
+    write(&root, &file);
+    assert_eq!(seed(&vault), SEED);
+}
+
 #[test]
 fn an_old_key_that_stays_is_told() {
     struct Sticky(&'static Fake);
@@ -393,6 +611,9 @@ fn an_old_key_that_stays_is_told() {
         }
         fn remove(&self, _: &str) -> Result<(), Error> {
             Err(Error::KeyringLocked)
+        }
+        fn settles(&self) -> Duration {
+            self.0.settles()
         }
     }
     let keyring = Box::leak(Box::new(Sticky(Fake::new())));
@@ -413,6 +634,7 @@ fn nobody_else_has_access() {
         mode(&root, open_to);
         assert!(matches!(vault.get("seed"), Err(Error::OpenToOthers)));
         assert!(matches!(vault.put("seed", b""), Err(Error::OpenToOthers)));
+        assert!(matches!(Vault::way_of(&root), Err(Error::OpenToOthers)));
     }
     drop(vault);
     let opened = || open(&root, Key::Given(&GIVEN), Fake::new());
@@ -422,11 +644,22 @@ fn nobody_else_has_access() {
     assert!(matches!(opened(), Err(Error::OpenToOthers)));
     mode(&root.join("vault"), 0o600);
     assert!(opened().is_ok());
+    assert_eq!(Vault::way_of(&root).unwrap(), Way::Given);
     let shared = self::root();
     mode(&shared, 0o755);
     let made = Vault::create_with(&shared, NAME, Key::Given(&GIVEN), Fake::new());
     assert!(matches!(made, Err(Error::OpenToOthers)));
     assert!(listed(&shared).is_empty());
+}
+
+/// As a disk that is not mounted. `Missing` would have the caller make a second vault.
+#[test]
+fn a_directory_that_is_not_there_is_no_missing_vault() {
+    let absent = root().join("absent");
+    let not_found = |e: Error| matches!(e, Error::Io(e) if e.kind() == ErrorKind::NotFound);
+    assert!(not_found(Vault::way_of(&absent).unwrap_err()));
+    assert!(not_found(open(&absent, Key::Given(&GIVEN), Fake::new()).unwrap_err()));
+    assert!(matches!(Vault::way_of(&root()), Err(Error::Missing)));
 }
 
 #[test]

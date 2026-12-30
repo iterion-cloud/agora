@@ -10,8 +10,8 @@ use openmls_traits::{
     crypto::OpenMlsCrypto,
     random::OpenMlsRand,
     types::{
-        Ciphersuite, CryptoError, HashType, HpkeAeadType, HpkeConfig, HpkeKdfType, HpkeKemType,
-        SignatureScheme,
+        AeadType, Ciphersuite, CryptoError, HashType, HpkeAeadType, HpkeConfig, HpkeKdfType,
+        HpkeKemType, SignatureScheme,
     },
 };
 
@@ -42,6 +42,17 @@ fn a_key_pair_has_the_sizes_the_formats_name() {
         AwsLc.sign(MLDSA, b"signed", &[0u8; SEED_BYTES + 1]),
         Err(CryptoError::InvalidLength)
     );
+}
+
+/// A buffer that has to grow for the tag moves, and leaves the plaintext in the memory it
+/// gives back. It would have doubled.
+#[test]
+fn the_plaintext_is_sealed_where_it_was_copied() {
+    let sealed = AwsLc
+        .aead_encrypt(AeadType::Aes256Gcm, &[1; 32], &[2; 100], &[3; 12], b"")
+        .expect("a ciphertext");
+    assert_eq!(sealed.len(), 116);
+    assert!(sealed.capacity() < 200, "{}", sealed.capacity());
 }
 
 #[test]

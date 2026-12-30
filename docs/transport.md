@@ -1,16 +1,11 @@
 # Reaching the relay
 
-`agora-transport` carries the requests of [`agora-client`](client.md) to a [relay](relay.md) over HTTPS, waits for something new, and gets the token of a device from iterion. It blocks the thread that calls it, and several threads may share one `Https`. It keeps nothing on disk.
+`agora-transport` carries the requests of [`agora-client`](client.md) to a [relay](relay.md) over HTTPS and waits for new entries. It blocks the thread that calls it, and several threads may share one `Https`. It keeps nothing on disk.
+
+The host can supply any implementation of `agora_client::Transport`. For `Https`, give it the base address of a compatible relay and a device token that the relay accepts.
 
 ```rust
-let sign_in = SignIn::new("https://iterion.example.org", &settings)?;
-let door = Door::open()?;
-let approval = sign_in.ask(&Device::New("laptop"), Some(&door))?;
-// Show approval.page() to the owner.
-let code = door.wait(Instant::now() + Duration::from_secs(600), "You can close this page.")?;
-let granted = approval.redeem(&code)?;
-
-let relay = Https::new("https://iterion.example.org/api/agora", &granted.token, &settings)?;
+let relay = Https::new(relay_address, &device_token, &settings)?;
 client.pull(&relay)?;
 ```
 
@@ -45,7 +40,7 @@ client.pull(&relay)?;
 |---|---|---|
 | `Network` | `Transport` | Nothing came, or not all of it. The relay may have the request |
 | `Tls` | `Transport` | No connection that the settings accept, or one that was damaged on the way: the relay may then have the request. Tell the owner if it lasts |
-| `Paused` | `Transport` | Nothing was sent: the relay asked to stay away for that long |
+| `Paused` | `Transport` | The relay asked to stay away for that long. Nothing was sent, or something on the way refused it (`417`) |
 | `Foreign` | `Protocol` | Too long, from a cache, or not HTTP. A refusal that is too long comes with an empty body |
 | `Unsendable` | `Protocol` | Nothing was sent: the method or the path is not one |
 
@@ -65,7 +60,25 @@ A page of an intermediary goes to `agora-client`, which answers `Transport` for 
 
 ## The token
 
-The owner approves in a browser, signed in to iterion. The client draws a secret and shows only its digest in the address of the page (RFC 7636). **Show that address to the owner alone, and keep it out of a journal and of a command line**: while a `Door` waits, whoever reads it can answer in their place, with an account of their own. When you know the account of the owner, compare it with `Granted::account` before you store the token. The browser gets a code, which is worth nothing without the secret, never the token.
+The [relay contract](relay.md#routes) specifies how a device presents its token. The server hosting the relay decides how to issue it. A host that already has a compatible device token can use `Token::new` and pass it to `Https::new` directly.
+
+### Iterion integration
+
+Iterion can host the relay and issue device tokens when Agora is enabled on the server and for the organisation. The optional `SignIn` helper uses Iterion’s browser approval page and code exchange endpoints. A different deployment can supply tokens through its own approval flow.
+
+```rust
+let sign_in = SignIn::new("https://iterion.example.org", &settings)?;
+let door = Door::open()?;
+let approval = sign_in.ask(&Device::New("laptop"), Some(&door))?;
+// Show approval.page() to the owner.
+let code = door.wait(Instant::now() + Duration::from_secs(600), "You can close this page.")?;
+let granted = approval.redeem(&code)?;
+
+let relay = Https::new("https://iterion.example.org/api/agora", &granted.token, &settings)?;
+client.pull(&relay)?;
+```
+
+The owner approves in a browser, signed in to Iterion. The client draws a secret and shows only its digest in the address of the page (RFC 7636). **Show that address to the owner alone, and keep it out of a journal and of a command line**: while a `Door` waits, whoever reads it can answer in their place, with an account of their own. When you know the account of the owner, compare it with `Granted::account` before you store the token. The browser gets a code, which is worth nothing without the secret, never the token.
 
 - **With a `Door`**, the browser brings the code to a port that only this machine reaches. Whoever does not know the random `state` of the last `ask` is ignored.
 - **Without one**, the page shows the code, and the owner pastes it: `Code::new`. The server does not say that the owner refused.
