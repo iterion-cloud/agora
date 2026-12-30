@@ -11,7 +11,7 @@ use agora_contract::{
     directory::{Device, Owner},
     harness::{self, Held, Reasons, Sent},
     ids::{ChannelLabel, LogId, Number, PersonId},
-    message::{self, Address, Approval, Content, Draft, Message, Scope},
+    message::{self, Address, Approval, Content, Draft, Introduction, Message, Scope},
     policy::Class,
 };
 use serde::{Deserialize, Serialize};
@@ -119,8 +119,11 @@ pub struct Contacts {
 
 impl Contacts {
     /// This message left for these people. Saved in the transaction that puts it in
-    /// the outbox.
+    /// the outbox. One without a word of the agent is no contact.
     pub fn wrote(&mut self, channel: &LogId, message: &Message, present: &[Owner]) {
+        if is_wordless(message) {
+            return;
+        }
         self.channels.insert(channel.clone());
         self.people.extend(addressees(message, present).into_iter().flatten().cloned());
     }
@@ -153,6 +156,18 @@ fn addressees<'a>(message: &'a Message, present: &'a [Owner]) -> Vec<Option<&'a 
     message.to.iter().map(one).collect()
 }
 
+/// Whether this message holds no word of the agent, and nothing to show to its owner.
+fn is_wordless(message: &Message) -> bool {
+    match &message.content {
+        Content::Claim(_) => message.text == message::CLAIM,
+        // Its text is the line that its fields give, or nobody reads it.
+        Content::Introduction(Introduction { role, harness, model, .. }) => {
+            role.is_none() && harness.is_none() && model.is_none()
+        }
+        _ => false,
+    }
+}
+
 /// What is true when a message is about to leave.
 #[derive(Clone, Copy, Debug)]
 pub struct Here<'a> {
@@ -169,9 +184,9 @@ pub struct Here<'a> {
     pub sources: &'a Sources,
     pub contacts: &'a Contacts,
     pub days: &'a [Day],
-    /// When the agent wrote to this channel, from all its sessions and projects,
-    /// what still waits in the outbox included. What is older than an hour changes
-    /// nothing.
+    /// When the agent wrote to this channel, from all its sessions and projects: each
+    /// message once, what still waits in the outbox and the drafts included. What is older
+    /// than an hour changes nothing.
     pub wrote: &'a [Number],
     pub now: Number,
 }
@@ -218,6 +233,7 @@ impl Refused {
 /// What the machine that wrote a draft knew then, and that the draft does not say.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct There {
+    /// Those who were there then, and never left since.
     people: BTreeSet<PersonId>,
     /// The channels read by then. The text of a draft holds nothing of the others.
     read: BTreeSet<LogId>,
@@ -226,6 +242,16 @@ pub struct There {
     restricted: BTreeSet<LogId>,
     /// The last thing that decided for the agent. See [`Home::last`].
     decided: Number,
+}
+
+impl There {
+    /// The group of the channel changed. Someone who comes back is a newcomer: the owner
+    /// may have answered while they were out. Tells whether there is something to save.
+    pub fn stay(&mut self, present: &[Owner]) -> bool {
+        let (present, before) = (people(present), self.people.len());
+        self.people.retain(|person| present.contains(person));
+        self.people.len() < before
+    }
 }
 
 /// A draft that its owner lets go.
@@ -243,14 +269,13 @@ impl Approved {
     /// `draft` is the message that carries the draft, byte for byte, and `device`
     /// the author of the approval. The caller gives the first answer in the log that
     /// counts, with the time of its entry, for a draft of this machine that has not left
-    /// yet. `present` is the group when the answer came: the owner saw nobody else.
+    /// yet.
     pub fn read(
         home: &Home,
         (approval, at): (&Approval, Number),
         device: Option<&Device>,
         draft: &[u8],
-        mut there: There,
-        present: &[Owner],
+        there: There,
         holds: impl Fn(&[u8], &[u8], &[u8]) -> bool,
     ) -> Result<Self, Rejected> {
         home.approves(approval, draft, device, holds)?;
@@ -267,8 +292,6 @@ impl Approved {
             Sent::Action => Content::Action,
         };
         let message = Message { content, ..message };
-        let present = people(present);
-        there.people.retain(|person| present.contains(person));
         Ok(Self { message, body, there, scope: approval.scope, at })
     }
 
@@ -320,6 +343,11 @@ impl Day {
         self.from.get() + DAY
     }
 
+    /// The same as [`There::stay`], for a change of the group of `channel`.
+    pub fn stay(&mut self, channel: &LogId, present: &[Owner]) -> bool {
+        self.channel == *channel && self.there.stay(present)
+    }
+
     fn covers(&self, here: &Here, present: &BTreeSet<PersonId>, sources: &BTreeSet<LogId>) -> bool {
         self.channel == *here.channel
             && (self.from.get()..self.until()).contains(&here.now.get())
@@ -352,8 +380,8 @@ impl Here<'_> {
         if let Some(refused) = self.refuses(message, send, &base) {
             return Verdict::Refused(refused);
         }
-        // It holds no word of the agent: the limits apply, and there is nothing to show.
-        if matches!(message.content, Content::Claim(_)) {
+        // The limits apply all the same.
+        if is_wordless(message) {
             return Verdict::Go;
         }
         let ask = self.limits.ask.as_ref().or(base.ask.as_ref());
@@ -393,14 +421,14 @@ impl Here<'_> {
         };
         let restricted = self.sources.restricted(&sources);
         let sources = sources.into_iter().collect();
+        // The text is the one of the first draft: it knows nothing more.
+        let read = match approved {
+            Some(approved) => approved.there.read.clone(),
+            None => self.sources.0.keys().cloned().collect(),
+        };
         Verdict::Hold {
             body: Draft { channel: self.channel.clone(), kind, why, sources },
-            there: There {
-                people: present,
-                read: self.sources.0.keys().cloned().collect(),
-                restricted,
-                decided: self.home.last(),
-            },
+            there: There { people: present, read, restricted, decided: self.home.last() },
         }
     }
 

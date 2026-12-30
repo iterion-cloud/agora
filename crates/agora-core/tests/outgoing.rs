@@ -7,7 +7,10 @@ use agora_contract::{
     directory::{Device, Owner, fingerprint},
     harness::{Error, Held},
     ids::{ChannelLabel, DeviceId, Digest, LogId, MessageId, Number, PersonId},
-    message::{Address, Approval, Content, Draft, Identity, Message, Reference, Scope},
+    message::{
+        self, Address, Approval, Content, Draft, Identity, Introduction, Language, Message,
+        Reference, Scope,
+    },
     policy::Class::{self, Internal, Public, Restricted},
     relay::Position,
 };
@@ -15,6 +18,7 @@ use agora_core::outgoing::{
     Approved, CHANNELS, Contacts, Day, Full, Here, PEOPLE, Refused, Sources, There, Verdict,
 };
 use serde::{Serialize, de::DeserializeOwned};
+use serde_json::json;
 use std::collections::BTreeSet;
 
 fn id<T: TryFrom<String, Error: std::fmt::Debug>>(kind: u8, n: usize) -> T {
@@ -168,7 +172,7 @@ impl Place {
     /// The owner lets this message go, as it was held here.
     fn approved(&self, message: &Message, scope: Scope) -> Approved {
         let (body, there) = self.held(message);
-        approve(&self.home, message, body, (there, &self.present), scope, self.now)
+        approve(&self.home, message, body, there, scope, self.now)
     }
 }
 
@@ -199,13 +203,13 @@ fn approve(
     home: &Home,
     message: &Message,
     body: Draft,
-    (there, present): (There, &[Owner]),
+    there: There,
     scope: Scope,
     at: u64,
 ) -> Approved {
     let draft = drafted(message, body);
     let approval = (&signed(&draft, scope), number(at));
-    Approved::read(home, approval, Some(&desk()), &draft, there, present, holds).unwrap()
+    Approved::read(home, approval, Some(&desk()), &draft, there, holds).unwrap()
 }
 
 fn saved<T: Serialize + DeserializeOwned>(value: &T) -> T {
@@ -492,22 +496,60 @@ fn a_kind_that_no_draft_carries_leaves_freely_or_not_at_all() {
     assert_eq!(wider().judge(&done), Verdict::Refused(Refused::Kind));
 }
 
-/// "I take it" holds no word of the agent. The limits apply all the same.
-#[test]
-fn a_claim_leaves_without_a_question() {
+fn claim(text: &str) -> Message {
     let claim = Content::Claim(agora_contract::message::Claim {
         of: Reference { author: Identity::Person(person(1)), id: id(5, 9) },
         generation: 1,
         seconds: 1800,
     });
-    let claim = Message { content: claim, ..note("") };
+    let claim = Message { content: claim, ..note(text) };
+    // What no reader takes is not worth judging.
+    claim.write(&Identity::Agent(id(3, 0))).unwrap();
+    claim
+}
+
+/// "I take it" holds no word of the agent. The limits apply all the same.
+#[test]
+fn a_claim_leaves_without_a_question() {
+    let words = claim("the breach is real");
+    let claim = claim(message::CLAIM);
     let mut place = wider();
+    assert_eq!(place.judge(&words), Verdict::Refused(Refused::Kind));
+    place.sources = Sources::default();
     place.contacts = Contacts::default();
     assert_eq!(place.judge(&claim), Verdict::Go);
+    // The owner has seen no word of the agent go there.
+    place.contacts.wrote(&place.channel, &claim, &place.present);
+    assert_eq!(place.why(&note("hello")), [Held::FirstContact]);
     place.limits = place.limits.tighten(limits(r#"{"send":"never"}"#));
     assert_eq!(place.judge(&claim), Verdict::Refused(Refused::Never));
     place.home.stop(number(5));
     assert_eq!(place.judge(&claim), Verdict::Refused(Refused::Stopped));
+}
+
+/// The agent chooses its role, its program and its model.
+#[test]
+fn an_introduction_that_may_not_leave_says_nothing() {
+    let introduces = |body| {
+        let said: Introduction = serde_json::from_value(body).unwrap();
+        let session = "agora-7k3q".try_into().unwrap();
+        let text = said.line(Language::English, &session);
+        let message = Message { content: Content::Introduction(said), ..note(&text) };
+        message.write(&Identity::Agent(id(3, 0))).unwrap();
+        message
+    };
+    let quiet = introduces(json!({"again": false}));
+    for words in ["role", "harness", "model"] {
+        let words = introduces(json!({"again": true, words: "breach-40k"}));
+        assert_eq!(wider().judge(&words), Verdict::Refused(Refused::Kind));
+        assert_eq!(Place::new(&[agent(0), someone(1)]).judge(&words), Verdict::Go);
+    }
+    let mut place = wider();
+    assert_eq!(place.judge(&quiet), Verdict::Go);
+    place.contacts = Contacts::default();
+    place.contacts.wrote(&place.channel, &quiet, &place.present);
+    place.sources = Sources::default();
+    assert_eq!(place.why(&note("hello")), [Held::FirstContact]);
 }
 
 #[test]
@@ -540,7 +582,7 @@ fn only_a_signed_approval_of_this_draft_counts() {
     let approval = signed(&draft, Scope::Once);
     let read = |approval: &Approval, device: Option<&Device>, draft: &[u8]| {
         let at = (approval, number(NOW));
-        Approved::read(&place.home, at, device, draft, there.clone(), &place.present, holds)
+        Approved::read(&place.home, at, device, draft, there.clone(), holds)
     };
     assert!(read(&approval, Some(&desk()), &draft).is_ok());
     let other = drafted(&note("another text"), body);
@@ -695,19 +737,35 @@ fn an_agreement_falls_when_its_source_becomes_restricted() {
     assert_eq!(place.here().release(&again), Verdict::Go);
 }
 
-/// Someone who left before the owner answered was not shown to them.
+/// Someone who left may have been out when the owner answered, however late this machine
+/// reads the answer.
 #[test]
-fn an_agreement_is_for_those_who_are_there_when_the_owner_answers() {
+fn an_agreement_is_for_those_who_never_left() {
     let mut place = wider();
-    let (body, there) = place.held(&note("hello"));
+    let (body, mut there) = place.held(&note("hello"));
+    assert!(!there.stay(&place.present));
     let gone = place.present.pop().unwrap();
-    let there = (there, &place.present[..]);
-    let day = approve(&place.home, &note("hello"), body, there, Scope::Day, NOW);
-    assert_eq!(place.here().release(&day), Verdict::Go);
+    assert!(there.stay(&place.present));
+    place.present.push(gone.clone());
+    assert!(!there.stay(&place.present));
+    let day = approve(&place.home, &note("hello"), body, saved(&there), Scope::Day, NOW);
+    assert!(matches!(place.here().release(&day), Verdict::Hold { .. }));
     place.days = vec![day.day().unwrap()];
+    assert_eq!(place.why(&note("hello")), [Held::WiderAudience]);
+    place.present.pop();
+    assert_eq!(place.here().release(&day), Verdict::Go);
+    assert_eq!(place.judge(&note("hello")), Verdict::Go);
+
+    // The same for a day that was already given.
+    let mut place = agreed();
+    let mut day = place.days.pop().unwrap();
+    let gone = place.present.pop().unwrap();
+    assert!(!day.stay(&log(3), &place.present));
+    assert!(day.stay(&log(0), &place.present));
+    place.days.push(day);
+    assert_eq!(place.judge(&note("hello")), Verdict::Go);
     place.present.push(gone);
     assert_eq!(place.why(&note("hello")), [Held::WiderAudience]);
-    assert!(matches!(place.here().release(&day), Verdict::Hold { .. }));
 }
 
 /// The text of a draft holds nothing of a channel that was read after it.
@@ -718,6 +776,15 @@ fn what_is_read_later_does_not_hold_a_draft_again() {
     place.sources.read(&log(8), Restricted, &[agent(0)]).unwrap();
     assert_eq!(place.here().release(&approved), Verdict::Go);
     assert_eq!(place.held(&note("hello")).0.sources.len(), 2);
+
+    // Nor does it when the draft has to be written again: the text is the same.
+    place.present.push(someone(3));
+    place.contacts.wrote(&log(0), &note("hello"), &place.present);
+    let Verdict::Hold { body, there } = place.here().release(&approved) else { panic!() };
+    assert_eq!(body.sources, [log(9)]);
+    place.sources.read(&log(7), Restricted, &[agent(0)]).unwrap();
+    let again = approve(&place.home, &note("hello"), body, there, Scope::Once, NOW);
+    assert_eq!(place.here().release(&again), Verdict::Go);
 }
 
 /// Two days do not add up: the owner agreed to each list as a whole.
@@ -741,7 +808,6 @@ fn two_days_do_not_make_a_wider_one() {
 fn the_day_starts_at_the_time_of_the_entry() {
     let mut place = wider();
     let (body, there) = place.held(&note("hello"));
-    let there = (there, &place.present[..]);
     let late = approve(&place.home, &note("hello"), body, there, Scope::Day, NOW + 1_000_000);
     place.days = vec![late.day().unwrap()];
     assert_eq!(place.why(&note("hello")), [Held::WiderAudience]);
@@ -909,6 +975,16 @@ impl World {
             }
             4..=5 if who != (0, false) => {
                 self.members[room].remove(&who);
+                let (owners, people) = (self.owners(room), self.people(room));
+                let asked = self.waiting.iter_mut().filter(|asked| asked.consent.room == room);
+                for asked in asked {
+                    asked.there.stay(&owners);
+                    asked.consent.people.retain(|one| people.contains(one));
+                }
+                self.place.days.iter_mut().for_each(|day| _ = day.stay(&log(room), &owners));
+                for consent in self.agreed.iter_mut().filter(|consent| consent.room == room) {
+                    consent.people.retain(|one| people.contains(one));
+                }
             }
             6..=8 => {
                 let reserved = self.classes[room] == Restricted;
@@ -987,24 +1063,35 @@ impl World {
         }
     }
 
-    /// The answer of the owner comes, some time after the draft.
+    /// The answer of the owner is read, some time after the draft.
     fn release(&mut self, pick: usize, tally: &mut Tally) {
         let Asked { body, there, scope, mut consent } = self.waiting.swap_remove(pick);
         self.enter(consent.room);
         let (home, now) = (&self.place.home, self.place.now);
-        let approved =
-            approve(home, &note("hello"), body, (there, &self.place.present), scope, now);
-        consent.people = &consent.people & &self.people(consent.room);
+        let approved = approve(home, &note("hello"), body, there, scope, now);
         consent.day = (scope == Scope::Day).then_some(now);
         match self.place.here().release(&approved) {
             Verdict::Go => {
                 self.left(consent.room, Some(&consent));
                 tally.released += 1;
             }
-            Verdict::Hold { .. } => {
+            Verdict::Hold { body, there } => {
                 let known = |source| consent.known.contains(&source);
                 assert!(!self.agrees(&consent, consent.room, known), "the owner agreed to this");
                 tally.held_again += 1;
+                // The new draft takes the place of this one, with the same text.
+                let sources: BTreeSet<_> =
+                    (0..ROOMS).filter(|n| body.sources.contains(&log(*n))).collect();
+                let again = Consent {
+                    room: consent.room,
+                    reserved: sources.intersection(&self.strict).copied().collect(),
+                    sources,
+                    known: consent.known.clone(),
+                    people: self.people(consent.room),
+                    day: None,
+                    decisions: self.decisions,
+                };
+                self.waiting.push(Asked { body, there: saved(&there), scope, consent: again });
             }
             Verdict::Refused(refused) => panic!("{refused:?}"),
         }

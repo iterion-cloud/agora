@@ -71,8 +71,11 @@ const CANDIDATES: [(&str, &str, Filter); 5] = [
         // Between the word and its value, what JSON, Markdown and French put there.
         concat!(
             r"(?i)(?:passw(?:or)?d|pwd|passphrase|mot de passe|mdp|token|secret(?:[ _-]?key)?",
+            r"|jeton(?: d.{1,3}acc\xc3\xa8s)?",
+            r"|cl\xc3\xa9 (?:d.{1,3})?(?:api|secr\xc3\xa8te|priv\xc3\xa9e|acc\xc3\xa8s)",
             r"|(?:api|access|private)[ _-]?(?:key|token))",
-            r#"(?:[\s"'`*]|\xc2\xa0|\xe2\x80\xaf)*[:=|](?:[\s"'`*]|\xc2\xa0|\xe2\x80\xaf)*"#,
+            r#"(?:[\s"'`*\\]|\xc2\xa0|\xe2\x80\xaf)*[:=|]"#,
+            r#"(?:[\s"'`*\\]|\xc2\xa0|\xe2\x80\xaf|\xc2\xab|\xe2\x80\x9c)*"#,
             r"([A-Za-z0-9_.-]{8,})"
         ),
         |v| random(v) && !name(v),
@@ -126,9 +129,12 @@ fn entropy(value: &[u8]) -> f64 {
     counts.into_iter().filter(|n| *n > 0).map(|n| -share(n) * share(n).log2()).sum()
 }
 
-/// As random as its length allows: a value of 8 to 11 characters never reaches 3.5.
+/// As random as its length allows: a value of 8 to 11 characters never reaches 3.5. Two
+/// short words that are joined look the same, so a short value also needs a digit.
 fn random(value: &[u8]) -> bool {
-    entropy(value) >= 3.5_f64.min(0.88 * (value.len() as f64).log2())
+    let bits = entropy(value);
+    let digit = value.iter().any(u8::is_ascii_digit);
+    bits >= 3.5 || (digit && bits >= 0.88 * (value.len() as f64).log2())
 }
 
 /// What code calls a secret, not the secret: `MyServiceName`, `settings.api_key`.
