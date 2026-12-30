@@ -70,12 +70,17 @@ impl OpenMlsCrypto for Liar {
         ikm: &[u8],
     ) -> Result<HpkeKeyPair, CryptoError> {
         let mut pair = AwsLc.derive_hpke_keypair(config, ikm)?;
-        let left = self.pair.load(Relaxed);
+        // OpenMLS draws the keys of a path on several threads.
+        let mut left = self.pair.load(Relaxed);
+        while let Err(now) =
+            self.pair.compare_exchange(left, left.saturating_sub(1), Relaxed, Relaxed)
+        {
+            left = now;
+        }
         if left == 1 {
             // No coefficient is under the modulus.
             pair.public.fill(0xff);
         }
-        self.pair.store(left.saturating_sub(1), Relaxed);
         Ok(pair)
     }
 }

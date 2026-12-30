@@ -252,20 +252,26 @@ fn an_interrupted_arrival_goes_on() {
 /// less of it.
 #[test]
 fn who_comes_in_keeps_how_far_it_had_read_the_directory() {
-    let crowd = Crowd::new();
-    let (_, mut bob) = start(&crowd);
-    let link = Link::new(&crowd.g, &crowd.g.member.id);
-    let mut agent = Guest::new(&crowd, AGENT, &bob.log);
-    let_in(&mut bob, &link, agent.id.device);
-    let before = agent.ledger.clone();
-    revoke(&crowd.g, &mut agent.ledger, &crowd.g.admin.id);
-    let mut inside = agent.enter();
-    let whole = std::mem::replace(&mut inside.ledger, before);
-    inside.reopen();
-    inside.read(&agent.link);
-    assert_eq!(inside.queue(b"no").map_err(only_group), Err(group::Error::OlderDirectory));
-    inside.ledger = whole;
-    assert_eq!(inside.queue(b"no").map_err(only_group), Err(group::Error::Revoked));
+    for told_twice in [false, true] {
+        let crowd = Crowd::new();
+        let (_, mut bob) = start(&crowd);
+        let link = Link::new(&crowd.g, &crowd.g.member.id);
+        let mut agent = Guest::new(&crowd, AGENT, &bob.log);
+        let_in(&mut bob, &link, agent.id.device);
+        if told_twice {
+            drop(agent.enter());
+        }
+        let before = agent.ledger.clone();
+        revoke(&crowd.g, &mut agent.ledger, &crowd.g.admin.id);
+        let mut inside = agent.enter();
+        let whole = std::mem::replace(&mut inside.ledger, before);
+        inside.reopen();
+        inside.read(&agent.link);
+        let less = inside.queue(b"no").map_err(only_group);
+        assert_eq!(less, Err(group::Error::OlderDirectory), "{told_twice}");
+        inside.ledger = whole;
+        assert_eq!(inside.queue(b"no").map_err(only_group), Err(group::Error::Revoked));
+    }
 }
 
 /// `enter` ended, and the host stopped before it wrote that down.

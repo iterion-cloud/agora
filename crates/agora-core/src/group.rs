@@ -12,7 +12,10 @@ use agora_contract::{
     policy::{InForce, Invited, Rejected},
     relay::{Append, Entry, Kind, Position},
 };
-use openmls::prelude::{tls_codec::Serialize as _, *};
+use openmls::prelude::{
+    tls_codec::{DeserializeBytes as _, Serialize, VLBytes},
+    *,
+};
 use openmls_traits::{
     OpenMlsProvider,
     crypto::OpenMlsCrypto,
@@ -183,7 +186,7 @@ impl<'a> Snapshot<'a> {
         Self::new(self.ledger, before).map(|_| ())
     }
     /// The line that revoked this device, up to the point.
-    fn revoked(self, id: &DeviceId) -> Option<EntryNumber> {
+    pub fn revoked(self, id: &DeviceId) -> Option<EntryNumber> {
         self.ledger.revoked(id).filter(|line| *line <= self.point.number)
     }
     fn owner(self, id: &DeviceId, key: &[u8]) -> Result<&'a Owner, Error> {
@@ -485,11 +488,13 @@ impl Group {
             Err(Error::Rejected(Rejected::Adds))
         }
     }
-    /// Whether the welcome of these devices can still leave: each one is a member, and
-    /// nothing shut it out since the change that let it in. With a directory that `check_told`
-    /// accepts, a device that the log shut out is revoked there.
+    /// Whether the welcome of these devices can still leave: each one is a member, and neither
+    /// the log nor the directory shuts it out. One that came in again since gets a welcome that
+    /// no longer serves, and passes it.
     pub fn may_welcome(&self, snapshot: Snapshot<'_>, to: &[DeviceId]) -> Result<(), Error> {
-        let is_in = |device: &DeviceId| self.has(device) && snapshot.revoked(device).is_none();
+        let is_in = |device: &DeviceId| {
+            self.has(device) && self.allowed(device).is_ok() && snapshot.revoked(device).is_none()
+        };
         if to.iter().all(is_in) { Ok(()) } else { Err(Error::Revoked) }
     }
     /// Whether `invite` can use this key package for that device now. The relay hands it
@@ -531,10 +536,13 @@ impl Group {
         {
             return Err(Error::Identity);
         }
-        if !takes(p, package.hpke_init_key().as_slice()) || !can_stay(p, leaf) {
-            return Err(Error::Mls("validate package"));
+        // What `invite` would refuse for the whole list: a key that is not one, and one that a
+        // member shows as its own.
+        for key in [first(package.hpke_init_key()), first(leaf.encryption_key())] {
+            if !takes(p, &key) || self.inner.members().any(|m| m.encryption_key == key) {
+                return Err(Error::Mls("validate package"));
+            }
         }
-        // What `invite` would refuse for the whole list.
         let group = self.inner.public_group();
         group.validate_key_package_for_add(&package).map_err(|_| Error::Mls("validate package"))?;
         Ok(package)
@@ -570,12 +578,18 @@ impl Group {
 fn takes(p: &impl OpenMlsProvider, key: &[u8]) -> bool {
     p.crypto().hpke_seal(SUITE.hpke_config(), key, &[], &[], &[]).is_ok()
 }
-/// Whether the others can encrypt to the key of this leaf. With a member for whom they cannot,
-/// nobody could change the group any more.
-fn can_stay(p: &impl OpenMlsProvider, leaf: &LeafNode) -> bool {
-    // Its length comes first, on two bytes.
-    let key = leaf.encryption_key().tls_serialize_detached().unwrap_or_default();
-    key.get(2..).is_some_and(|key| takes(p, key))
+/// The key by which a node of the tree starts, or a key alone.
+fn first(node: &impl Serialize) -> Vec<u8> {
+    let bytes = node.tls_serialize_detached().unwrap_or_default();
+    VLBytes::tls_deserialize_bytes(&bytes).map(|(key, _)| key.into()).unwrap_or_default()
+}
+/// Whether something can be encrypted to every key of the tree. The next changes need them all,
+/// those of the leaves and those that each author puts above its own. OpenMLS looks at the
+/// latter only in the members that find them again.
+fn can_go_on(p: &impl OpenMlsProvider, group: &MlsGroup) -> bool {
+    let tree = group.export_ratchet_tree();
+    let mut keys = tree.leaves().map(|leaf| first(leaf.encryption_key()));
+    keys.all(|key| takes(p, &key)) && tree.parents().all(|node| takes(p, &first(node)))
 }
 impl Identity<'_> {
     /// `position` is the log digest computed through `change` by the caller.
@@ -653,6 +667,10 @@ impl Identity<'_> {
             }
         }
         let inner = staged.into_group(p).map_err(|_| Error::Mls("join group"))?;
+        // The members passed such a change.
+        if !can_go_on(p, &inner) {
+            return Err(Error::Identity);
+        }
         let group = Group { inner, rules, membership: membership::State::new(snapshot.point) };
         group.local(self, ledger)?;
         Ok(group)

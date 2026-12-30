@@ -9,17 +9,23 @@ use agora_contract::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 
+/// A device that the log shut out.
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
+struct Barred {
+    /// The first revocation that says it: what it wrote before still counts.
+    since: EntryNumber,
+    /// The one that the last revocation goes by.
+    directory: Point,
+}
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub(super) struct State {
     floor: Point,
-    barred: BTreeMap<DeviceId, EntryNumber>,
-    /// Those of them that are still members, and the directory that the revocation cites.
-    told: BTreeMap<DeviceId, Point>,
+    barred: BTreeMap<DeviceId, Barred>,
     pending: Option<(Point, Vec<u8>)>,
 }
 impl State {
     pub(super) fn new(floor: Point) -> Self {
-        Self { floor, barred: BTreeMap::new(), told: BTreeMap::new(), pending: None }
+        Self { floor, barred: BTreeMap::new(), pending: None }
     }
 }
 fn device(credential: &Credential) -> Result<DeviceId, Error> {
@@ -43,7 +49,7 @@ impl Group {
         if self.membership.barred.contains_key(id) { Err(Error::Revoked) } else { Ok(()) }
     }
     pub(super) fn allowed_at(&self, id: &DeviceId, n: EntryNumber) -> Result<(), Error> {
-        if self.membership.barred.get(id).is_some_and(|at| *at < n) {
+        if self.membership.barred.get(id).is_some_and(|barred| barred.since < n) {
             Err(Error::Revoked)
         } else {
             Ok(())
@@ -55,11 +61,12 @@ impl Group {
         check_directory(self.inner.extensions(), snapshot.ledger)?;
         snapshot.follows(self.membership.floor)
     }
-    /// Refuse a directory that the last revocation of a member does not go by. The others then
-    /// passed that revocation, and would not count the removal that it allows. Nothing more is
-    /// written here until someone tells it again by the right one.
-    pub fn check_told(&self, snapshot: Snapshot<'_>) -> Result<(), Error> {
-        self.membership.told.values().try_for_each(|point| snapshot.follows(*point))
+    /// Whether the log shut this member out by the directory given. The others passed a
+    /// revocation that cites another one: it lets nobody remove that member, and has to be told
+    /// again.
+    fn is_told(&self, snapshot: Snapshot<'_>, id: &DeviceId) -> Result<bool, Error> {
+        let Some(barred) = self.membership.barred.get(id) else { return Ok(false) };
+        snapshot.follows(barred.directory).map(|()| true)
     }
     /// How far the author of the last change that counted had read the directory.
     pub fn directory(&self) -> Point {
@@ -81,11 +88,11 @@ impl Group {
         self.check_members(snapshot)
     }
     fn oldest_revoked(&self, snapshot: Snapshot<'_>) -> Option<EntryNumber> {
-        let known = |id: &DeviceId| self.membership.barred.contains_key(id);
+        let known = |id: &DeviceId| self.is_told(snapshot, id).unwrap_or(false);
         self.members().filter(|id| !known(id)).filter_map(|id| snapshot.revoked(&id)).min()
     }
     /// The oldest line of the directory that revokes a member and that the log has not
-    /// announced: the `statement` of the revocation to post.
+    /// announced by this directory: the `statement` of the revocation to post.
     pub fn unannounced(
         &self,
         id: &Identity<'_>,
@@ -186,10 +193,10 @@ impl Group {
             return Err(Error::Identity);
         }
         for id in ids {
-            self.membership.barred.entry(id.clone()).or_insert(entry.number);
-            if self.has(id) {
-                self.membership.told.insert(id.clone(), frame.header.directory);
-            }
+            let directory = frame.header.directory;
+            let first = Barred { since: entry.number, directory };
+            let barred = self.membership.barred.entry(id.clone());
+            barred.and_modify(|barred| barred.directory = directory).or_insert(first);
         }
         Ok(())
     }
@@ -200,11 +207,8 @@ impl Group {
         member: &Member,
     ) -> Result<(), Error> {
         let id = device(&member.credential)?;
-        if self.membership.barred.contains_key(&id) {
-            return Ok(());
-        }
         let former = snapshot.ledger.enrolled(&id, snapshot.point.number).ok_or(Error::Identity)?;
-        if self.rules.policy.lets_out(author, &former.owner) {
+        if self.rules.policy.lets_out(author, &former.owner) || self.is_told(snapshot, &id)? {
             Ok(())
         } else {
             Err(Error::Rejected(Rejected::Removes))
@@ -338,7 +342,7 @@ impl Group {
                 let id = device(leaf.credential())?;
                 self.allowed(&id)?;
                 let owner = snapshot.owner(&id, leaf.signature_key().as_slice())?;
-                if !can_stay(p, leaf) || !remaining.insert(id) {
+                if !remaining.insert(id) {
                     return Err(Error::Identity);
                 }
                 adds.push(owner);
@@ -411,22 +415,21 @@ impl Group {
             };
             if let Some(leaf) = commit.update_path_leaf_node()
                 && (device(leaf.credential())? != entry.device
-                    || leaf.signature_key().as_slice() != member.signature_key
-                    || !can_stay(p, leaf))
+                    || leaf.signature_key().as_slice() != member.signature_key)
             {
                 return Err(Error::Identity);
             }
             next = self.judge(p, snapshot, &entry.device, Some((&commit, time)), None)?;
             self.inner.merge_staged_commit(p, *commit).map_err(|_| Error::Mls("merge change"))?;
         }
+        if !can_go_on(p, &self.inner) {
+            return Err(Error::Identity);
+        }
         if let Some(rules) = next {
             self.rules = rules;
         }
         self.membership.pending = None;
         self.membership.floor = point;
-        let mut told = std::mem::take(&mut self.membership.told);
-        told.retain(|id, _| self.has(id));
-        self.membership.told = told;
         Ok(())
     }
 }

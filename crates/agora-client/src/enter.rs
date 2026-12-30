@@ -85,7 +85,8 @@ fn change(entry: &Entry, log: &LogId, device: &DeviceId) -> Option<Point> {
 }
 
 /// Whether its author did not sign it. Anyone who can write in the log can post such an entry:
-/// nothing is fetched for it, and it makes nobody wait.
+/// nothing is fetched for it. Only one that cites a directory that this device does not have
+/// makes it wait, since it could also be a true one, under another directory.
 fn is_forged(entry: &Entry, log: &LogId, ledger: &Ledger) -> bool {
     let Ok(read) = Frame::read(log, entry) else { return true };
     let point = read.header.directory;

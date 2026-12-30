@@ -5,7 +5,7 @@
 mod common;
 mod pair;
 use agora_client::Error;
-use agora_contract::policy::Writers;
+use agora_contract::{frame::Point, policy::Writers};
 use agora_core::{
     directory::Sight,
     group::{self, Error::OlderDirectory},
@@ -204,13 +204,18 @@ fn the_directory_goes_on_from_the_furthest_point_known() {
     bob.flush_one(&link).unwrap();
     let last = Grown::point(&bob.ledger);
     assert_eq!(bob.client().directory().unwrap(), last);
+    // The owner may choose another one of the same length.
+    let counted = Grown::point(&alice.ledger);
+    let chosen = Point { digest: last.digest, ..counted };
+    bob.client().change_directory(chosen).unwrap();
+    assert_eq!(bob.client().directory().unwrap(), chosen);
 }
 
-/// Bob alone counted his announcement: the others passed it, since it cites a false directory.
-/// They would pass the removal too, and he would go on alone without a word.
+/// The relay showed Bob a directory of its own when he announced the revocation. The others
+/// passed it, so it lets nobody remove that device, and any of them tells it again.
 #[test]
-fn a_revocation_that_the_others_passed_holds_everything_back() {
-    for told_again in [true, false] {
+fn a_revocation_that_the_others_passed_is_told_again() {
+    for teller in ["bob", "alice", "nobody"] {
         let g = Grown::new();
         let (mut alice, mut bob) = both(&g);
         let link = Link::new(&g, &g.member.id);
@@ -229,7 +234,9 @@ fn a_revocation_that_the_others_passed_holds_everything_back() {
         bob.ledger = before;
         let less = Grown::point(&bob.ledger);
         bob.client().change_directory(less).unwrap();
-        assert_eq!(bob.queue(b"no").map_err(only_group), Err(OlderDirectory));
+        // The log shut that device out, whatever the directory says.
+        assert_eq!(bob.queue(b"no").map_err(only_group), Err(group::Error::Revoked));
+        assert_eq!(bob.announce().unwrap(), None);
         bob.ledger = tip;
         let right = Grown::point(&bob.ledger);
         bob.client().change_directory(right).unwrap();
@@ -242,14 +249,20 @@ fn a_revocation_that_the_others_passed_holds_everything_back() {
             bob.reopen();
             bob.read(&link);
         }
-        // Someone else tells it by the right one, or takes that device out.
-        if told_again {
-            alice.announce();
+        match teller {
+            "bob" => {
+                bob.announce().unwrap().unwrap();
+                bob.flush(&link);
+            }
+            "alice" => _ = alice.announce(),
+            // An administrator needs no revocation.
+            _ => _ = alice.remove(&g.machine.id),
+        }
+        if teller != "nobody" {
             assert_eq!(bob.read(&link).1, ["revocation"]);
+            assert_eq!(bob.announce().unwrap(), None);
             bob.remove(&g.machine.id).unwrap();
             bob.flush(&link);
-        } else {
-            alice.remove(&g.machine.id);
         }
         assert_eq!(bob.read(&link).1, ["change"]);
         bob.queue(b"hello").unwrap();
@@ -258,6 +271,31 @@ fn a_revocation_that_the_others_passed_holds_everything_back() {
         alice.catch_up();
         assert_eq!(alice.heard, ["hello"]);
     }
+}
+
+/// Bob, who cannot go on, still remembers how far he read, after a restart too.
+#[test]
+fn a_directory_is_remembered_when_nothing_can_be_done_with_it() {
+    let g = Grown::new();
+    let (mut alice, mut bob) = both(&g);
+    let link = Link::new(&g, &g.member.id);
+    alice.invite_agent();
+    bob.read(&link);
+    let mut tip = bob.ledger.clone();
+    revoke(&g, &mut tip, &g.machine.id);
+    bob.ledger = another_directory(&g, &tip);
+    bob.announce().unwrap().unwrap();
+    bob.flush(&link);
+    bob.read(&link);
+    let right = Grown::point(&tip);
+    bob.client().change_directory(right).unwrap();
+    bob.ledger = tip.clone();
+    revoke(&g, &mut bob.ledger, &g.admin.id);
+    assert_eq!(bob.queue(b"no").map_err(only_group), Err(group::Error::Revoked));
+    bob.reopen();
+    bob.read(&link);
+    bob.ledger = tip;
+    assert_eq!(bob.queue(b"no").map_err(only_group), Err(OlderDirectory));
 }
 
 #[test]

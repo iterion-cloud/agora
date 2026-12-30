@@ -67,8 +67,9 @@ pub enum Error {
     /// `change_directory`. It does not leave: the others would stop at it, or wait for
     /// those lines. Read the directory further, or `withdraw` it.
     OtherDirectory(RequestId),
-    /// A device that this welcome lets in was revoked or removed since. It leaves for none of
-    /// them: `withdraw` it, then remove those who are still members, and invite them again.
+    /// A device that this change or this welcome lets in was revoked, or removed, since. It
+    /// leaves for none of them: `withdraw` it. After a welcome, remove those who are still
+    /// members. Then invite again the ones that may come in.
     Unwelcome(RequestId),
     Pending,
     /// `take` a key package of this device first.
@@ -441,7 +442,6 @@ impl Client {
         let mut state = self.store.read()?;
         let (p, group) = state.load(&self.log)?;
         group.check_position(snapshot)?;
-        group.check_told(snapshot)?;
         if let Some(before) = state.directory {
             snapshot.follows(before)?;
         }
@@ -633,11 +633,18 @@ impl Client {
             return Err(Error::Stale(request));
         }
         let out = &state.outbox[next];
+        let is_out = match out.append.kind {
+            Kind::Welcome => group.may_welcome(snapshot, &self.lets_in(&out.append)?).is_err(),
+            // Its welcome would stay here, and leave them all in the group for nothing.
+            Kind::Change => {
+                let mut to = state.invitations.lets_in(&request).iter();
+                to.any(|device| snapshot.revoked(device).is_some())
+            }
+            _ => false,
+        };
         let why = if snapshot.follows(out.directory).is_err() {
             Some(Last::OtherDirectory)
-        } else if out.is(Kind::Welcome)
-            && group.may_welcome(snapshot, &self.lets_in(&out.append)?).is_err()
-        {
+        } else if is_out {
             Some(Last::Unwelcome)
         } else {
             None
@@ -650,6 +657,9 @@ impl Client {
             (None, None) => (),
         }
         connect(t, &self.device)?;
+        if out.is(Kind::Welcome) && !self.is_quiet(&state, t)? {
+            return Err(Error::Pending);
+        }
         let before = self.answer.take();
         let body =
             serde_json::to_vec(&state.outbox[next].append).map_err(|_| Error::StorageFormat)?;
@@ -692,6 +702,18 @@ impl Client {
         state.outbox[next].fate = Fate::Taken(ack.number);
         self.store.commit(&state)?;
         Ok(Some(ack))
+    }
+    /// Whether no entry past those that this device settled can take a member out. A welcome
+    /// opens the group to its devices for good, and may have waited here for days.
+    fn is_quiet(&self, state: &State, t: &impl Transport) -> Result<bool, Error> {
+        let after = state.settled.number.get();
+        let page: Page = call(t, &format!("/v0/logs/{}/entries?after={after}", self.log), None)?;
+        let is_quiet = |slot: &Slot| match slot {
+            Slot::Entry(entry) => !matches!(entry.kind, Kind::Change | Kind::Revocation),
+            Slot::Emptied(_) => false,
+        };
+        let shown = after + page.entries.len() as u64;
+        Ok(shown >= page.last.get() && page.entries.iter().all(is_quiet))
     }
     /// The devices that a welcome of this device names.
     fn lets_in(&self, append: &Append) -> Result<Vec<DeviceId>, Error> {

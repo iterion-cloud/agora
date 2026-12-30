@@ -10,7 +10,9 @@ use agora_contract::{
     frame::{Detail, Envelope, Frame, Header},
     ids::{DeviceId, LogId},
     policy::Class,
-    relay::{Access, Chain, Code, Entry, Grant, KeyPackage, Kind, Publish, Role, Stock, Taken},
+    relay::{
+        Access, Chain, Code, Entry, Grant, KeyPackage, Kind, Publish, Role, Slot, Stock, Taken,
+    },
 };
 use agora_core::{
     frame::Author,
@@ -128,13 +130,15 @@ fn no_welcome_leaves_for_a_device_that_is_out() {
         // It is signed first, and the rest comes before it leaves.
         let welcome = bob.welcome().unwrap().unwrap();
         alice.read();
+        let posts = link.posts.get();
         if out == "revoked" {
             revoke(&crowd.g, &mut bob.ledger, &both[0]);
         } else {
             alice.remove(&both[0]);
+            // It has waited here for the network, and this device has read nothing since.
+            assert!(matches!(bob.flush_one(&link), Err(Error::Pending)));
             bob.read(&link);
         }
-        let posts = link.posts.get();
         for _ in 0..2 {
             let held = bob.flush_one(&link);
             let is_held = matches!(&held, Err(Error::Unwelcome(request)) if *request == welcome);
@@ -163,10 +167,104 @@ fn no_welcome_leaves_for_a_device_that_is_out() {
     }
 }
 
+/// The others may write all the time.
+#[test]
+fn a_note_of_the_others_holds_no_welcome_back() {
+    let crowd = Crowd::new();
+    let (mut alice, mut bob) = start(&crowd);
+    let link = Link::new(&crowd.g, &crowd.g.member.id);
+    let carol = Newcomer::new(&crowd, CAROL);
+    let to = [carol.publish().id.device.clone()];
+    bob.take(&link, &to[0]).unwrap();
+    bob.invite(&to).unwrap();
+    bob.flush(&link);
+    bob.read(&link);
+    bob.welcome().unwrap().unwrap();
+    alice.read();
+    alice.say("hello");
+    assert!(bob.flush_one(&link).unwrap().is_some());
+    carol.enter(&bob.log).unwrap();
+}
+
+/// It may take one of its devices out, and so may what the relay does not show.
+#[test]
+fn no_welcome_leaves_before_a_revocation_is_read() {
+    let owing = |crowd: &Crowd, then: &dyn Fn(&mut Member, &Link)| {
+        let (mut alice, mut bob) = start(crowd);
+        let link = Link::new(&crowd.g, &crowd.g.member.id);
+        let carol = Newcomer::new(crowd, CAROL);
+        let to = [carol.publish().id.device.clone()];
+        bob.take(&link, &to[0]).unwrap();
+        bob.invite(&to).unwrap();
+        bob.flush(&link);
+        bob.read(&link);
+        bob.welcome().unwrap().unwrap();
+        alice.read();
+        then(&mut alice, &link);
+        let held = bob.flush_one(&link);
+        bob.read(&link);
+        bob.flush(&link);
+        held
+    };
+    let crowd = Crowd::new();
+    let held = owing(&crowd, &|alice, _| {
+        revoke(&crowd.g, &mut alice.ledger, crowd.id(LAPTOP).device);
+        alice.announce();
+    });
+    assert!(matches!(held, Err(Error::Pending)), "revoked: {held:?}");
+    let crowd = Crowd::new();
+    let held = owing(&crowd, &|alice, link| {
+        alice.say("hello");
+        link.twist(|page| page.entries.clear());
+    });
+    assert!(matches!(held, Err(Error::Pending)), "short: {held:?}");
+    let held = owing(&crowd, &|alice, link| {
+        alice.say("hello");
+        link.twist(|page| {
+            for slot in &mut page.entries {
+                *slot = Slot::Emptied(slot.number());
+            }
+        });
+    });
+    assert!(matches!(held, Err(Error::Pending)), "emptied: {held:?}");
+}
+
+/// Once the change is in the log, its welcome could leave for none of them, and a plain member
+/// cannot take the others out again.
+#[test]
+fn no_change_leaves_for_a_device_that_the_directory_revokes() {
+    let crowd = Crowd::new();
+    let (_, mut bob) = start(&crowd);
+    let link = Link::new(&crowd.g, &crowd.g.member.id);
+    let (agent, carol) = (Newcomer::new(&crowd, AGENT), Newcomer::new(&crowd, CAROL));
+    let both = [agent.id.device.clone(), carol.id.device.clone()];
+    for newcomer in [&agent, &carol] {
+        bob.take(&link, newcomer.publish().id.device).unwrap();
+    }
+    let change = bob.invite(&both).unwrap();
+    revoke(&crowd.g, &mut bob.ledger, &both[0]);
+    let posts = link.posts.get();
+    for _ in 0..2 {
+        let held = bob.flush_one(&link);
+        let is_held = matches!(&held, Err(Error::Unwelcome(request)) if *request == change);
+        assert!(is_held, "{held:?}");
+    }
+    assert_eq!(link.posts.get(), posts);
+    bob.read(&link);
+    bob.client().withdraw(&change).unwrap();
+    // The package of the other one serves again.
+    bob.invite(&both[1..]).unwrap();
+    bob.flush(&link);
+    bob.read(&link);
+    bob.welcome().unwrap().unwrap();
+    bob.flush(&link);
+    carol.enter(&bob.log).unwrap();
+}
+
 /// The directory that the owner went back to does not have the line by which the log shut the
 /// newcomer out.
 #[test]
-fn no_welcome_leaves_by_a_directory_that_misses_a_revocation() {
+fn no_welcome_leaves_when_the_log_alone_shuts_its_device_out() {
     let crowd = Crowd::new();
     let (mut alice, mut bob) = start(&crowd);
     let link = Link::new(&crowd.g, &crowd.g.member.id);
@@ -180,8 +278,7 @@ fn no_welcome_leaves_by_a_directory_that_misses_a_revocation() {
     alice.read();
     revoke(&crowd.g, &mut alice.ledger, &to[0]);
     alice.announce();
-    let right = alice.ledger.clone();
-    let before = std::mem::replace(&mut bob.ledger, right.clone());
+    let before = std::mem::replace(&mut bob.ledger, alice.ledger.clone());
     bob.read(&link);
     bob.ledger = before;
     let point = Grown::point(&bob.ledger);
@@ -189,11 +286,9 @@ fn no_welcome_leaves_by_a_directory_that_misses_a_revocation() {
     let posts = link.posts.get();
     for _ in 0..2 {
         let held = bob.flush_one(&link);
-        assert!(matches!(&held, Err(Error::Group(group::Error::OlderDirectory))), "{held:?}");
+        let is_held = matches!(&held, Err(Error::Unwelcome(request)) if *request == welcome);
+        assert!(is_held, "{held:?}");
     }
-    bob.ledger = right;
-    let held = bob.flush_one(&link);
-    assert!(matches!(&held, Err(Error::Unwelcome(request)) if *request == welcome), "{held:?}");
     assert_eq!(link.posts.get(), posts);
 }
 
