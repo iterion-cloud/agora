@@ -19,6 +19,7 @@ const COSTS: [RangeInclusive<u32>; 3] = [64 * 1024..=256 * 1024, 3..=12, 4..=16]
 
 pub type Entries = BTreeMap<String, Zeroizing<Vec<u8>>>;
 
+#[derive(PartialEq, Eq)]
 pub struct Header {
     pub way: Way,
     /// Random at each change of key. It salts Argon2id and HKDF, and names the key in the
@@ -90,6 +91,11 @@ impl Lid {
         key.copy_from_slice(wide.as_slice());
         Ok(Self { header, key })
     }
+    /// Where the key is in memory.
+    #[cfg(test)]
+    pub fn place(&self) -> *const u8 {
+        self.key.as_ptr()
+    }
     /// The header has a fixed length, so its end and the start of the name are no question.
     fn aad(&self, name: &str) -> Vec<u8> {
         [&self.header.bytes(), name.as_bytes()].concat()
@@ -104,7 +110,11 @@ impl Lid {
         if file.len() > MAX { Err(Error::TooLarge) } else { Ok(file) }
     }
     pub fn open(&self, name: &str, file: &[u8]) -> Result<Entries, Error> {
-        let (_, mut sealed) = Header::parse(file)?;
+        let (header, mut sealed) = Header::parse(file)?;
+        // The next opening trusts the header of the file, not the one in memory.
+        if header != self.header {
+            return Err(Error::Authentication);
+        }
         let nonce = take(&mut sealed, 12)?;
         let data = AwsLc
             .aead_decrypt(AeadType::Aes256Gcm, &self.key[..], sealed, nonce, &self.aad(name))

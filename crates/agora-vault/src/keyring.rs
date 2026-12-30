@@ -1,5 +1,6 @@
 //! The keyring of the system, which keeps one key per vault.
 use crate::Error;
+use std::time::Duration;
 use zeroize::Zeroizing;
 
 pub trait Keyring: Sync {
@@ -7,6 +8,8 @@ pub trait Keyring: Sync {
     fn set(&self, entry: &str, key: &[u8; 32]) -> Result<(), Error>;
     /// An entry that is not there is removed already.
     fn remove(&self, entry: &str) -> Result<(), Error>;
+    /// How long a key can come back from memory only, before it is on the disk.
+    fn settles(&self) -> Duration;
 }
 
 #[cfg(target_os = "linux")]

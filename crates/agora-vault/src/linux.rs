@@ -1,11 +1,17 @@
 //! The Secret Service of the desktop, over the session bus of D-Bus.
 //!
-//! It runs no prompt: a keyring that wants one answers `KeyringLocked`. The key crosses the
-//! bus as it is. The only other session the service knows encrypts with a 1024-bit
-//! Diffie-Hellman, and whoever can watch this bus can also ask the service for the key.
+//! It runs no prompt: a keyring that wants one to open answers `KeyringLocked`, and one that
+//! wants one to change answers `KeyringAsks`. The key crosses the bus as it is. The only other
+//! session the service knows encrypts with a 1024-bit Diffie-Hellman, and whoever can watch
+//! this bus can also ask the service for the key.
 use super::Keyring;
 use crate::Error;
-use std::{collections::HashMap, time::Duration};
+use std::{
+    collections::HashMap,
+    sync::mpsc::{self, RecvTimeoutError},
+    thread,
+    time::Duration,
+};
 use zbus::{
     Connection, DBusError, Dict, Message, OwnedObjectPath, OwnedVariant, Variant, connection, fdo,
 };
@@ -13,24 +19,55 @@ use zeroize::Zeroizing;
 
 const SERVICE: &str = "/org/freedesktop/secrets";
 const NONE: &str = "/";
+/// One exchange, from the connection to the last answer.
+const WITHIN: Duration = Duration::from_secs(30);
+/// KWallet writes its file five seconds after the last change, and answers from memory until
+/// then. Nothing tells which keyring answers.
+const SETTLES: Duration = Duration::from_secs(6);
 /// The session, parameters that a plain session leaves empty, the key and its type.
-type Held = (OwnedObjectPath, Vec<u8>, Vec<u8>, String);
+type Held<Bytes> = (OwnedObjectPath, Bytes, Bytes, String);
 
 pub struct System;
 impl Keyring for System {
     fn get(&self, entry: &str) -> Result<Option<Zeroizing<Vec<u8>>>, Error> {
-        zbus::block_on(async { session().await?.get(entry).await })
+        let entry = entry.to_owned();
+        exchange(connection::Builder::session(), WITHIN, async move |s| s.get(&entry).await)
     }
     fn set(&self, entry: &str, key: &[u8; 32]) -> Result<(), Error> {
-        zbus::block_on(async { session().await?.set(entry, key).await })
+        let (entry, key) = (entry.to_owned(), crate::secret(key));
+        exchange(connection::Builder::session(), WITHIN, async move |s| s.set(&entry, &key).await)
     }
     fn remove(&self, entry: &str) -> Result<(), Error> {
-        zbus::block_on(async { session().await?.remove(entry).await })
+        let entry = entry.to_owned();
+        exchange(connection::Builder::session(), WITHIN, async move |s| s.remove(&entry).await)
+    }
+    fn settles(&self) -> Duration {
+        SETTLES
     }
 }
-async fn session() -> Result<Session, Error> {
-    let bus = connection::Builder::session().method_timeout(Duration::from_secs(30));
-    Session::open(bus.build().await.map_err(|_| Error::KeyringAbsent)?).await
+/// Connect and run this, on a thread of its own: `zbus` puts a bound on a call, and none on
+/// the connection. When the time is over the thread is left behind, until the bus answers or
+/// closes.
+fn exchange<T: Send + 'static>(
+    bus: connection::Builder<'static>,
+    within: Duration,
+    run: impl AsyncFnOnce(Session) -> Result<T, Error> + Send + 'static,
+) -> Result<T, Error> {
+    let (tell, told) = mpsc::channel();
+    thread::Builder::new().name("agora-vault".into()).spawn(move || {
+        let answer = zbus::block_on(async {
+            let bus = bus.method_timeout(within).build().await;
+            run(Session::open(bus.map_err(|_| Error::KeyringAbsent)?).await?).await
+        });
+        // Nobody listens once the time is over.
+        _ = tell.send(answer);
+    })?;
+    told.recv_timeout(within).unwrap_or_else(|e| {
+        Err(Error::KeyringRefused(match e {
+            RecvTimeoutError::Timeout => "TimedOut".into(),
+            RecvTimeoutError::Disconnected => "the exchange stopped".into(),
+        }))
+    })
 }
 
 struct Session {
@@ -44,20 +81,14 @@ impl Session {
         let (_, path): (OwnedVariant, OwnedObjectPath) = body(&answer)?;
         Ok(Self { bus, path })
     }
-    /// The unlocked item that holds this key.
-    async fn find(&self, entry: &str) -> Result<Option<OwnedObjectPath>, Error> {
+    /// The items that hold this key: the open ones, then the locked ones. The entry is
+    /// random, so several of them come from a copy of a keyring.
+    async fn search(
+        &self,
+        entry: &str,
+    ) -> Result<(Vec<OwnedObjectPath>, Vec<OwnedObjectPath>), Error> {
         let sought = &(attributes(entry),);
-        let answer = call(&self.bus, SERVICE, "Service", "SearchItems", sought).await?;
-        let (mut found, locked): (Vec<OwnedObjectPath>, Vec<OwnedObjectPath>) = body(&answer)?;
-        for item in locked {
-            self.unlock(&item).await?;
-            found.push(item);
-        }
-        // The entry is random. Two of them are the work of another program.
-        if found.len() > 1 {
-            return Err(Error::KeyringRefused("several keys for one vault".into()));
-        }
-        Ok(found.pop())
+        body(&call(&self.bus, SERVICE, "Service", "SearchItems", sought).await?)
     }
     /// Some keyrings open without a question.
     async fn unlock(&self, path: &OwnedObjectPath) -> Result<(), Error> {
@@ -66,10 +97,37 @@ impl Session {
         if unlocked.contains(path) { Ok(()) } else { Err(Error::KeyringLocked) }
     }
     async fn get(&self, entry: &str) -> Result<Option<Zeroizing<Vec<u8>>>, Error> {
-        let Some(item) = self.find(entry).await? else { return Ok(None) };
+        let (mut open, locked) = self.search(entry).await?;
+        // One open item is enough. A locked copy next to it may never open.
+        if open.is_empty() {
+            let any = !locked.is_empty();
+            for item in locked {
+                match self.unlock(&item).await {
+                    Ok(()) => open.push(item),
+                    Err(Error::KeyringLocked) => {}
+                    Err(e) => return Err(e),
+                }
+            }
+            if any && open.is_empty() {
+                return Err(Error::KeyringLocked);
+            }
+        }
+        let mut key = None;
+        for item in open {
+            let found = self.secret(&item).await?;
+            if key.as_ref().is_some_and(|key| *key != found) {
+                return Err(Error::KeyringRefused("several keys for one vault".into()));
+            }
+            key = Some(found);
+        }
+        Ok(key)
+    }
+    async fn secret(&self, item: &OwnedObjectPath) -> Result<Zeroizing<Vec<u8>>, Error> {
         let answer = call(&self.bus, item.as_str(), "Item", "GetSecret", &(&self.path,)).await?;
-        let (held,): (Held,) = body(&answer)?;
-        Ok(Some(Zeroizing::new(held.2)))
+        let body = answer.body();
+        // Borrowed: a `Vec` would grow byte after byte, and leave parts of the key behind.
+        let (held,): (Held<&[u8]>,) = body.deserialize().map_err(refusal)?;
+        Ok(Zeroizing::new(held.2.to_vec()))
     }
     async fn set(&self, entry: &str, key: &[u8; 32]) -> Result<(), Error> {
         let answer = call(&self.bus, SERVICE, "Service", "ReadAlias", &("default",)).await?;
@@ -78,21 +136,32 @@ impl Session {
             return Err(Error::KeyringAbsent);
         }
         self.unlock(&keyring).await?;
+        // The person who tidies the keyring has to tell this key from an old one.
+        let label = format!("Agora vault {entry:.8}");
         let about = HashMap::from([
-            ("org.freedesktop.Secret.Item.Label", Variant::from("Agora vault")),
+            ("org.freedesktop.Secret.Item.Label", Variant::from(label.as_str())),
             ("org.freedesktop.Secret.Item.Attributes", Dict::from(attributes(entry)).into()),
         ]);
         let held = (&self.path, &[0u8; 0][..], &key[..], "application/octet-stream");
         let args = &(about, held, true);
         let answer = call(&self.bus, keyring.as_str(), "Collection", "CreateItem", args).await?;
         let (item, _): (OwnedObjectPath, OwnedObjectPath) = body(&answer)?;
-        if item.as_str() == NONE { Err(Error::KeyringLocked) } else { Ok(()) }
+        if item.as_str() == NONE { Err(Error::KeyringAsks) } else { Ok(()) }
     }
     async fn remove(&self, entry: &str) -> Result<(), Error> {
-        let Some(item) = self.find(entry).await? else { return Ok(()) };
+        let (mut items, locked) = self.search(entry).await?;
+        for item in locked {
+            self.unlock(&item).await?;
+            items.push(item);
+        }
+        // To remove one of several would say that the key is gone when it is not.
+        if items.len() > 1 {
+            return Err(Error::KeyringRefused("several keys for one vault".into()));
+        }
+        let Some(item) = items.pop() else { return Ok(()) };
         let answer = call(&self.bus, item.as_str(), "Item", "Delete", &()).await?;
         let (prompt,): (OwnedObjectPath,) = body(&answer)?;
-        if prompt.as_str() == NONE { Ok(()) } else { Err(Error::KeyringLocked) }
+        if prompt.as_str() == NONE { Ok(()) } else { Err(Error::KeyringAsks) }
     }
 }
 fn attributes(entry: &str) -> HashMap<&str, &str> {

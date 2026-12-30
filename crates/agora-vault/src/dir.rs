@@ -75,6 +75,8 @@ impl Dir {
     }
     /// Put the waiting file in place.
     pub fn swap(&mut self) -> Result<(), Error> {
+        // The keyring may have taken its time since the file was written.
+        self.check()?;
         fs::rename(self.next(), self.root.join("vault"))?;
         cut("renamed");
         self.uncertain = self.lock.sync_all().is_err();
@@ -94,6 +96,7 @@ fn private(meta: &Metadata) -> Result<(), Error> {
 }
 /// The vault in this directory, no more than the largest one.
 pub fn read(root: &Path) -> Result<Vec<u8>, Error> {
+    private(&fs::metadata(root)?)?;
     let path = root.join("vault");
     let missing = |e: std::io::Error| match e.kind() {
         ErrorKind::NotFound => Error::Missing,
