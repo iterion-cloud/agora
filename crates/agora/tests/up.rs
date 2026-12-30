@@ -15,7 +15,7 @@ use agora::{
 use agora_client::{Error, Transport};
 use agora_contract::{
     ids::{DeviceId, LogId},
-    relay::{Ready, Stock, Wait},
+    relay::{Kind, Ready, Stock, Wait},
 };
 use agora_vault::{Key, Vault};
 use bench::{Player, TestDesk, homes, inside};
@@ -277,7 +277,10 @@ fn a_revocation_wakes_every_channel() {
         agent.until("the note", |book| book.notes().len() == 1);
         let mut ledger = crowd.g.ledger.clone();
         pair::revoke(&crowd.g, &mut ledger, &b.machine.id);
-        agent.until("Bob is out", |book| !book.members.contains(&b.machine.id));
+        // It leaves the others up to 10 seconds first, then says it in the channel.
+        let me = &agent.setup.device;
+        let said = bench::Heard::Control(me.clone(), Kind::Revocation);
+        agent.until("Bob is revoked here", |book| book.heard.iter().any(|(_, one)| *one == said));
     });
 }
 
