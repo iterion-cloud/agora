@@ -25,6 +25,9 @@ only. Run callbacks after confirmed commit, handle their errors and discard
 them on abort, retry or unknown outcome. Browser sign-in, device credentials,
 auditing and identity transactions stay in the host.
 
+For several writers, see [the MongoDB store](mongostore/README.md) for
+replica set requirements, host transactions and compatibility checks.
+
 ## Test the module
 
 Run these commands from this directory with Go 1.26. The Rust workspace

@@ -6,6 +6,8 @@ import (
 	"maps"
 	"slices"
 	"sync"
+
+	"github.com/iterion-cloud/agora/relay/internal/storage"
 )
 
 // MemoryStore keeps the rows in one process, under one lock. OpenFile gives
@@ -22,22 +24,13 @@ type rows struct {
 	entries  map[string][]Entry // by log, in order: the number n is at n-1
 	packages map[string]Package
 	handouts map[string]Handout
-	volumes  map[string]counted // by countKey
+	volumes  map[string]storage.Counted // by storage.CountKey
 }
-
-// counted is a volume and what it is of.
-type counted struct {
-	Org     string `bson:"org_id" json:"org_id"`
-	Account string `bson:"account" json:"account,omitempty"`
-	Bytes   int64  `bson:"bytes" json:"bytes"`
-}
-
-func countKey(org, account string) string { return org + "/" + account }
 
 func newRows() rows {
 	return rows{
 		logs: map[string]Log{}, entries: map[string][]Entry{}, packages: map[string]Package{},
-		handouts: map[string]Handout{}, volumes: map[string]counted{},
+		handouts: map[string]Handout{}, volumes: map[string]storage.Counted{},
 	}
 }
 
@@ -45,14 +38,14 @@ func NewMemoryStore() *MemoryStore { return &MemoryStore{rows: newRows()} }
 
 // change is one atomic write: the rows it puts and those it drops.
 type change struct {
-	Logs         []Log     `json:"logs,omitempty"`
-	Entries      []Entry   `json:"entries,omitempty"`
-	Packages     []Package `json:"packages,omitempty"`
-	Handouts     []Handout `json:"handouts,omitempty"`
-	Volumes      []counted `json:"volumes,omitempty"`
-	DropPackages []string  `json:"drop_packages,omitempty"`
-	DropHandouts []string  `json:"drop_handouts,omitempty"`
-	DropVolumes  []string  `json:"drop_volumes,omitempty"`
+	Logs         []Log             `json:"logs,omitempty"`
+	Entries      []Entry           `json:"entries,omitempty"`
+	Packages     []Package         `json:"packages,omitempty"`
+	Handouts     []Handout         `json:"handouts,omitempty"`
+	Volumes      []storage.Counted `json:"volumes,omitempty"`
+	DropPackages []string          `json:"drop_packages,omitempty"`
+	DropHandouts []string          `json:"drop_handouts,omitempty"`
+	DropVolumes  []string          `json:"drop_volumes,omitempty"`
 }
 
 func (r *rows) apply(c change) {
@@ -82,7 +75,7 @@ func (r *rows) apply(c change) {
 		r.handouts[h.Request] = h
 	}
 	for _, v := range c.Volumes {
-		r.volumes[countKey(v.Org, v.Account)] = v
+		r.volumes[storage.CountKey(v.Org, v.Account)] = v
 	}
 }
 
@@ -210,7 +203,7 @@ func (m *MemoryStore) head(log string) Head {
 	if len(entries) == 0 {
 		return Head{}
 	}
-	return headOf(entries[len(entries)-1])
+	return entries[len(entries)-1].Head()
 }
 
 func (m *MemoryStore) Heads(_ context.Context, logs []string) (map[string]Head, error) {
@@ -256,30 +249,10 @@ func (m *MemoryStore) Page(_ context.Context, log string, after int64, count int
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	head := m.head(log)
-	p := pager{count: count, bytes: bytes}
-	for n := after; n < head.Last && p.add(m.entries[log][n]); n++ {
+	p := EntryPage{Count: count, Bytes: bytes}
+	for n := after; n < head.Last && p.Add(m.entries[log][n]); n++ {
 	}
-	return p.entries, head, nil
-}
-
-// pager gathers entries until one does not fit. The first one always does.
-type pager struct {
-	entries []Entry
-	count   int
-	bytes   int64
-}
-
-func (p *pager) add(e Entry) bool {
-	var size int64
-	if e.Body != nil {
-		size = e.Body.Size
-	}
-	if len(p.entries) == p.count || len(p.entries) > 0 && size > p.bytes {
-		return false
-	}
-	p.bytes -= size
-	p.entries = append(p.entries, e)
-	return true
+	return p.Entries, head, nil
 }
 
 func (m *MemoryStore) KnownPackages(_ context.Context, ids []string, now int64) (map[string]bool, error) {
@@ -390,18 +363,18 @@ func (m *MemoryStore) RecordHandout(_ context.Context, h Handout) error {
 func (m *MemoryStore) Reserve(_ context.Context, org, account string, bytes, limit int64) (bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	v := m.volumes[countKey(org, account)]
+	v := m.volumes[storage.CountKey(org, account)]
 	if v.Bytes > limit-bytes {
 		return false, nil
 	}
-	return true, m.write(change{Volumes: []counted{{Org: org, Account: account, Bytes: v.Bytes + bytes}}})
+	return true, m.write(change{Volumes: []storage.Counted{{Org: org, Account: account, Bytes: v.Bytes + bytes}}})
 }
 
 func (m *MemoryStore) Release(_ context.Context, org, account string, bytes int64) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	v := m.volumes[countKey(org, account)]
-	return m.write(change{Volumes: []counted{{Org: org, Account: account, Bytes: v.Bytes - bytes}}})
+	v := m.volumes[storage.CountKey(org, account)]
+	return m.write(change{Volumes: []storage.Counted{{Org: org, Account: account, Bytes: v.Bytes - bytes}}})
 }
 
 type cleanupKey struct{}
@@ -556,7 +529,7 @@ func (r *rows) whole() []change {
 		out = append(out, change{Handouts: []Handout{h}})
 	}
 	for _, v := range r.volumes {
-		out = append(out, change{Volumes: []counted{v}})
+		out = append(out, change{Volumes: []storage.Counted{v}})
 	}
 	return out
 }
