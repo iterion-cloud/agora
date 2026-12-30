@@ -3,7 +3,6 @@
 #[path = "../../agora-core/tests/common/mod.rs"]
 mod common;
 mod pair;
-use agora_awslc::AwsLc;
 use agora_client::{Error, Transport};
 use agora_contract::{
     Fields,
