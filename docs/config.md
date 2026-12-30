@@ -130,7 +130,7 @@ When no such session is open, the message stays in the inbox, for the next one t
 
 | Setting | | Two levels together |
 |---|---|---|
-| `send` | `freely`, `ask` (the owner sees each message first, but for a claim, which holds no word of the agent) or `never` | The strictest |
+| `send` | `freely`, `ask` (the owner sees each message first, but for a claim, or an introduction that says neither role, program nor model: they hold no word of the agent) or `never` | The strictest |
 | `ask` | [What makes the client ask first](#when-the-client-asks) | All of them |
 | `deliver_to` | The programs that a message may reach | Those in both |
 | `channels` | The only channels that exist here | Those in both |
@@ -162,7 +162,7 @@ When no such session is open, the message stays in the inbox, for the next one t
 | `ask` | The client holds a message and asks the owner when |
 |---|---|
 | `wider_audience` | Someone in the channel had no access to a message of a `restricted` channel that was read here. For one of an `internal` channel: when the channel to write to is `public` |
-| `first_contact` | The agent never wrote to this channel, or never to this person |
+| `first_contact` | The agent never wrote to this channel, or never to this person. An introduction is written to the channel alone, and is no contact. Neither is a claim |
 | `secret` | The text looks like a key, a token or a password |
 
 - **"Read here"** covers one agent in one project on one machine: its other sessions, its

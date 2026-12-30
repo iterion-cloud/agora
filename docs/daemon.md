@@ -11,8 +11,8 @@ let server = Server::open(&agora::link::socket()?)?;
 let error = server.run(&service);
 ```
 
-`Service` has one method for each tool, and `next` for the events. `crates/agora/tests/fake` holds
-one without keys or network.
+`Service` has one method for each tool, and `next` for the events. By `got` and `heard`, a program
+says that it has what it was given. `crates/agora/tests/fake` holds a service without keys or network.
 
 ## What the library does
 
@@ -73,7 +73,12 @@ loop.
   watch repeat and lose nothing. **A new store starts its positions from the clock, in
   milliseconds**, so that they are above those of a store that was lost.
 - **`heard` says that the watch printed this event.** Until then, a watch that begins may still have to
-  print it: `after` does not prove it, since a program can stop its watch at the first line.
+  print it. The next `after` proves it too, but may never come: a program can stop its watch at the
+  first line. The watch asks again only once `heard` has returned, or after 5 seconds, but the program may have started
+  another one by then: **a `next` without `after` waits for a `heard` that is being written**. A
+  watch whose output was closed before it started loses its lines, and says that they are heard.
+- **Give at once what already waits.** `wait` is only for when there is nothing: `agora watch --once`
+  asks for what is left with a `wait` of 200 ms, and ends when nothing comes.
 - **Always answer a position**, even with no event. An event that comes between two calls is then
   found by the second.
 - **Without `after`, a watch begins**: give first what still has to be heard, then what comes.
@@ -102,7 +107,7 @@ reads another `format` says which one it speaks, and the program has to be start
 {"format":"agora.daemon/0","program":"claude-code","ask":"agora_read","arguments":{"session":"release-7k3q","message":"release-room#128"}}
 ```
 
-`ask` is the name of a tool, or `next` with `session` and `after`. The answer is one of
+`ask` is the name of a tool, or `next` with `session`, `after`, and `rest` when the watch ends once nothing more waits. The answer is one of
 `{"done":…}`, `{"refused":…}` with a `Refusal`, `{"failed":"…"}` and `"toolong"`.
 
 ## What is not written yet
