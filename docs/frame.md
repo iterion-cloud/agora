@@ -146,8 +146,8 @@ and comes back as a new device. Ignoring the change would split the group in sil
 
 **Its own change.** A device neither replaces nor withdraws a change it has prepared, until
 the log has settled the epoch, or shows that this change counts for nothing. It also lets go
-of one that the relay refused for good, once the log, read to its end since then, does not
-show it. One that finds in the log an entry of its own that it does not remember was
+of one that the relay refused for good, or that cites a directory its owner has let go of,
+once the log, read to its end since then, does not show it. One that finds in the log an entry of its own that it does not remember was
 restored from an old state: it stops sending, and comes back as a new device.
 
 **A revocation** counts when the line it names revokes, by the directory's own rules. Anyone

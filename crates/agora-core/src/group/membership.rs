@@ -13,11 +13,13 @@ use std::collections::{BTreeMap, BTreeSet};
 pub(super) struct State {
     floor: Point,
     barred: BTreeMap<DeviceId, EntryNumber>,
+    /// Those of them that are still members, and the directory that the revocation cites.
+    told: BTreeMap<DeviceId, Point>,
     pending: Option<(Point, Vec<u8>)>,
 }
 impl State {
     pub(super) fn new(floor: Point) -> Self {
-        Self { floor, barred: BTreeMap::new(), pending: None }
+        Self { floor, barred: BTreeMap::new(), told: BTreeMap::new(), pending: None }
     }
 }
 fn device(credential: &Credential) -> Result<DeviceId, Error> {
@@ -52,6 +54,16 @@ impl Group {
     pub fn check_position(&self, snapshot: Snapshot<'_>) -> Result<(), Error> {
         check_directory(self.inner.extensions(), snapshot.ledger)?;
         snapshot.follows(self.membership.floor)
+    }
+    /// Refuse a directory that the last revocation of a member does not go by. The others then
+    /// passed that revocation, and would not count the removal that it allows. Nothing more is
+    /// written here until someone tells it again by the right one.
+    pub fn check_told(&self, snapshot: Snapshot<'_>) -> Result<(), Error> {
+        self.membership.told.values().try_for_each(|point| snapshot.follows(*point))
+    }
+    /// How far the author of the last change that counted had read the directory.
+    pub fn directory(&self) -> Point {
+        self.membership.floor
     }
     /// A newcomer has not read the revocations before it. It sees in the directory,
     /// where its change cites it, every device that they shut out.
@@ -169,6 +181,9 @@ impl Group {
         }
         for id in ids {
             self.membership.barred.entry(id.clone()).or_insert(entry.number);
+            if self.has(id) {
+                self.membership.told.insert(id.clone(), frame.header.directory);
+            }
         }
         Ok(())
     }
@@ -402,6 +417,9 @@ impl Group {
         }
         self.membership.pending = None;
         self.membership.floor = point;
+        let mut told = std::mem::take(&mut self.membership.told);
+        told.retain(|id, _| self.has(id));
+        self.membership.told = told;
         Ok(())
     }
 }

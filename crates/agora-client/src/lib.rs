@@ -56,7 +56,7 @@ pub enum Error {
     /// passed.
     Misplaced(RequestId),
     /// The directory given does not have the lines that this request cites, since
-    /// `forget_directory`. It does not leave: the others would stop at it, or wait for
+    /// `change_directory`. It does not leave: the others would stop at it, or wait for
     /// those lines. Read the directory further, or `withdraw` it.
     OtherDirectory(RequestId),
     Pending,
@@ -360,6 +360,7 @@ impl Client {
         let mut state = self.store.read()?;
         let (p, group) = state.load(&self.log)?;
         group.check_position(snapshot)?;
+        group.check_told(snapshot)?;
         if let Some(before) = state.directory {
             snapshot.follows(before)?;
         }
@@ -397,8 +398,9 @@ impl Client {
         self.store.commit(&state)?;
         Ok(request)
     }
-    /// Encrypt a note and keep it until the log shows it. While a note written
-    /// before the last change waits, `Pending` keeps newer ones from overtaking it.
+    /// Encrypt a note and keep it until the log shows it. While a note waits that was written
+    /// before the last change, or by another directory, `Pending` keeps newer ones from
+    /// overtaking it.
     pub fn queue(
         &mut self,
         id: &Identity<'_>,
@@ -406,7 +408,10 @@ impl Client {
         plaintext: &[u8],
     ) -> Result<RequestId, Error> {
         let (state, p, mut group) = self.ready(id, snapshot)?;
-        if state.outbox.iter().any(|out| state.is_stale(out)) {
+        // An older text that cannot leave as it is has to be written again before this one.
+        let elsewhere = |out: &Outgoing| snapshot.follows(out.directory).is_err();
+        let mut notes = state.outbox.iter().filter(|out| out.is(Kind::Note));
+        if notes.any(|out| state.is_stale(out) || elsewhere(out)) {
             return Err(Error::Pending);
         }
         let request = ids::request(&AwsLc).map_err(|_| Error::Random)?;
@@ -681,16 +686,19 @@ impl Client {
         }
         Ok(progress)
     }
-    /// How far the directory went. The one given must go on from there.
-    pub fn directory(&self) -> Result<Option<Point>, Error> {
-        Ok(self.store.read()?.directory)
+    /// How far the directory went, in the calls of this device or in the last change that
+    /// counted. The one given must go on from there.
+    pub fn directory(&self) -> Result<Point, Error> {
+        let state = self.store.read()?;
+        let counted = state.load(&self.log)?.1.directory();
+        Ok(state.directory.filter(|given| given.number >= counted.number).unwrap_or(counted))
     }
-    /// Forget how far the directory went, and go by the next one given. For the owner to
-    /// decide, when the relay keeps showing less of it, or another one: whoever was revoked
-    /// in the lines that go can read again.
-    pub fn forget_directory(&mut self) -> Result<(), Error> {
+    /// Go by the directory that goes up to this point, in place of the one remembered. For the
+    /// owner to decide, when the relay keeps showing less of it, or another one: whoever was
+    /// revoked in the lines that go can read again.
+    pub fn change_directory(&mut self, to: Point) -> Result<(), Error> {
         let mut state = self.store.read()?;
-        state.directory = None;
+        state.directory = Some(to);
         self.store.commit(&state)
     }
     /// Forget what the relay announced or showed past the last entry settled, and believe
