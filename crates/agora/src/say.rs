@@ -1,7 +1,9 @@
 //! The error output. It may be closed, and nobody may read it.
 
+use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
 use std::{
     io::{self, Write},
+    os::fd::AsFd,
     sync::atomic::{AtomicBool, Ordering::SeqCst},
     thread,
     time::{Duration, Instant},
@@ -42,7 +44,12 @@ pub fn say_last(line: &str) {
     };
     idle();
     if !said(line) {
-        _ = writeln!(io::stderr(), "{line}");
+        // Nothing can wait in its place: it writes only if there is room.
+        let out = io::stderr();
+        let mut room = [PollFd::new(out.as_fd(), PollFlags::POLLOUT)];
+        if poll(&mut room, PollTimeout::from(1000_u16)).is_ok_and(|n| n > 0) {
+            _ = io::stderr().write_all(format!("{line}\n").as_bytes());
+        }
     }
     idle();
 }
