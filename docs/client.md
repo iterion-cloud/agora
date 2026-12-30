@@ -157,7 +157,7 @@ An error of `consume` changes nothing. The entry stays the oldest one, and nothi
 | Answer | What to do |
 |---|---|
 | `Group(Directory(Ahead))`, or `There` for a [restored](directory.md) one | Read the directory to its end, then call `consume` again. If the answer stays the same, the entry cites a line that does not exist, or the relay hides it: tell the owner |
-| `Stopped(Directory(Another))` | This channel was made under [another key](directory.md) of the organisation, two directories exist, or the author lies. Tell the owner. Call `consume` again once yours is mended |
+| `Stopped(Directory(Another))` | This channel was made under [another key](directory.md) of the organisation, two directories exist, or the author lies. Tell the owner. Call `consume` again once yours is mended. If yours is the right one, the owner can `skip` the entry |
 | `Stopped(Rejected(_))` | A later version may count this change. Update the client, then call `consume` again |
 | `Stopped(Removed)` | This device was removed. Tell the owner. If it should be in, it is not a new device: call [`enter`](#coming-in) again, with an empty directory and a fresh key |
 | `Stopped(_)` otherwise | This device cannot open a change of the group, or was restored from an old state. Tell the owner, and come back as a new device |
@@ -175,15 +175,16 @@ The relay orders the directory too, and can show less of it than before, or some
 1. **Read it again from its first line**, into a new `Ledger`: a server may have lagged, or you may hold the false one.
 2. **If it lasts, tell the owner**, with the number and the digest that `Ledger::position` gives for yours, and those that `directory` remembers. Those of the [checkpoint](directory.md) are not enough: they do not cover the time of a line. The holder of the organisation's key can say which one is right.
 3. If yours is right, `change_directory` takes the point that the owner approved, in place of the other one. **Leave it to the owner**: a device revoked only in the lines that go can read again.
-4. What was written under the other one does not leave any more: `flush_one` answers `OtherDirectory`. A note that had already left under it may be told as `Sent`, although the others passed it: write it again if it still matters.
+4. From then on, give `consume` too no directory that goes against that point: what it takes under the false one counts here, and nowhere else.
+5. What was written under the other one does not leave any more: `flush_one` answers `OtherDirectory`. A note that had already left under it may be told as `Sent`, although the others passed it: write it again if it still matters.
 
-**The answer can stay, when something that counted here cites the other directory too.** Then:
+**The answer can stay, when something that counted here cites the other directory too.** When `directory` names a line that yours does not have yet, read further: the relay may be hiding it. Otherwise:
 
 - **It is a revocation when only `remove` gives this answer**, and `queue` answers `Group(Revoked)`. The others passed it, so [announce it again](#removing-a-device): the right directory then lets this device go on. When `announce` gives nothing, that directory does not revoke the device. An administrator can still remove it.
-- **It is a change when every call gives this answer.** When `directory` names a line that yours does not have yet, read further: the relay may be hiding it. Otherwise this device went by the false directory alone, and has to come back as a new device.
+- **It is a change when every call gives this answer.** This device went by the false directory alone, and has to come back as a new device.
 - **When every member counted that change, or when the channel was made under another key of the organisation, go on in another channel**: nobody can let anyone in here any more.
 
-**After a false directory, this device can be alone without knowing it.** Between a revocation that it alone counted and the right one, it judged each change otherwise than the others. It then reads `Sent` for notes that nobody opens. Ask another member for an answer: if none comes, come back as a new device.
+**After a false directory, this device can be alone without knowing it.** Between a revocation that it alone counted and the right one, it judged each change otherwise than the others. It then reads `Sent` for notes that nobody opens. The sign is a change that `consume` gave as `Worthless(Revoked)` between the two: come back as a new device. Without that sign, ask another member for an answer, and do the same if none comes.
 
 ## Limits
 

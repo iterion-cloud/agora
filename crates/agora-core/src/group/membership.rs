@@ -68,9 +68,12 @@ impl Group {
         let Some(barred) = self.membership.barred.get(id) else { return Ok(false) };
         snapshot.follows(barred.directory).map(|()| true)
     }
-    /// How far the author of the last change that counted had read the directory.
+    /// How far the directory went, in the last change that counted and in the revocations of
+    /// the members that are still to remove.
     pub fn directory(&self) -> Point {
-        self.membership.floor
+        let barred = self.shut_out().filter_map(|id| self.membership.barred.get(&id));
+        let points = barred.map(|barred| barred.directory);
+        points.fold(self.membership.floor, |far, at| if at.number > far.number { at } else { far })
     }
     /// A newcomer has not read the revocations before it. It sees in the directory,
     /// where its change cites it, every device that they shut out.

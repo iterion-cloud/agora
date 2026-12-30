@@ -780,8 +780,9 @@ impl Client {
         }
         Ok(progress)
     }
-    /// How far the directory went, in the calls of this device or in the last change that
-    /// counted. The one given must go on from there.
+    /// How far the directory went, in the calls of this device or in what counted: the last
+    /// change, and each revocation whose device is still to remove. The one given must go on
+    /// from there.
     pub fn directory(&self) -> Result<Point, Error> {
         let state = self.store.read()?;
         let counted = state.load(&self.log)?.1.directory();

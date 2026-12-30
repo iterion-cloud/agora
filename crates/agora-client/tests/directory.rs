@@ -147,6 +147,7 @@ fn a_request_leaves_once_the_lines_that_it_cites_are_read_again() {
     alice.queue(b"hello").unwrap();
     alice.client().change_directory(Grown::point(&before)).unwrap();
     let whole = std::mem::replace(&mut alice.ledger, before);
+    assert!(matches!(alice.queue(b"newer"), Err(Error::Pending)));
     assert!(matches!(alice.flush_one(&link), Err(Error::OtherDirectory(_))));
     bob.ledger = whole.clone();
     alice.ledger = whole;
@@ -209,6 +210,47 @@ fn the_directory_goes_on_from_the_furthest_point_known() {
     let chosen = Point { digest: last.digest, ..counted };
     bob.client().change_directory(chosen).unwrap();
     assert_eq!(bob.client().directory().unwrap(), chosen);
+}
+
+/// The log announced a revocation, and the relay then hides its line. What `directory` names is
+/// that line, until the device is out: the point that its revocation cites holds nothing back
+/// after that.
+#[test]
+fn a_revocation_names_its_line_until_its_device_is_out() {
+    for is_false in [false, true] {
+        let g = Grown::new();
+        let (mut alice, mut bob) = both(&g);
+        let link = Link::new(&g, &g.member.id);
+        alice.invite_agent();
+        bob.read(&link);
+        let before = bob.ledger.clone();
+        revoke(&g, &mut bob.ledger, &g.machine.id);
+        let tip = bob.ledger.clone();
+        if is_false {
+            // One line more than the right one.
+            revoke(&g, &mut bob.ledger, &g.admin.id);
+        }
+        let cited = Grown::point(&bob.ledger);
+        bob.announce().unwrap().unwrap();
+        bob.flush(&link);
+        assert_eq!(bob.read(&link).1, ["revocation"]);
+
+        bob.ledger = if is_false { tip.clone() } else { before };
+        let chosen = Grown::point(&bob.ledger);
+        bob.client().change_directory(chosen).unwrap();
+        assert_eq!(bob.client().directory().unwrap(), cited);
+        let hidden = bob.remove(&g.machine.id).map_err(only_group);
+        assert_eq!(hidden, Err(OlderDirectory));
+
+        alice.ledger = tip.clone();
+        alice.catch_up();
+        // An administrator needs no revocation.
+        alice.remove(&g.machine.id);
+        bob.ledger = tip.clone();
+        assert_eq!(bob.read(&link).1, ["change"]);
+        assert_eq!(bob.client().directory().unwrap(), Grown::point(&tip));
+        bob.queue(b"hello").unwrap();
+    }
 }
 
 /// The relay showed Bob a directory of its own when he announced the revocation. The others
