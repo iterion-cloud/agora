@@ -21,29 +21,33 @@ pub struct Room<'a> {
     pub members: &'a [(DeviceId, Owner)],
 }
 
-/// One entry of the log.
-#[derive(Clone, Debug)]
+/// One entry of the log. Each one is given, in its order, without a gap.
+#[derive(Clone, Copy, Debug)]
 pub struct Came<'a> {
     pub number: EntryNumber,
     /// As the relay gives it.
     pub time: Number,
-    pub device: &'a DeviceId,
-    /// Whose device it is, by the directory.
-    pub author: &'a Owner,
     pub what: What<'a>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Copy, Debug)]
 pub enum What<'a> {
     /// What a note of another device holds, as its author wrote it. The key proves the author,
     /// and nobody has looked at the bytes.
-    Note(&'a [u8]),
+    Note { by: By<'a>, bytes: &'a [u8] },
     /// A note of this device, that it queued under this request.
     Sent(&'a RequestId),
     /// An entry that counts for the group: the room is what it made of it.
-    Control(Kind),
-    /// An entry that counts for nothing.
+    Control { by: By<'a>, kind: Kind },
+    /// An entry that counts for nothing. Its author may not even be in the directory.
     Nothing,
+}
+
+/// The device that signed an entry, and whose it is by the directory.
+#[derive(Clone, Copy, Debug)]
+pub struct By<'a> {
+    pub device: &'a DeviceId,
+    pub owner: &'a Owner,
 }
 
 /// What a keeper does next for the desk.
@@ -76,6 +80,10 @@ pub enum Standing {
 /// that nothing was stored, and that the keeper has to ask again. Several keepers call at once,
 /// each for its own channel.
 pub trait Desk: Send + Sync {
+    /// This device came in this channel, let in by that one: its owner has to see who. The room
+    /// starts here: nothing before can be read. It can be said again after a crash.
+    fn entered(&self, room: Room<'_>, by: &DeviceId) -> io::Result<()>;
+
     /// The keeper has read this entry, and settles it after this call. After a crash, the same
     /// entry can come again: a number that is not above the last one stored changes nothing.
     fn came(&self, room: Room<'_>, came: Came<'_>) -> io::Result<()>;
@@ -85,11 +93,14 @@ pub trait Desk: Send + Sync {
     /// desk does not know is the last [`Order::Write`], whose answer a crash took away.
     fn next(&self, room: Room<'_>, waiting: &[RequestId]) -> io::Result<Order>;
 
-    /// The last [`Order::Write`] is encrypted and kept under this request.
+    /// The last [`Order::Write`] is encrypted and kept under this request. Without this answer,
+    /// and without a note that the desk does not know in `waiting`, that text was never queued:
+    /// `next` judges it again.
     fn queued(&self, log: &LogId, request: &RequestId) -> io::Result<()>;
 
     /// This note will not leave: it was recalled, a change left it behind, or the relay refused
-    /// it for good. The log does not have it. The desk judges its text again.
+    /// it for good. The log does not have it. The desk judges its text again. It can come without
+    /// a [`Order::Recall`], and again after a crash.
     fn dropped(&self, log: &LogId, request: &RequestId) -> io::Result<()>;
 
     fn stands(&self, log: &LogId, standing: Standing) -> io::Result<()>;
