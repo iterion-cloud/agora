@@ -108,7 +108,8 @@ When no such session is open, the message stays in the inbox, for the next one t
 - `default` takes the place of the preset, one setting at a time. It can loosen it.
 - **Every other level only tightens**: the channel, each folder that holds the working
   directory of the session, then the project. Their order does not matter.
-- **A setting that is absent has no opinion. An empty list allows nothing.**
+- **A setting that is absent has no opinion. An empty list allows nothing**, except `ask`: it asks
+  nothing.
 - A rule of `wake` never passes a limit. When no program is left, the message is kept.
 - The owner can approve a message that was held. Nothing approves one that `never` stops.
 - A folder is a path that starts with `/` or `~/`, without a `/` at its end, `.` or `..`. The

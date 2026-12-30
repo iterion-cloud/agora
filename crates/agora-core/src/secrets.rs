@@ -24,7 +24,7 @@ struct Rule {
 /// Shapes that are enough. None asks for the start of a word: cleaning a text drops
 /// the escape character of a terminal colour and leaves `[32m`, whose last letter
 /// would hide the token that follows.
-const TOKENS: [(&str, &str); 18] = [
+const TOKENS: [(&str, &str); 22] = [
     ("aws_access_key", r"(?:AKIA|ASIA)[0-9A-Z]{16}\b"),
     ("github_token", r"gh[pous]_[A-Za-z0-9]{36}\b"),
     ("github_refresh", r"ghr_[A-Za-z0-9]{76}\b"),
@@ -44,7 +44,11 @@ const TOKENS: [(&str, &str); 18] = [
     ("jwt", r"eyJ[A-Za-z0-9_-]{17,}\.eyJ[A-Za-z0-9_-]{17,}\.[A-Za-z0-9_-]{20,}\b"),
     ("anthropic", r"sk-ant-[a-z]{3}[0-9]{2}-[A-Za-z0-9_-]{24,}"),
     ("openai", r"sk-(?:proj|svcacct|admin)-[A-Za-z0-9_-]{20,}"),
-    ("gitlab", r"glpat-[A-Za-z0-9_-]{20,}"),
+    ("openrouter", r"sk-or-v1-[0-9a-f]{64}"),
+    ("gitlab", r"gl(?:pat|dt|rt|ptt|cbt|ft|soat)-[A-Za-z0-9_-]{20,}"),
+    ("slack_app", r"xapp-[0-9]-[A-Z0-9]+-[0-9]+-[0-9a-f]{64}"),
+    ("vault", r"hvs\.[A-Za-z0-9_-]{24,}"),
+    ("digitalocean", r"do[opr]_v1_[0-9a-f]{64}"),
     ("npm", r"npm_[A-Za-z0-9]{36}\b"),
     ("pypi", r"pypi-AgEIcHlwaS5vcmc[A-Za-z0-9_-]+"),
 ];
@@ -58,11 +62,20 @@ const CANDIDATES: [(&str, &str, Filter); 5] = [
         r#"(?i)aws(?:.{0,20})?(?:secret|access)?[_-]?key[_-]?(?:id)?["'\s:=]+([A-Za-z0-9/+=]{40})\b"#,
         |v| entropy(v) >= 4.5,
     ),
-    ("bearer", r"(?i)bearer\s+([A-Za-z0-9_.-]{32,})", |v| entropy(v) >= 4.0),
+    // A token in hexadecimal has at most 4 bits for each digit.
+    ("bearer", r"(?i)bearer\s+([A-Za-z0-9_.-]{32,})", |v| {
+        entropy(v) >= 4.0 || (entropy(v) >= 3.2 && v.iter().any(u8::is_ascii_digit))
+    }),
     (
         "assignment",
-        r#"(?i)(?:password|mot de passe|secret|api[_-]?key|access[_-]?token)\s*[:=]\s*["']?([A-Za-z0-9_.-]{8,})"#,
-        |v| entropy(v) >= 3.5 && !name(v),
+        // Between the word and its value, what JSON, Markdown and French put there.
+        concat!(
+            r"(?i)(?:passw(?:or)?d|pwd|passphrase|mot de passe|mdp|token|secret(?:[ _-]?key)?",
+            r"|(?:api|access|private)[ _-]?(?:key|token))",
+            r#"(?:[\s"'`*]|\xc2\xa0|\xe2\x80\xaf)*[:=|](?:[\s"'`*]|\xc2\xa0|\xe2\x80\xaf)*"#,
+            r"([A-Za-z0-9_.-]{8,})"
+        ),
+        |v| random(v) && !name(v),
     ),
     ("random", r"\b[A-Za-z0-9+/=_-]{32,}\b", |v| entropy(v) >= 4.5 && !digest(v) && !path(v)),
 ];
@@ -113,6 +126,11 @@ fn entropy(value: &[u8]) -> f64 {
     counts.into_iter().filter(|n| *n > 0).map(|n| -share(n) * share(n).log2()).sum()
 }
 
+/// As random as its length allows: a value of 8 to 11 characters never reaches 3.5.
+fn random(value: &[u8]) -> bool {
+    entropy(value) >= 3.5_f64.min(0.88 * (value.len() as f64).log2())
+}
+
 /// What code calls a secret, not the secret: `MyServiceName`, `settings.api_key`.
 fn name(value: &[u8]) -> bool {
     let joined = value.iter().any(|b| b"_-".contains(b)) && !value.contains(&b'.');
@@ -124,10 +142,12 @@ fn digest(value: &[u8]) -> bool {
     [b"sha256-", b"sha384-", b"sha512-"].iter().any(|start| value.starts_with(*start))
 }
 
-/// Folders and files. A part of a random key mixes capitals, small letters and digits.
+/// Folders and files. A part of a random key is long, and mixes capitals, small letters and
+/// digits.
 fn path(value: &[u8]) -> bool {
     let mixed = |part: &[u8]| {
-        part.iter().any(u8::is_ascii_uppercase)
+        part.len() >= 16
+            && part.iter().any(u8::is_ascii_uppercase)
             && part.iter().any(u8::is_ascii_lowercase)
             && part.iter().any(u8::is_ascii_digit)
     };

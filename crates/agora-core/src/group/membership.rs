@@ -71,6 +71,17 @@ impl Group {
         }
         self.check_members()
     }
+    /// Who reads what is written here, each member by its owner. One that the directory
+    /// revoked still reads until it is out, so it is there too.
+    pub fn owners(&self, ledger: &Ledger) -> Result<Vec<Owner>, Error> {
+        check_directory(self.inner.extensions(), ledger)?;
+        let owner = |member: Member| {
+            let id = device(&member.credential)?;
+            let known = ledger.enrolled(&id, self.membership.floor.number);
+            known.map(|device| device.owner.clone()).ok_or(Error::Identity)
+        };
+        self.inner.members().map(owner).collect()
+    }
     /// The members that the log shut out. Nothing leaves until each is removed.
     pub fn shut_out(&self) -> impl Iterator<Item = DeviceId> {
         let ids = self.inner.members().filter_map(|m| device(&m.credential).ok());

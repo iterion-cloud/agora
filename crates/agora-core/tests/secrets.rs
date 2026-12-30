@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 const SMALL: &str = "abcdefghijklmnopqrstuvwxyz";
 const CAPITALS: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
 const DIGITS: &str = "0123456789";
+const HEX: &str = "0123456789abcdef";
 
 /// As random as a key, and the same at each run. No character comes back before the
 /// whole alphabet has been used.
@@ -65,11 +66,23 @@ fn samples() -> Vec<(&'static str, String, String)> {
         token("anthropic", ["sk-", "ant-"], format!("api03-{}", letters(40))),
         token("openai", ["sk-", "proj-"], letters(40)),
         token("gitlab", ["gl", "pat-"], letters(20)),
+        token("gitlab", ["gl", "dt-"], letters(20)),
+        token("gitlab", ["gl", "rt-"], letters(20)),
+        token("gitlab", ["gl", "ptt-"], letters(20)),
+        token("openrouter", ["sk-", "or-v1-"], drawn(HEX, 64)),
+        token(
+            "slack_app",
+            ["xa", "pp-"],
+            format!("1-{}-{}-{}", capitals(11), drawn(DIGITS, 13), drawn(HEX, 64)),
+        ),
+        token("vault", ["hv", "s."], letters(24)),
+        token("digitalocean", ["do", "p_v1_"], drawn(HEX, 64)),
         token("npm", ["np", "m_"], letters(36)),
         token("pypi", ["pypi-AgEI", "cHlwaS5vcmc"], letters(40)),
         token("openai_legacy", ["s", "k-"], letters(48)),
         within("aws_secret_key", "aws_secret_access_key = \"", letters(40)),
         within("bearer", "Authorization: Bearer ", letters(31) + "."),
+        within("bearer", "Authorization: Bearer ", drawn(HEX, 32)),
         within("assignment", "password = \"", letters(16)),
         within("assignment", "Le mot de passe : ", letters(16)),
         within("assignment", "API_KEY=", letters(16)),
@@ -83,6 +96,44 @@ fn every_rule_sees_its_secret() {
         assert_eq!(find(&sample), Some(rule), "alone: {sample}");
         let within = format!("Voilà ce qu’il faut :\n« {sample} »\nMerci 🙂");
         assert_eq!(find(&within), Some(rule), "in a sentence: {sample}");
+    }
+}
+
+/// What an agent writes, rather than what a file of settings holds.
+#[test]
+fn a_password_is_seen_however_it_is_written() {
+    for len in [8, 9, 11, 12, 16, 20] {
+        // Letters alone pass for a name in code.
+        let value = letters(len - 1) + "7";
+        for before in [
+            "password: ",
+            "Password=",
+            "password = '",
+            "{\"password\": \"",
+            "{\"api_key\":\"",
+            "{\"client_secret\": \"",
+            "{'access_token': '",
+            "**Password:** ",
+            "**Password**: `",
+            "| password | `",
+            "| Password | ",
+            "password:\n",
+            "Le mot de passe\u{a0}: ",
+            "Le mot de passe\u{202f}: ",
+            "mdp : ",
+            "API key: ",
+            "Access token: ",
+            "Secret key: ",
+            "private-key: ",
+            "token: ",
+            "SECRET_KEY=",
+            "secretKey: ",
+            "passwd=",
+            "pwd=",
+            "passphrase: ",
+        ] {
+            assert_eq!(find(&format!("{before}{value}")), Some("assignment"), "{before}{value}");
+        }
     }
 }
 
@@ -126,6 +177,10 @@ fn honest_text_is_left_alone() {
         "Authorization: Bearer placeholder".into(),
         format!("Authorization: Bearer {}", "your-token-here-".repeat(3)),
         "secret: MyVeryLongServiceName".into(),
+        "token: placeholder".into(),
+        "{\"password\": \"changeme\"}".into(),
+        "the token = the word before the value".into(),
+        "https://github.com/org/repo/blob/main/src/net/Http2Client.ts".into(),
         "api_key = settings.providers.openai_api_key".into(),
         "GitHub tokens start with ghp_, revoke them in the settings".into(),
         "the EMEA_ASIA_PACIFIC_REGION constant".into(),

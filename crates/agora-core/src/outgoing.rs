@@ -11,7 +11,7 @@ use agora_contract::{
     directory::{Device, Owner},
     harness::{self, Held, Reasons, Sent},
     ids::{ChannelLabel, LogId, Number, PersonId},
-    message::{Address, Approval, Content, Draft, Message, SOURCES, Scope},
+    message::{self, Address, Approval, Content, Draft, Message, Scope},
     policy::Class,
 };
 use serde::{Deserialize, Serialize};
@@ -22,8 +22,8 @@ use crate::secrets;
 const HOUR: u64 = 3600;
 const DAY: u64 = 86_400;
 
-/// Most channels that [`Sources`] remembers.
-pub const CHANNELS: usize = 256;
+/// Most channels that [`Sources`] remembers. A draft can name them all.
+pub const CHANNELS: usize = message::SOURCES;
 
 /// Most people that [`Sources`] remembers for one channel. The others count as
 /// people who had no access.
@@ -102,6 +102,11 @@ impl Sources {
         let wider =
             |s: &Source| class == Class::Public || (s.restricted && !present.is_subset(&s.people));
         self.0.iter().filter(|(_, s)| wider(s)).map(|(channel, _)| channel.clone()).collect()
+    }
+
+    fn restricted(&self, among: &BTreeSet<LogId>) -> BTreeSet<LogId> {
+        let is = |channel: &&LogId| self.0.get(channel).is_some_and(|s| s.restricted);
+        among.iter().filter(is).cloned().collect()
     }
 }
 
@@ -197,8 +202,6 @@ pub enum Refused {
     PerHour,
     /// The owner should see it first, and a draft cannot carry this kind.
     Kind,
-    /// The owner should agree to more sources than a draft can name.
-    Sources,
 }
 
 impl Refused {
@@ -207,9 +210,7 @@ impl Refused {
         match self {
             Self::Stopped => harness::Error::Stopped,
             Self::Channel => harness::Error::UnknownChannel,
-            Self::Never | Self::Hops | Self::PerHour | Self::Kind | Self::Sources => {
-                harness::Error::NotAllowed
-            }
+            Self::Never | Self::Hops | Self::PerHour | Self::Kind => harness::Error::NotAllowed,
         }
     }
 }
@@ -218,6 +219,11 @@ impl Refused {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct There {
     people: BTreeSet<PersonId>,
+    /// The channels read by then. The text of a draft holds nothing of the others.
+    read: BTreeSet<LogId>,
+    /// The sources that were `restricted` then. One that became so since is another
+    /// question.
+    restricted: BTreeSet<LogId>,
     /// The last thing that decided for the agent. See [`Home::last`].
     decided: Number,
 }
@@ -235,14 +241,16 @@ pub struct Approved {
 
 impl Approved {
     /// `draft` is the message that carries the draft, byte for byte, and `device`
-    /// the author of the approval. The caller gives the first answer in the log, for
-    /// a draft of this machine that has not left yet.
+    /// the author of the approval. The caller gives the first answer in the log that
+    /// counts, with the time of its entry, for a draft of this machine that has not left
+    /// yet. `present` is the group when the answer came: the owner saw nobody else.
     pub fn read(
         home: &Home,
         (approval, at): (&Approval, Number),
         device: Option<&Device>,
         draft: &[u8],
-        there: There,
+        mut there: There,
+        present: &[Owner],
         holds: impl Fn(&[u8], &[u8], &[u8]) -> bool,
     ) -> Result<Self, Rejected> {
         home.approves(approval, draft, device, holds)?;
@@ -259,6 +267,8 @@ impl Approved {
             Sent::Action => Content::Action,
         };
         let message = Message { content, ..message };
+        let present = people(present);
+        there.people.retain(|person| present.contains(person));
         Ok(Self { message, body, there, scope: approval.scope, at })
     }
 
@@ -282,11 +292,13 @@ impl Approved {
     /// The owner saw all of this, and nobody came in since.
     fn covers(
         &self,
+        here: &Here,
         present: &BTreeSet<PersonId>,
         why: &[Held],
         sources: &BTreeSet<LogId>,
     ) -> bool {
         present.is_subset(&self.there.people)
+            && here.sources.restricted(sources).is_subset(&self.there.restricted)
             && why.iter().all(|reason| self.body.why.contains(reason))
             && sources.iter().all(|source| self.body.sources.contains(source))
     }
@@ -313,6 +325,7 @@ impl Day {
             && (self.from.get()..self.until()).contains(&here.now.get())
             && self.there.decided == here.home.last()
             && present.is_subset(&self.there.people)
+            && here.sources.restricted(sources).is_subset(&self.there.restricted)
             && sources.is_subset(&self.sources)
     }
 }
@@ -339,6 +352,10 @@ impl Here<'_> {
         if let Some(refused) = self.refuses(message, send, &base) {
             return Verdict::Refused(refused);
         }
+        // It holds no word of the agent: the limits apply, and there is nothing to show.
+        if matches!(message.content, Content::Claim(_)) {
+            return Verdict::Go;
+        }
         let ask = self.limits.ask.as_ref().or(base.ask.as_ref());
         let asks = |what| ask.is_some_and(|each| each.as_slice().contains(&what));
         let present = people(self.present);
@@ -346,6 +363,9 @@ impl Here<'_> {
         let mut sources = BTreeSet::new();
         if asks(Ask::WiderAudience) {
             sources = self.sources.wider(self.class, &present);
+            if let Some(approved) = approved {
+                sources.retain(|source| approved.there.read.contains(source));
+            }
             if self.days.iter().any(|day| day.covers(self, &present, &sources)) {
                 sources.clear();
             }
@@ -360,7 +380,7 @@ impl Here<'_> {
             (Held::Always, send == Some(Sending::Ask)),
         ];
         let why: Vec<_> = reasons.into_iter().filter(|(_, is)| *is).map(|(why, _)| why).collect();
-        if approved.is_some_and(|a| a.covers(&present, &why, &sources)) {
+        if approved.is_some_and(|a| a.covers(self, &present, &why, &sources)) {
             return Verdict::Go;
         }
         let Ok(why) = Reasons::try_from(why) else { return Verdict::Go };
@@ -371,13 +391,16 @@ impl Here<'_> {
             Content::Action => Sent::Action,
             _ => return Verdict::Refused(Refused::Kind),
         };
-        if sources.len() > SOURCES {
-            return Verdict::Refused(Refused::Sources);
-        }
+        let restricted = self.sources.restricted(&sources);
         let sources = sources.into_iter().collect();
         Verdict::Hold {
             body: Draft { channel: self.channel.clone(), kind, why, sources },
-            there: There { people: present, decided: self.home.last() },
+            there: There {
+                people: present,
+                read: self.sources.0.keys().cloned().collect(),
+                restricted,
+                decided: self.home.last(),
+            },
         }
     }
 
