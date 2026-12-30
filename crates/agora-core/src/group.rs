@@ -146,7 +146,8 @@ fn check_directory(made: &Extensions<GroupContext>, ledger: &Ledger) -> Result<(
     }
 }
 
-/// The directory snapshot cited by the entry, not the latest known tip.
+/// The directory up to one point: the one that an entry cites, to judge that entry, or the
+/// last one that this device has read, to write or to send.
 #[derive(Clone, Copy)]
 pub struct Snapshot<'a> {
     ledger: &'a Ledger,

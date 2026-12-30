@@ -39,12 +39,12 @@ To send several notes, queue them all, then flush them all.
 | `Pending` | Read on: a fetched entry may shut a device out |
 | `Group(Revoked)` | A note waits, and a member is revoked. [Announce the revocation, and remove the device](#removing-a-device) first |
 | `Group(OlderDirectory)`, `Group(Directory(Another))` | As for `queue`: nothing leaves |
-| `Misplaced(request)` | The relay gave this request twice the same number, which this device has already passed: one of them has another log. Tell the owner, read on, and try to `withdraw` the request after each page. If the answer is `NotRefused`, the others may read it, and this device will never see it: `abandon` a note, come back as a new device for a change, and leave an announcement, which goes out again |
+| `Misplaced(request)` | The relay gave this request twice the same number, which this device has already passed: one of them has another log. Tell the owner, read on, and try to `withdraw` the request after each page. If the answer is `NotRefused`, the others may read it, and this device will never see it: `abandon` a note or an announcement, and come back as a new device for a change |
 | Anything else | It concerns the account, the relay, the network or the moment. Keep the request and try later. A refusal for good first comes this way, as `Refused` or `Protocol`: call `flush_one` once more before you close the store, since only two answers in a row confirm it |
 
 `withdraw` works only in the cases above. Except for `Stale`, it follows the last answers to that request, which are not stored: after a restart, `flush_one` asks the relay again. It answers `Pending` until the log, read since then, has shown that it does not have the request, and `NotWaiting` when the log had it, or when the change of someone else counted first.
 
-When a note never gets through, `abandon` gives it up whatever the relay said. **Write down that the text is given up before you call it**, and call it again after a crash if the note still waits.
+When a note never gets through, `abandon` gives it up whatever the relay said. It also lets go of an announcement, and `announce` then signs another one. **Write down that the text is given up before you call it**, and call it again after a crash if the note still waits.
 
 `withdraw` and `abandon` only stop sending a note: it may be in the log already, or still arrive, and `consume` then answers `Sent`. The [message identifier](message.md) lets readers recognise a duplicate.
 

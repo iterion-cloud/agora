@@ -610,17 +610,18 @@ impl Client {
         self.store.commit(&state)
     }
     /// Never send this note again, whatever the relay said of it. It may be in the
-    /// log already. A change is not given up: its author would be cut off. Nor is the
-    /// announcement of a revocation: `announce` would sign it again.
+    /// log already. A change is not given up: its author would be cut off. The
+    /// announcement of a revocation can be: `announce` signs another one.
     pub fn abandon(&mut self, request: &RequestId) -> Result<(), Error> {
         let mut state = self.store.read()?;
         let at = state.find(request)?;
-        if !state.outbox[at].is(Kind::Note) {
+        if state.outbox[at].is(Kind::Change) {
             return Err(Error::NotRefused);
         }
-        let digest = digest(&state.outbox[at].append)?;
+        if state.outbox[at].is(Kind::Note) {
+            state.given_up.push(digest(&state.outbox[at].append)?);
+        }
         state.outbox.remove(at);
-        state.given_up.push(digest);
         self.store.commit(&state)
     }
     /// Fetch the entries after the last one settled, and keep them. The relay must give

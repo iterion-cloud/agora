@@ -256,24 +256,29 @@ fn a_note_that_comes_late_is_read_all_the_same() {
 /// Only the bytes that this device sent are its own.
 #[test]
 fn an_altered_note_of_this_device_is_not_taken_for_its_own() {
-    let g = Grown::new();
-    let (_alice, mut bob) = both(&g);
-    let link = Link::new(&g, &g.member.id);
-    bob.queue(b"mine").unwrap();
-    bob.flush(&link);
-    for _ in 0..2 {
-        link.twist(|page| {
-            let mut bytes = entry_of(page).payload.as_bytes().to_vec();
-            *bytes.last_mut().unwrap() ^= 1;
-            entry_of(page).payload = bytes.try_into().unwrap();
-        });
-        bob.client().pull(&link).unwrap();
+    for given_up in [false, true] {
+        let g = Grown::new();
+        let (_alice, mut bob) = both(&g);
+        let link = Link::new(&g, &g.member.id);
+        let mine = bob.queue(b"mine").unwrap();
+        bob.flush(&link);
+        if given_up {
+            bob.client().abandon(&mine).unwrap();
+        }
+        for _ in 0..2 {
+            link.twist(|page| {
+                let mut bytes = entry_of(page).payload.as_bytes().to_vec();
+                *bytes.last_mut().unwrap() ^= 1;
+                entry_of(page).payload = bytes.try_into().unwrap();
+            });
+            bob.client().pull(&link).unwrap();
+        }
+        let altered = bob.consume();
+        assert!(matches!(altered, Err(Error::Stopped(group::Error::NotRemembered))));
+        // Nothing is settled: the truth still takes its place.
+        bob.fetch(&link);
+        assert_eq!(bob.consume().unwrap().unwrap(), "sent");
     }
-    let altered = bob.consume();
-    assert!(matches!(altered, Err(Error::Stopped(group::Error::NotRemembered))));
-    // Nothing is settled: the truth still takes its place.
-    bob.fetch(&link);
-    assert_eq!(bob.consume().unwrap().unwrap(), "sent");
 }
 
 /// The relay must refuse it. When it does not, the note counts for nobody, and its
@@ -849,7 +854,9 @@ fn a_member_that_the_directory_revokes_reads_nothing_more() {
     alice.reopen();
     alice.read(&link);
     assert_eq!(alice.announce().unwrap().as_ref(), Some(&told));
-    assert!(matches!(alice.client().abandon(&told), Err(Error::NotRefused)));
+    // Whatever went wrong with one, another one can take its place.
+    alice.client().abandon(&told).unwrap();
+    assert_ne!(alice.announce().unwrap().unwrap(), told);
     // It goes ahead of the note, which waits for it and for the removal.
     alice.flush_one(&link).unwrap().unwrap();
     for _ in 0..2 {
