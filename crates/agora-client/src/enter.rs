@@ -46,9 +46,13 @@ pub enum Arrival {
     },
 }
 
-/// What the relay gives twice alike after this number: neither the place of an entry nor
-/// its time is signed.
-fn twice(t: &impl Transport, log: &LogId, after: Number) -> Result<(Vec<Slot>, Progress), Error> {
+/// What the relay gives twice alike after this number, of a channel or of the directory:
+/// neither the place of an entry nor its time is signed.
+pub fn twice(
+    t: &impl Transport,
+    log: &LogId,
+    after: Number,
+) -> Result<(Vec<Slot>, Progress), Error> {
     let path = format!("/v0/logs/{log}/entries?after={}", after.get());
     let once: Page = call(t, &path, None)?;
     Cursor::new(after).page(&once).map_err(Error::BadPage)?;
@@ -167,7 +171,7 @@ impl Arrivals {
                 match id.join(&p, log, ledger, &entry, at, &welcome) {
                     Ok(group) => {
                         let (p, group) = alone(p, &kept.storage, log, &group)?;
-                        let client = self.settle(root, key, log, at, p, group)?;
+                        let client = self.settle(root, key, (log, at), p, group, &by)?;
                         if !kept.offer.last_resort {
                             state.kept.remove(i);
                         }
@@ -246,24 +250,26 @@ impl Arrivals {
         &self,
         root: &Path,
         key: [u8; 32],
-        log: &LogId,
-        at: Position,
+        (log, at): (&LogId, Position),
         p: Provider,
         group: Group,
+        by: &DeviceId,
     ) -> Result<Client, Error> {
-        let mut client = match Client::create(root, key, self.device.clone(), at, p, group) {
-            Ok(client) => client,
-            Err(no) if matches!(no.error, Error::Exists) => {
-                let client = Client::open(root, key, self.device.clone(), log.clone())?;
-                if client.position()? != at {
-                    return Err(Error::Exists);
-                }
-                client
+        let by = Some(by.clone());
+        let made = Client::first(root, key, &self.device, (log, at), &p, &group, by);
+        let there = match made {
+            Ok(store) => {
+                // The client takes the lock again.
+                drop(store);
+                false
             }
-            Err(no) => return Err(no.error),
+            Err(Error::Exists) => true,
+            Err(other) => return Err(other),
         };
-        // It has not read what follows.
-        client.until = None;
+        let client = Client::open(root, key, self.device.clone(), log.clone())?;
+        if there && client.position()? != at {
+            return Err(Error::Exists);
+        }
         Ok(client)
     }
 }

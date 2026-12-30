@@ -173,6 +173,12 @@ impl Ledger {
         self.directory.enrolled(id, at)
     }
 
+    /// A device that came in the directory, revoked since or not.
+    pub fn known(&self, id: &DeviceId) -> Option<&Device> {
+        let last = EntryNumber::try_from(self.position().number.get()).ok()?;
+        self.directory.enrolled(id, last)
+    }
+
     /// The line that revoked this device, among those read so far.
     pub fn revoked(&self, id: &DeviceId) -> Option<EntryNumber> {
         let last = EntryNumber::try_from(self.position().number.get()).ok()?;

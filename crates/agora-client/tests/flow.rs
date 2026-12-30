@@ -211,6 +211,37 @@ fn a_note_given_up_is_not_sent_again_and_is_known_when_it_comes_back() {
     assert_eq!(alice.heard, ["taken", "next", "after"]);
 }
 
+/// Whatever stops the host, it learns once more which texts will not leave.
+#[test]
+fn a_note_let_go_is_told_until_the_host_knows() {
+    let g = Grown::new();
+    let (mut alice, mut bob) = both(&g);
+    let link = Link::new(&g, &g.member.id);
+    let given_up = bob.queue(b"given up").unwrap();
+    let left = bob.queue(b"left behind").unwrap();
+    assert!(bob.client().dropped().unwrap().is_empty());
+    bob.client().abandon(&given_up).unwrap();
+    alice.rename();
+    bob.read(&link);
+    bob.client().withdraw(&left).unwrap();
+    bob.reopen();
+    assert_eq!(bob.client().dropped().unwrap(), [given_up.clone(), left.clone()]);
+    bob.client().know_dropped(&given_up).unwrap();
+    bob.reopen();
+    assert_eq!(bob.client().dropped().unwrap(), std::slice::from_ref(&left));
+    bob.client().know_dropped(&left).unwrap();
+    bob.read(&link);
+    // The log has this one where nobody can open it.
+    let late = bob.queue(b"late").unwrap();
+    alice.rename();
+    g.world.faults().takes_stale_notes.store(true, Relaxed);
+    bob.flush(&link);
+    assert!(bob.client().dropped().unwrap().is_empty());
+    assert_eq!(bob.read(&link).1, ["change", "PastEpoch"]);
+    assert_eq!(bob.client().dropped().unwrap(), [late]);
+    assert!(bob.client().waiting().unwrap().is_empty());
+}
+
 /// A member can post changes that count for nothing, one after the other.
 #[test]
 fn a_note_given_up_leaves_little_behind() {

@@ -123,6 +123,13 @@ fn two_devices_meet_and_write_to_each_other() {
     bob.queue(b"hello").unwrap();
     bob.flush(&link);
     let mut inside = agent.enter();
+    let by = Some(crowd.g.member.id.clone());
+    assert_eq!(inside.client().let_in_by().unwrap(), by);
+    inside.reopen();
+    assert_eq!(inside.client().let_in_by().unwrap(), by);
+    inside.client().know_who_let_in().unwrap();
+    inside.reopen();
+    assert_eq!(inside.client().let_in_by().unwrap(), None);
     // The rest of the log comes first.
     assert!(matches!(inside.queue(b"early"), Err(Error::Pending)));
     assert_eq!(inside.read(&agent.link).1, ["welcome", "hello"]);

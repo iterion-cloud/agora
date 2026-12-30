@@ -57,6 +57,8 @@ To send several notes, queue them all, then flush them all.
 
 When a note never gets through, `abandon` gives it up whatever the relay said. It also lets go of an announcement, and `announce` then signs another one. **Write down that the text is given up before you call it**, and call it again after a crash if the note still waits.
 
+**`dropped` lists the notes that this device let go**, by one of these two calls or because the log has them where they count for nobody. Each stays there until you call `know_dropped`, once you have written it down. So a crash in between loses nothing: before you queue anything, go through that list.
+
 `withdraw` and `abandon` only stop sending a note: it may be in the log already, or still arrive, and `consume` then answers `Sent`. The [message identifier](message.md) lets readers recognise a duplicate.
 
 **A note can arrive after newer ones**, when the relay did not take it as it had said. Readers open it all the same, within the [limit](#limits) below.
@@ -77,6 +79,8 @@ A device that is not in a channel has only its `Arrivals`. To come in:
 | `Unjudged { number, why, .. }` | `Directory(Ahead)`: read the directory further. Otherwise update the client, or tell the owner. If it stays, `skip` goes past it |
 | `Refused` with `unknown_log`, as an error | This account is not on the access list yet. The invitation puts it there |
 | `Exists` | The directory given has the store of an earlier time in this channel. Give an empty one |
+
+`let_in_by` names the author of the welcome again, until you call `know_who_let_in`: a crash may come before you have shown it.
 
 The first call reads the log from its start, once. Nothing before the change that lets this device in can be opened.
 
@@ -136,6 +140,8 @@ Every member may do so at once. The first change in the log counts. The client l
 | `Sent` | Your own note is in the log. Mark the text of that request |
 | `Control` | A signed entry that counts: see its `kind` |
 | `Worthless(reason)` | It counts for nothing, for anyone, and blocks nobody. For your own note, with `PastEpoch`: nobody read it, so queue its text again. `Frame(Format)`: this client may be out of date. `LaterEpoch`, from several devices: this device may have missed a change. Tell the owner |
+
+`consume_in` also gives the group as this entry leaves it: its policy, and its `roster`, each member with its owner. It gives the position of the log there too.
 
 **Do your own writing inside the callback.** Once `consume` has returned, the key of that note is gone. The callback can run again for the same entry after a crash, so its writes must be repeatable. Return an error to undo everything.
 

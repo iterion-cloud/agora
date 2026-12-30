@@ -6,8 +6,8 @@ use agora_contract::{
     frame::{Detail, Envelope, Header, Point},
     ids::{DeviceId, EntryNumber, LogId, Number, RequestId},
     relay::{
-        Append, Appended, BadPage, Chain, Code, Cursor, Entry, FORMAT, Kind, Page, Position,
-        Progress, Refusal, Relay, Slot, Versions,
+        Append, Appended, BadPage, Chain, Code, Cursor, Entry, FORMAT, Kind, Log, Logs, Page,
+        Position, Progress, Refusal, Relay, Slot, Versions,
     },
 };
 use agora_core::{
@@ -27,7 +27,7 @@ mod enter;
 mod invite;
 mod store;
 pub use arrivals::Arrivals;
-pub use enter::Arrival;
+pub use enter::{Arrival, twice};
 
 #[derive(Debug)]
 pub enum Error {
@@ -158,6 +158,12 @@ fn connect(t: &impl Transport, device: &DeviceId) -> Result<Relay, Error> {
     if relay.device == *device { Ok(relay) } else { Err(Error::WrongDevice) }
 }
 
+/// The logs that this account can read, the one of the directory left out.
+pub fn logs(t: &impl Transport, device: &DeviceId) -> Result<Vec<Log>, Error> {
+    connect(t, device)?;
+    Ok(call::<Logs>(t, "/v0/logs", None)?.logs)
+}
+
 /// What `consume` gives to the host with an entry.
 #[derive(Debug, PartialEq)]
 pub enum Read {
@@ -215,6 +221,10 @@ struct State {
     /// The digests of the notes given up since the last change that counts. They are not
     /// sent again, and may still come back.
     given_up: Vec<Vec<u8>>,
+    /// The notes let go, until the host says that it knows.
+    dropped: Vec<RequestId>,
+    /// Who let this device in, until the host says that it knows.
+    let_in: Option<DeviceId>,
     inbox: VecDeque<Fetched>,
     invitations: Invitations,
 }
@@ -263,9 +273,11 @@ impl State {
         let at = self.given_up.iter().position(|one| *one == digest);
         Ok(at.map(|at| self.given_up.remove(at)).is_some())
     }
+    fn after(&self, entry: &Entry) -> Result<Position, Error> {
+        Chain::resume(self.settled).read(entry).map_err(|_| Error::StorageFormat)
+    }
     fn advance(&mut self, entry: &Entry) -> Result<(), Error> {
-        let mut chain = Chain::resume(self.settled);
-        self.settled = chain.read(entry).map_err(|_| Error::StorageFormat)?;
+        self.settled = self.after(entry)?;
         let here = self.settled.number;
         if entry.kind == Kind::Change {
             // The relay takes no older note from here on.
@@ -336,7 +348,8 @@ impl Client {
         group: Group,
     ) -> Result<Self, Box<NotCreated>> {
         let log = group.policy().policy.channel.clone();
-        match Self::first(root, key, &device, &log, position, &provider, &group) {
+        let store = Self::first(root, key, &device, (&log, position), &provider, &group, None);
+        match store {
             Ok(store) => {
                 let until = Some(Number::default());
                 Ok(Self { store, device, log, answer: None, refused: None, until })
@@ -348,10 +361,10 @@ impl Client {
         root: &Path,
         key: [u8; 32],
         device: &DeviceId,
-        log: &LogId,
-        position: Position,
+        (log, position): (&LogId, Position),
         p: &Provider,
         group: &Group,
+        let_in: Option<DeviceId>,
     ) -> Result<Store<State>, Error> {
         let mut store = Self::lock(root, key, device, log)?;
         if store.exists()? {
@@ -368,6 +381,8 @@ impl Client {
             directory: None,
             outbox: VecDeque::new(),
             given_up: vec![],
+            dropped: vec![],
+            let_in,
             inbox: VecDeque::new(),
             invitations: Invitations::default(),
         };
@@ -404,6 +419,13 @@ impl Client {
             Ok(())
         } else {
             Err(Error::Pending)
+        }
+    }
+    /// Whether the log is read as far as the relay announced: this device may write.
+    pub fn is_at_the_end(&self) -> Result<bool, Error> {
+        match self.at_the_end(&self.store.read()?) {
+            Err(Error::Pending) => Ok(false),
+            read => read.map(|()| true),
         }
     }
     /// The log must be read to its end before this device writes.
@@ -451,6 +473,20 @@ impl Client {
         };
         let append = group.write(&p, id, snapshot, env, plaintext)?;
         self.keep(state, append, &p, &group)
+    }
+    /// Look at the group as the last entry settled left it.
+    pub fn group<T>(&self, look: impl FnOnce(&Group) -> T) -> Result<T, Error> {
+        Ok(look(&self.store.read()?.load(&self.log)?.1))
+    }
+    /// Who let this device in, for its owner to see. Nobody once the host called
+    /// `know_who_let_in`: one that stopped in between learns it here.
+    pub fn let_in_by(&self) -> Result<Option<DeviceId>, Error> {
+        Ok(self.store.read()?.let_in)
+    }
+    pub fn know_who_let_in(&mut self) -> Result<(), Error> {
+        let mut state = self.store.read()?;
+        state.let_in = None;
+        self.store.commit(&state)
     }
     /// The members to `remove`, one after the other: the log shut them out.
     pub fn shut_out(&self) -> Result<Vec<DeviceId>, Error> {
@@ -523,6 +559,18 @@ impl Client {
     pub fn waiting(&self) -> Result<Vec<RequestId>, Error> {
         let outbox = self.store.read()?.outbox.into_iter();
         Ok(outbox.filter(|out| out.is(Kind::Note)).map(|out| out.append.request).collect())
+    }
+    /// The notes that this device let go, by `withdraw` or `abandon`, or because the log has
+    /// them where they count for nobody. The oldest first, each until `know_dropped`: a host
+    /// that stopped in between learns it here.
+    pub fn dropped(&self) -> Result<Vec<RequestId>, Error> {
+        Ok(self.store.read()?.dropped)
+    }
+    /// The host has written down that this note was let go.
+    pub fn know_dropped(&mut self, request: &RequestId) -> Result<(), Error> {
+        let mut state = self.store.read()?;
+        state.dropped.retain(|one| one != request);
+        self.store.commit(&state)
     }
     /// The change that the log may still show. There is one at most.
     pub fn waiting_change(&self) -> Result<Option<RequestId>, Error> {
@@ -663,6 +711,7 @@ impl Client {
         }
         if state.outbox[at].is(Kind::Note) {
             state.given_up.push(digest(&state.outbox[at].append)?);
+            state.dropped.push(request.clone());
         }
         state.outbox.remove(at);
         self.store.commit(&state)
@@ -732,12 +781,22 @@ impl Client {
         ledger: &Ledger,
         handle: impl FnOnce(&Entry, Read) -> Result<T, Error>,
     ) -> Result<Option<T>, Error> {
+        self.consume_in(ledger, |_, _, entry, read| handle(entry, read))
+    }
+    /// The same, with the group as this entry leaves it, and the log up to it.
+    pub fn consume_in<T>(
+        &mut self,
+        ledger: &Ledger,
+        handle: impl FnOnce(&Group, Position, &Entry, Read) -> Result<T, Error>,
+    ) -> Result<Option<T>, Error> {
         let mut state = self.store.read()?;
         let ready = state.inbox.pop_front().filter(|held| held.twice);
         let Some(Fetched { entry, .. }) = ready else { return Ok(None) };
         let (mut p, mut group) = state.load(&self.log)?;
         let own = entry.device == self.device;
+        let before = state.outbox.len();
         let known = own && state.came_back(&entry)?;
+        let waited = state.outbox.len() < before;
         let judged = if own && entry.kind == Kind::Note {
             let sent = known.then_some(Read::Sent).ok_or(group::Error::NotRemembered);
             group.check_note(&entry).and(sent)
@@ -756,6 +815,10 @@ impl Client {
                         group.drop_change(&p)?;
                         state.invitations.lost(&entry.request, Some(&why));
                     }
+                    if waited && entry.kind == Kind::Note {
+                        // Nobody reads it there.
+                        state.dropped.push(entry.request.clone());
+                    }
                     Read::Worthless(why)
                 }
             },
@@ -771,7 +834,8 @@ impl Client {
             state.outbox.retain(|out| !out.is(Kind::Revocation));
         }
         let counts = read == Read::Control;
-        let value = handle(&entry, read)?;
+        let here = state.after(&entry)?;
+        let value = handle(&group, here, &entry, read)?;
         state.advance(&entry)?;
         if counts {
             state.invitations.follow(&entry, own, state.settled, ledger, &group);
