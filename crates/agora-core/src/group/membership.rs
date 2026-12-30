@@ -47,8 +47,10 @@ impl Group {
             Ok(())
         }
     }
-    /// The last change that counted cites a point of the directory. It only goes forward.
-    pub(super) fn check_position(&self, snapshot: Snapshot<'_>) -> Result<(), Error> {
+    /// Refuse the directory of another organisation, and one from before the point that the
+    /// last change that counted cites. It only goes forward.
+    pub fn check_position(&self, snapshot: Snapshot<'_>) -> Result<(), Error> {
+        check_directory(self.inner.extensions(), snapshot.ledger)?;
         snapshot.follows(self.membership.floor)
     }
     /// A newcomer has not read the revocations before it. It sees in the directory,
@@ -91,7 +93,6 @@ impl Group {
     /// Refuse to send while the group holds a device that the log shut out, or that the
     /// directory revokes: its reader knows better than the log who must not read this.
     pub fn check_members(&self, snapshot: Snapshot<'_>) -> Result<(), Error> {
-        check_directory(self.inner.extensions(), snapshot.ledger)?;
         self.check_position(snapshot)?;
         if self.shut_out().next().is_some() || self.oldest_revoked(snapshot).is_some() {
             return Err(Error::Revoked);

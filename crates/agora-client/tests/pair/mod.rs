@@ -128,6 +128,24 @@ pub fn revoke(g: &Grown, ledger: &mut Ledger, target: &DeviceId) {
     kept(line, &g.world, ledger, &g.admin.id);
 }
 
+/// This one came with another time on its last line.
+pub fn another_directory(g: &Grown, tip: &Ledger) -> Ledger {
+    let mut ledger = Ledger::new(*g.ledger.organisation(), g.log.clone());
+    for mut line in g.world.page(&g.member.id, &g.log, 0).unwrap() {
+        if line.number == Grown::point(tip).number {
+            line.time = 1.try_into().unwrap();
+        }
+        _ = ledger.read(&line, &AwsLc);
+    }
+    ledger
+}
+pub fn only_group(error: Error) -> group::Error {
+    match error {
+        Error::Group(why) => why,
+        other => panic!("{other:?}"),
+    }
+}
+
 /// A channel where Alice let Bob in, read by both up to the same entry.
 pub struct Pair {
     pub log: LogId,
