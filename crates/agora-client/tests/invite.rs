@@ -112,7 +112,7 @@ fn the_first_change_of_a_channel_can_be_an_invitation() {
 /// It would open every note since the change that let it in.
 #[test]
 fn no_welcome_leaves_for_a_device_that_is_out() {
-    for revoked in [true, false] {
+    for out in ["revoked", "removed", "announced"] {
         let crowd = Crowd::new();
         let (mut alice, mut bob) = start(&crowd);
         let link = Link::new(&crowd.g, &crowd.g.member.id);
@@ -126,17 +126,28 @@ fn no_welcome_leaves_for_a_device_that_is_out() {
         bob.read(&link);
         // It is signed first, and the rest comes before it leaves.
         let welcome = bob.welcome().unwrap().unwrap();
-        if revoked {
-            revoke(&crowd.g, &mut bob.ledger, &both[0]);
-        } else {
-            alice.read();
-            alice.remove(&both[0]);
-            bob.read(&link);
+        alice.read();
+        match out {
+            "revoked" => revoke(&crowd.g, &mut bob.ledger, &both[0]),
+            "removed" => {
+                alice.remove(&both[0]);
+                bob.read(&link);
+            }
+            // The log shut it out, by a line that is not in the directory any more.
+            _ => {
+                revoke(&crowd.g, &mut alice.ledger, &both[0]);
+                alice.announce();
+                let before = std::mem::replace(&mut bob.ledger, alice.ledger.clone());
+                bob.read(&link);
+                bob.ledger = before;
+                bob.client().forget_directory().unwrap();
+            }
         }
         let posts = link.posts.get();
         for _ in 0..2 {
             let held = bob.flush_one(&link);
-            assert!(matches!(held, Err(Error::Unwelcome(request)) if request == welcome));
+            let is_held = matches!(&held, Err(Error::Unwelcome(request)) if *request == welcome);
+            assert!(is_held, "{out}: {held:?}");
         }
         assert_eq!(link.posts.get(), posts);
         // The log may have it, from before.

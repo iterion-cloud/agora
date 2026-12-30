@@ -51,6 +51,7 @@ To send several notes, queue them all, then flush them all.
 | `Group(Revoked)` | A note waits, and a member is revoked. [Announce the revocation, and remove the device](#removing-a-device) first |
 | `Group(OlderDirectory)`, `Group(Directory(Another))` | As for `queue`: nothing leaves |
 | `OtherDirectory(request)` | After `forget_directory`: this request cites lines that the directory given does not have. The others would stop at it, or wait for those lines, so nothing was sent. If you have not read the directory to its end, do it: the request may then leave. Otherwise read the log on, `withdraw` the request, and write it again |
+| `Unwelcome(request)` | A device that this [welcome](#letting-others-in) lets in was revoked or removed since. It would open the group to that device, so it was not sent. Read on, `withdraw` it, remove those of its devices that are still members, and invite again the ones that you still want in |
 | `Misplaced(request)` | The relay gave this request twice the same number, which this device has already passed: one of them has another log. Tell the owner, read on, and try to `withdraw` the request after each page. If the answer is `NotRefused`, the others may read it, and this device will never see it: `abandon` a note or an announcement, and come back as a new device for a change |
 | Anything else | It concerns the account, the relay, the network or the moment. Keep the request and try later. A refusal for good first comes this way, as `Refused` or `Protocol`: call `flush_one` once more before you close the store, since only two answers in a row confirm it |
 
@@ -74,7 +75,7 @@ A device that is not in a channel has only its `Arrivals`. To come in:
 | `Waits(More)` | Call it again |
 | `Waits(_)` | Nobody let this device in yet. Try later |
 | `In { client, by }` | It is in. **Show the owner who let it in, `by`, and who is there, `members`**: only that author vouches for the group. Read the log to its end before you write |
-| `Refused { by, why }` | This welcome lets nobody in, and the next call goes on after it. `Revoked`: the directory has revoked its author. `Mls("stage welcome")`: it was made with a key package that this device does not have any more. The members have this device in their group all the same, until one of them removes it and invites it again |
+| `Refused { by, why }` | This welcome lets nobody in, and the next call goes on after it. `Revoked`: the directory has revoked its author. `Mls("stage welcome")`: it was made with a key package that this device does not have any more. `Invitation`: what it needs has passed its retention, or its author read another log. The members have this device in their group all the same, until one of them removes it and invites it again |
 | `Unjudged { number, why, .. }` | `Directory(Ahead)`: read the directory further. Otherwise update the client, or tell the owner. If it stays, `skip` goes past it |
 | `Refused` with `unknown_log`, as an error | This account is not on the access list yet. The invitation puts it there |
 | `Exists` | The directory given has the store of an earlier time in this channel. Give an empty one |
@@ -87,7 +88,7 @@ Keep the list of the devices that you want in. For those that `members` does not
 
 1. Call `take` for each one. It asks the relay for a key package, checks it, puts the account on the access list of the log, and keeps the package. Called again, it goes on with the same one.
 2. Call `invite` once for all of them, then `flush_one`, and read the log.
-3. Once `consume` gave your change as `Control`, call `welcome`, then `flush_one`. **Only this device can make that welcome**: until it is in the log, the others are in the group and cannot read.
+3. Once `consume` gave your change as `Control`, call `welcome`, then `flush_one`. **Only this device can make that welcome**: until it is in the log, the others are in the group and cannot read. So call `welcome` also after every `open`, as soon as the log is read to its end: it answers nothing when none is owed.
 
 Each step can be started again from the list, after a crash or after someone else changed the group first: the packages serve again as long as nobody saw their welcome.
 

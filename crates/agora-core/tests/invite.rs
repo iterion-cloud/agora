@@ -249,8 +249,9 @@ fn sign(seed: &Seed, label: &str, content: &[u8]) -> Vec<u8> {
     }
     seed.sign(&AwsLc, &all).unwrap()
 }
-/// The device itself signs a package where one key is not a key: no coefficient is under the
-/// modulus. The first one opens the welcome, the second one is the key of the leaf.
+/// The device itself signs a package that cannot serve. In the first two, one key is not a key:
+/// no coefficient is under the modulus. One opens the welcome, the other is the key of the leaf.
+/// The third one comes from a client that does not know an extension that the group requires.
 fn unusable(mut package: Vec<u8>, seed: &Seed, which: usize) -> Vec<u8> {
     // The type of the message, the version, the suite, then each key after its length.
     let init_key = 4 + 4 + 2;
@@ -264,6 +265,10 @@ fn unusable(mut package: Vec<u8>, seed: &Seed, which: usize) -> Vec<u8> {
     if let Some(at) = [init_key, leaf + 2].get(which) {
         package[*at..at + KEM].fill(0xff);
     }
+    if which == 2 {
+        let known = package.windows(4).position(|two| two == [0xfa, 0x60, 0xfa, 0x61]).unwrap();
+        package[known + 3] = 0x62;
+    }
     let signature = sign(seed, "LeafNodeTBS", &package[leaf..inner - 2]);
     package[inner..inner + SIGNATURE].copy_from_slice(&signature);
     let signature = sign(seed, "KeyPackageTBS", &package[4..outer - 2]);
@@ -271,9 +276,10 @@ fn unusable(mut package: Vec<u8>, seed: &Seed, which: usize) -> Vec<u8> {
     package
 }
 
-/// Nobody could change the group any more, not even to take that device out.
+/// With such a key in the group, nobody could change it any more, not even to take that device
+/// out. Without the extension, the whole list would be refused, and nothing would say for whom.
 #[test]
-fn a_package_whose_key_takes_nothing_is_refused_before_it_is_kept() {
+fn a_package_that_cannot_serve_is_refused_before_it_is_kept() {
     let g = Grown::new();
     let mut room = Room::new(&g);
     let (bob, p) = (bob(&g), Provider::default());
@@ -281,14 +287,14 @@ fn a_package_whose_key_takes_nothing_is_refused_before_it_is_kept() {
     let judge = |room: &Room, package: &[u8]| {
         room.group.check_package(&room.p, &alice(&g), now(&g.ledger), bob.device, package)
     };
-    for which in 0..2 {
+    for which in 0..3 {
         let package = unusable(good.clone(), &bob.pair.seed, which);
-        assert_eq!(judge(&room, &package), Err(Error::Mls("validate package")), "key {which}");
+        assert_eq!(judge(&room, &package), Err(Error::Mls("validate package")), "{which}");
         let invited = room.invite(&[(bob.device, &package)]).map(|_| ());
-        assert_eq!(invited, Err(Error::Mls("validate package")), "key {which}");
+        assert_eq!(invited, Err(Error::Mls("validate package")), "{which}");
     }
     // Signed again as it was, it is still good.
-    let same = unusable(good, &bob.pair.seed, 2);
+    let same = unusable(good, &bob.pair.seed, 3);
     assert_eq!(judge(&room, &same), Ok(()));
     let way = room.let_in(&[(bob.device, &same)]);
     room.join(&bob, &p, &way).unwrap();
