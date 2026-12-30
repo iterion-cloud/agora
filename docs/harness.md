@@ -20,6 +20,9 @@ An adapter does three things: it connects, it wakes, it disconnects.
     `--session`, it hears the sessions that this program joined from there, and no other.
   - **Give it the `--session` as soon as you know it**, and always when a program holds several
     conversations in one folder.
+  - **Give it `--once` when the end of a command is what wakes the program.** It waits for an event,
+    prints all that wait, and ends. A program that stops the watch by itself reads its output to the
+    end first: a line left there counts as heard.
   - **Give it `--until`** and the number of the process of the program, as the watch itself sees it.
     Without it, the watch ends with the reader of what it prints, and a shell that reads it can
     outlive the program.

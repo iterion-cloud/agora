@@ -4,7 +4,8 @@
 [agora.relay/0 contract](https://github.com/iterion-cloud/agora/blob/main/docs/relay.md).
 It numbers opaque entries, checks access and positions, accepts retries,
 manages the directory and key packages, and implements waits and retention.
-It is a library. HTTP, MongoDB and an executable host are separate work.
+It is a library. Mount [the HTTP adapter](relayhttp/README.md) in a host
+that supplies the listener, identity policy and rate limiter.
 
 ## Embed the relay
 
@@ -24,6 +25,9 @@ or `RemovePackages`. Register each callback on that transaction attempt
 only. Run callbacks after confirmed commit, handle their errors and discard
 them on abort, retry or unknown outcome. Browser sign-in, device credentials,
 auditing and identity transactions stay in the host.
+
+For several writers, see [the MongoDB store](mongostore/README.md) for
+replica set requirements, host transactions and compatibility checks.
 
 ## Test the module
 

@@ -3,6 +3,8 @@ package relay
 import (
 	"context"
 	"errors"
+
+	"github.com/iterion-cloud/agora/relay/internal/storage"
 )
 
 // ErrNotFound is a row that is not there.
@@ -14,7 +16,7 @@ var ErrTaken = errors.New("agora: another write came first")
 
 // rowBytes is what a row weighs beside its content: an emptied entry still
 // counts it.
-const rowBytes = 512
+const rowBytes = storage.RowBytes
 
 // Log is a numbered log and who may reach it. Its last number is not here:
 // the last entry is the only place that says it (Head).
@@ -89,12 +91,33 @@ type Head struct {
 // next is the number of the row that comes after h.
 func (h Head) next() int64 { return h.Last + 1 }
 
-// headOf reads the end of a log from its last row.
-func headOf(e Entry) Head {
+// Head returns the end of a log when e is its last row.
+func (e Entry) Head() Head {
 	if e.Closing {
 		return Head{Last: e.Number - 1, Change: e.Change, Closed: true}
 	}
 	return Head{Last: e.Number, Change: e.Change}
+}
+
+// EntryPage gathers entries until one does not fit. The first one always does.
+type EntryPage struct {
+	Entries []Entry
+	Count   int
+	Bytes   int64
+}
+
+// Add appends e if it fits, charging its size against the remaining bytes.
+func (p *EntryPage) Add(e Entry) bool {
+	var size int64
+	if e.Body != nil {
+		size = e.Body.Size
+	}
+	if len(p.Entries) == p.Count || len(p.Entries) > 0 && size > p.Bytes {
+		return false
+	}
+	p.Bytes -= size
+	p.Entries = append(p.Entries, e)
+	return true
 }
 
 // Package is a key package, until it expires.
