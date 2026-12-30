@@ -58,8 +58,8 @@ tasks:
         export AR_aarch64_linux_android="$bin/llvm-ar"
         export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$CC_aarch64_linux_android"
         out="${CARGO_TARGET_DIR:-target}"
-        cargo build --locked --target-dir "$out" --target aarch64-linux-android -p agora-core -p agora-awslc
-        for crate in agora_core agora_awslc; do
+        cargo build --locked --target-dir "$out" --target aarch64-linux-android -p agora-core -p agora-awslc -p agora-transport
+        for crate in agora_core agora_awslc agora_transport; do
           lib="$out/aarch64-linux-android/debug/lib$crate.rlib"
           headers=$("$bin/llvm-readelf" -h "$lib")
           printf '%s\n' "$headers" | awk -v lib="$lib" '

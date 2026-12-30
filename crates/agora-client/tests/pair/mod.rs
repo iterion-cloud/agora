@@ -341,7 +341,7 @@ impl Host<'_> {
     pub fn announce(&mut self) -> Result<Option<RequestId>, Error> {
         self.client.as_mut().unwrap().announce(&self.id, now(&self.ledger))
     }
-    pub fn flush_one(&mut self, link: &Link) -> Result<Option<Appended>, Error> {
+    pub fn flush_one(&mut self, link: &impl Transport) -> Result<Option<Appended>, Error> {
         self.client.as_mut().unwrap().flush_one(now(&self.ledger), link)
     }
     /// Send all that waits.
