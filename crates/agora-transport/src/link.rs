@@ -106,6 +106,17 @@ pub(crate) struct Link {
     pauses: Mutex<Pauses>,
 }
 
+/// `ureq` writes the token at the level `trace`. Only the program can take that level out:
+/// any crate of it can bring it back.
+fn journal(level: log::LevelFilter) -> Result<(), Invalid> {
+    match level {
+        log::LevelFilter::Trace => {
+            Err(Invalid("this program needs `max_level_debug` of `log`: the token would show"))
+        }
+        _ => Ok(()),
+    }
+}
+
 impl Link {
     pub fn new(
         address: &str,
@@ -119,13 +130,13 @@ impl Link {
             return Err(Invalid("the address starts with https://"));
         }
         let user = uri.authority().is_none_or(|a| a.as_str().contains('@'));
-        // `http` drops a port that is not one, and `ureq` then takes 443.
-        let after_host = |a: &str| a.rfind([':', ']']).is_some_and(|i| a.as_bytes()[i] == b':');
-        if uri.port().is_none() && uri.authority().is_some_and(|a| after_host(a.as_str())) {
-            return Err(Invalid("the port is not one"));
-        }
+        journal(log::STATIC_MAX_LEVEL)?;
         if user || address.contains(['?', '#']) {
             return Err(Invalid("the address is a server and a path, nothing more"));
+        }
+        // `http` drops a port that is not one, and `ureq` then takes 443.
+        if uri.port().is_none() && uri.authority().is_some_and(|a| a.as_str() != a.host()) {
+            return Err(Invalid("the port is not one"));
         }
         let tls = Tls::new(settings)?;
         let agreed = tls.agreed();
@@ -140,6 +151,7 @@ impl Link {
             .timeout_resolve(Some(settings.connect))
             .timeout_connect(Some(settings.connect))
             .timeout_send_request(Some(settings.answer))
+            .timeout_await_100(Some(Duration::from_secs(5)))
             .timeout_send_body(Some(settings.transfer))
             .timeout_recv_response(Some(settings.answer))
             .timeout_recv_body(Some(settings.transfer))
@@ -195,38 +207,51 @@ impl Link {
         if let Some(left) = self.paused(path) {
             return Err(Failure::Paused(left));
         }
-        let mut request = Request::builder()
-            .method(method)
-            .uri(format!("{}{path}", self.address))
-            .header(header::ACCEPT, "application/json")
-            .header(header::ACCEPT_ENCODING, "identity")
-            .header(header::CACHE_CONTROL, "no-cache, no-store");
-        if let Some(authorization) = &self.authorization {
-            request = request.header(header::AUTHORIZATION, authorization.clone());
-        }
-        let long = (path == WAIT).then_some(self.wait);
-        let answer = match body {
-            Some(body) => {
-                // A refusal that comes before the end of a body is lost with the connection:
-                // the server says first whether it takes a large one.
-                if body.len() > LARGE {
-                    request = request.header(header::EXPECT, "100-continue");
-                }
-                let request = request.header(header::CONTENT_TYPE, "application/json").body(body);
-                self.run(request, long)
+        let (long, asked) = ((path == WAIT).then_some(self.wait), Instant::now());
+        let once = |expect: bool| {
+            let mut request = Request::builder()
+                .method(method)
+                .uri(format!("{}{path}", self.address))
+                .header(header::ACCEPT, "application/json")
+                .header(header::ACCEPT_ENCODING, "identity")
+                .header(header::CACHE_CONTROL, "no-cache, no-store");
+            if let Some(authorization) = &self.authorization {
+                request = request.header(header::AUTHORIZATION, authorization.clone());
             }
-            None => self.run(request.body(()), long),
+            match body {
+                Some(body) => {
+                    if expect {
+                        request = request.header(header::EXPECT, "100-continue");
+                    }
+                    let request = request.header(header::CONTENT_TYPE, "application/json");
+                    self.run(request.body(body), long)
+                }
+                None => self.run(request.body(()), long),
+            }
         };
-        let mut answer = answer?;
-        let status = answer.status().as_u16();
-        // A cache says how old its answer is, a refusal included. Some proxies add a zero to
-        // what they only pass on.
-        if answer.headers().get(header::AGE).is_some_and(|age| age.as_bytes() != b"0") {
-            return Err(Failure::Foreign("it comes from a cache"));
+        // A refusal that comes before the end of a body is lost with the connection: the server
+        // says first whether it takes a large one.
+        let large = body.is_some_and(|body| body.len() > LARGE);
+        let mut answer = once(large)?;
+        // Something on the way knows no expectation. That says nothing of the request.
+        if large && answer.status() == 417 {
+            answer = once(false)?;
         }
+        let status = answer.status().as_u16();
         let body = self.body(&mut answer);
         if status == 429 {
             self.pause(answer.headers(), body.as_ref().map_or(&[][..], |b| &b[..]));
+        }
+        // A cache says how old its answer is, a refusal included. It answers nothing but a GET.
+        // Some proxies date all that they pass on, in whole seconds: an answer no older than
+        // its request may be its own.
+        let own = asked.elapsed().as_secs() + 1;
+        let old = |age: &HeaderValue| {
+            let age = age.to_str().ok().and_then(|age| age.trim().parse::<u64>().ok());
+            age.is_none_or(|age| age > own)
+        };
+        if method == "GET" && answer.headers().get(header::AGE).is_some_and(old) {
+            return Err(Failure::Foreign("it comes from a cache"));
         }
         match body {
             // The page of an intermediary: its status says enough.
@@ -275,4 +300,16 @@ fn delay(headers: &HeaderMap) -> Duration {
         Err(_) => Some(date(text)?.duration_since(now()).unwrap_or_default()),
     });
     asked.unwrap_or(UNSAID).min(LONGEST)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use log::LevelFilter::{Debug, Off, Trace};
+
+    #[test]
+    fn a_program_that_can_show_the_token_does_not_connect() {
+        assert!(journal(Trace).is_err());
+        assert_eq!([Debug, Off].map(journal), [Ok(()); 2]);
+    }
 }

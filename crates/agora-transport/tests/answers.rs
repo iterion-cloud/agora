@@ -3,11 +3,12 @@
 mod server;
 use agora_client::{Error, Transport};
 use agora_transport::Failure;
+use httpdate::fmt_http_date;
 use rustls::crypto::aws_lc_rs::kx_group;
 use server::{Plan, Reply, Server, reply};
 use std::{
     thread::{scope, sleep},
-    time::Duration,
+    time::{Duration, SystemTime},
 };
 
 const LARGE: usize = 8 << 20;
@@ -36,8 +37,9 @@ fn a_refusal_that_comes_before_the_end_of_a_body_is_read() {
 fn a_429_that_breaks_off_is_obeyed_all_the_same() {
     let head = "HTTP/1.1 429 Slow\r\nRetry-After: 60\r\nContent-Length: 90\r\n\r\n{";
     let large = |_: &server::Seen| reply(429, "Retry-After: 60\r\n", &[b' '; 3000]);
+    let old = |_: &server::Seen| reply(429, "Retry-After: 60\r\nAge: 3\r\n", b"{}");
     let cut = move |_: &server::Seen| Reply::Cut(head.as_bytes().to_vec());
-    for server in [Server::start(cut), Server::start(large)] {
+    for server in [Server::start(cut), Server::start(large), Server::start(old)] {
         let settings = agora_transport::Settings { answer_bytes: 2000, ..server.settings() };
         let https = server.https(&settings);
         _ = https.request("GET", "/versions", None);
@@ -47,18 +49,71 @@ fn a_429_that_breaks_off_is_obeyed_all_the_same() {
     }
 }
 
+/// Some proxies date all that they pass on, the time that the relay took included. And no
+/// cache answers a `POST`.
 #[test]
 fn an_answer_that_a_cache_kept_is_refused() {
-    for (status, age, kept) in
-        [(200, "3", true), (404, "86400", true), (200, "0", false), (404, "0", false)]
-    {
-        let age = format!("Age: {age}\r\n");
-        let server = Server::start(move |_| reply(status, &age, b"{}"));
+    for (method, status, age, kept) in [
+        ("GET", 200, "3", true),
+        ("GET", 404, "86400", true),
+        ("GET", 200, "old", true),
+        ("GET", 200, "0", false),
+        ("GET", 404, "1", false),
+        ("POST", 200, "30", false),
+    ] {
+        let old = format!("Age: {age}\r\n");
+        let server = Server::start(move |_| reply(status, &old, b"{}"));
         let https = server.https(&server.settings());
-        let answer = https.request("GET", "/versions", None);
-        assert_eq!(answer.is_err(), kept, "{status}");
+        let body = (method == "POST").then_some(&b"{}"[..]);
+        let answer = https.request(method, "/versions", body);
+        assert_eq!(answer.is_err(), kept, "{method} {age}");
         assert_eq!(server.seen()[0].header("accept-encoding"), Some("identity"));
     }
+}
+
+/// An old intermediary knows no `Expect`. That says nothing of the request itself.
+#[test]
+fn a_large_body_leaves_when_nobody_can_say_yes_first() {
+    let early = |seen: &server::Seen| seen.header("expect").map(|_| reply(417, "", b""));
+    let server = Server::of(Plan { early, ..Plan::default() }, |_| reply(200, "", b"{}"));
+    let https = server.https(&server.settings());
+    assert_eq!(https.request("POST", "/entries", Some(&vec![b' '; 300 << 10])).unwrap().0, 200);
+    let seen = server.seen();
+    assert_eq!((seen.len(), seen[1].body.len()), (2, 300 << 10));
+}
+
+/// It would be given to the next request.
+#[test]
+fn an_answer_that_nobody_asked_for_is_dropped() {
+    let server = Server::start(|seen| {
+        let [Reply::Whole(mut bytes), Reply::Whole(more)] =
+            [seen.path.as_bytes(), b"for nobody"].map(|body| reply(200, "", body))
+        else {
+            unreachable!()
+        };
+        bytes.extend(more);
+        Reply::Whole(bytes)
+    });
+    let https = server.https(&server.settings());
+    for path in ["/one", "/two"] {
+        let (_, body) = https.request("GET", path, None).unwrap();
+        assert_eq!(body, format!("/api/agora{path}").as_bytes());
+    }
+}
+
+/// The clock of the server is an hour late, and its delay is a date.
+#[test]
+fn a_date_is_read_by_the_clock_of_the_server() {
+    let server = Server::start(|_| {
+        let there = SystemTime::now() - Duration::from_secs(3600);
+        let date = |after| fmt_http_date(there + Duration::from_secs(after));
+        reply(429, &format!("Date: {}\r\nRetry-After: {}\r\n", date(0), date(30)), b"{}")
+    });
+    let https = server.https(&server.settings());
+    https.request("GET", "/versions", None).unwrap();
+    assert!(https.request("GET", "/versions", None).is_err());
+    let Some(Failure::Paused(left)) = https.last_failure() else { panic!("it does not wait") };
+    assert!((25..=30).contains(&left.as_secs()), "{left:?}");
 }
 
 #[test]

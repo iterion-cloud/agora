@@ -277,10 +277,11 @@ impl Door {
     /// Waits for the owner until then. `shown` is what their browser says afterwards.
     pub fn wait(&self, until: Instant, shown: &str) -> Result<Code, NoToken> {
         let broken = |e: io::Error| NoToken::Failed(Failure::Network(e.to_string()));
-        // A browser opens connections that it does not use: nobody holds the others back.
+        // A browser opens connections that it does not use, and anyone can knock: everyone is
+        // heard after each arrival.
         let mut visitors: Vec<Visitor> = vec![];
         while Instant::now() < until {
-            match self.listener.accept() {
+            let came = match self.listener.accept() {
                 Ok((stream, _)) => {
                     stream.set_nonblocking(true).map_err(broken)?;
                     if visitors.len() == VISITORS {
@@ -288,9 +289,9 @@ impl Door {
                     }
                     let head = Zeroizing::new(Vec::with_capacity(VISIT_BYTES));
                     visitors.push(Visitor { stream, head, until: Instant::now() + VISIT });
-                    continue;
+                    true
                 }
-                Err(e) if e.kind() == ErrorKind::WouldBlock => {}
+                Err(e) if e.kind() == ErrorKind::WouldBlock => false,
                 Err(e)
                     if matches!(
                         e.kind(),
@@ -300,13 +301,15 @@ impl Door {
                     continue;
                 }
                 Err(e) => return Err(broken(e)),
-            }
+            };
             let mut answer = None;
             visitors.retain_mut(|visitor| match visitor.listen() {
                 Ok(false) => true,
                 Ok(true) if answer.is_none() => {
-                    let head = std::str::from_utf8(&visitor.head).ok();
-                    answer = head.and_then(|head| self.understand(head));
+                    // The first line alone: a cookie may hold any byte.
+                    let line = visitor.head.split(|b| *b == b'\r').next();
+                    let line = line.and_then(|line| std::str::from_utf8(line).ok());
+                    answer = line.and_then(|line| self.understand(line));
                     // The answer counts even if the browser is gone.
                     _ = match answer {
                         Some(_) => visitor.answer("200 OK", shown),
@@ -320,7 +323,9 @@ impl Door {
             if let Some(answer) = answer {
                 return answer;
             }
-            sleep(Duration::from_millis(20));
+            if !came {
+                sleep(Duration::from_millis(20));
+            }
         }
         Err(NoToken::TooLate)
     }

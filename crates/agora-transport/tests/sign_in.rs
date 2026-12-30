@@ -9,7 +9,8 @@ use server::{Reply, Seen, Server, TOKEN, reply};
 use std::{
     io::{Read, Write},
     net::TcpStream,
-    thread::scope,
+    sync::atomic::{AtomicBool, Ordering::Relaxed},
+    thread::{scope, sleep},
     time::{Duration, Instant},
 };
 
@@ -76,7 +77,9 @@ fn a_pasted_code_and_the_secret_give_a_token() {
 /// What a browser gets for this address of the door.
 fn visit(port: &str, target: &str) -> String {
     let mut tcp = TcpStream::connect(format!("127.0.0.1:{port}")).unwrap();
-    write!(tcp, "GET {target} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n").unwrap();
+    // Another program left a cookie on this machine, with a letter that is not UTF-8.
+    write!(tcp, "GET {target} HTTP/1.1\r\nHost: 127.0.0.1\r\nCookie: name=L").unwrap();
+    tcp.write_all(b"\xe9a\r\n\r\n").unwrap();
     tcp.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
     let mut answer = String::new();
     tcp.read_to_string(&mut answer).unwrap();
@@ -122,6 +125,38 @@ fn the_browser_brings_the_code_to_the_door() {
         let approval = sign_in(&server).ask(&Device::New("laptop"), None).unwrap();
         approval.redeem(&code).unwrap();
         assert!(String::from_utf8_lossy(&server.seen()[0].body).contains(CODE));
+    });
+}
+
+/// Someone on this machine opens connections without an end, and another says nothing.
+#[test]
+fn nobody_at_the_door_keeps_the_owner_out() {
+    let server = Server::start(give);
+    let sign_in = sign_in(&server);
+    for _ in 0..4 {
+        let (door, port, state) = at_the_door(&sign_in);
+        let ends = AtomicBool::new(false);
+        scope(|scope| {
+            let waiting = scope.spawn(|| door.wait(soon(20), "Done."));
+            for _ in 0..3 {
+                let knock = || TcpStream::connect(format!("127.0.0.1:{port}"));
+                let ends = &ends;
+                scope.spawn(move || while !ends.load(Relaxed) && knock().is_ok() {});
+            }
+            sleep(Duration::from_millis(100));
+            let page = visit(&port, &format!("/?code={CODE}&state={state}"));
+            ends.store(true, Relaxed);
+            assert!(page.starts_with("HTTP/1.1 200"), "{page}");
+            waiting.join().unwrap().unwrap();
+        });
+    }
+    let (door, port, _) = at_the_door(&sign_in);
+    scope(|scope| {
+        scope.spawn(|| door.wait(soon(9), "Done."));
+        let mut silent = TcpStream::connect(format!("127.0.0.1:{port}")).unwrap();
+        let start = Instant::now();
+        assert_eq!(silent.read(&mut [0]).unwrap_or(0), 0);
+        assert!((4..8).contains(&start.elapsed().as_secs()), "{:?}", start.elapsed());
     });
 }
 

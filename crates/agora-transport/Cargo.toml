@@ -16,17 +16,18 @@ base64 = { version = "0.22", default-features = false, features = ["alloc"] }
 # Holds the header that carries the token, and erases it with its last copy.
 bytes = "1.9"
 httpdate = "1"
-# `ureq` writes every byte it carries at the level `trace`, the token included. This takes
-# that level out of the whole program.
-log = { version = "0.4", features = ["max_level_debug"] }
+# `ureq` writes every byte it carries at the level `trace`, the token included. The program
+# takes that level out, by any `max_level_*` of `log`, and `link.rs` checks it.
+log = "0.4"
 percent-encoding = "2"
 # Without TLS 1.2 and without its logs. AWS-LC is the one of the workspace.
 rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "std"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # Without TLS, compression or cookies. The minor version is pinned: the connector uses
-# an interface that a minor version may change.
-ureq = { version = "~3.6", default-features = false }
+# an interface that a minor version may change. 3.6.0 does not read a refusal that comes in
+# place of `100 Continue`.
+ureq = { version = "~3.6.1", default-features = false }
 webpki-roots = "1"
 zeroize = { workspace = true, features = ["serde"] }
 
@@ -34,7 +35,7 @@ zeroize = { workspace = true, features = ["serde"] }
 agora-awslc = { path = "../agora-awslc" }
 agora-conformance = { path = "../agora-conformance" }
 agora-core = { path = "../agora-core" }
-log = { version = "0.4", features = ["std"] }
+log = { version = "0.4", features = ["std", "max_level_debug"] }
 openmls_traits.workspace = true
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "crypto"] }
 

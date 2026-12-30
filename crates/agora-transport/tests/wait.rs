@@ -181,9 +181,38 @@ fn a_log_that_goes_back_is_asked_again_then_told() {
     assert_eq!(ready.logs.into_values().collect::<Vec<_>>(), [number(8)]);
     // From then on, the relay is asked from where it is, and has nothing to say.
     let server = script(vec![|| at(3), nothing]);
-    let ready = server.https(&server.settings()).wait(&one_log(), soon(0.7)).unwrap();
+    let ready = server.https(&server.settings()).wait(&one_log(), soon(1.3)).unwrap();
     assert_eq!(ready.logs.into_values().collect::<Vec<_>>(), [number(3)]);
-    assert!(server.count() <= 2);
+    assert_eq!(server.count(), 2);
+}
+
+/// Two servers answer in turn, and one of them lags. The other one tells the news at once.
+#[test]
+fn a_server_that_lags_does_not_hide_the_news_of_the_other() {
+    let start = Instant::now();
+    let news = Duration::from_secs(6);
+    let turn = Mutex::new(0);
+    let server = Server::start(move |seen| {
+        let lags = {
+            let mut turn = turn.lock().unwrap();
+            *turn += 1;
+            *turn % 2 == 1
+        };
+        let last = |now: Instant| if lags { 3 } else { 7 + 2 * u64::from(now - start >= news) };
+        let asked: Wait = serde_json::from_slice(&seen.body).unwrap();
+        let asked = asked.after.into_values().next().unwrap().get();
+        // As the relay does: it holds the request for as long as it has nothing to say.
+        let until = Instant::now() + HELD;
+        while last(Instant::now()) == asked && Instant::now() < until {
+            sleep(Duration::from_millis(20));
+        }
+        let last = last(Instant::now());
+        if last == asked { nothing() } else { at(last) }
+    });
+    let ready = server.https(&server.settings()).wait(&one_log(), soon(60.0)).unwrap();
+    assert_eq!(ready.logs.into_values().collect::<Vec<_>>(), [number(9)]);
+    let late = start.elapsed() - news;
+    assert!(late < Duration::from_secs(4), "{late:?} late, {} requests", server.count());
 }
 
 #[test]

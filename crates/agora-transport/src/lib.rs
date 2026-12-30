@@ -85,7 +85,8 @@ impl Https {
         Ok(Self { link, last: Mutex::default() })
     }
 
-    /// The key exchange that the last connection agreed on, as the handshake says it.
+    /// The key exchange of the connection that carried the last request, as its handshake
+    /// says it.
     pub fn key_exchange(&self) -> Option<NamedGroup> {
         self.link.key_exchange()
     }
