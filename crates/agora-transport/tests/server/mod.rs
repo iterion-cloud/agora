@@ -9,7 +9,7 @@ use rcgen::{
     SignatureAlgorithm, date_time_ymd,
 };
 use rustls::{
-    NamedGroup, ServerConfig, ServerConnection, StreamOwned,
+    HandshakeKind, NamedGroup, ServerConfig, ServerConnection, StreamOwned,
     crypto::{
         SupportedKxGroup,
         aws_lc_rs::{self, ALL_KX_GROUPS},
@@ -36,6 +36,10 @@ pub struct Plan {
     pub authority: &'static SignatureAlgorithm,
     pub names: Vec<String>,
     pub expired: bool,
+    /// Those of the connections after the first one, when they differ.
+    pub later: Option<Vec<&'static dyn SupportedKxGroup>>,
+    /// The answer to a request whose body nobody reads: the connection then closes.
+    pub early: fn(&Seen) -> Option<Reply>,
 }
 impl Default for Plan {
     fn default() -> Self {
@@ -45,6 +49,8 @@ impl Default for Plan {
             authority: &PKCS_ECDSA_P384_SHA384,
             names: vec!["127.0.0.1".into()],
             expired: false,
+            later: None,
+            early: |_| None,
         }
     }
 }
@@ -58,6 +64,8 @@ pub struct Seen {
     pub body: Vec<u8>,
     pub at: Instant,
     pub group: NamedGroup,
+    /// Without another look at the certificate.
+    pub resumed: bool,
 }
 impl Seen {
     pub fn header(&self, name: &str) -> Option<&str> {
@@ -110,31 +118,33 @@ impl Server {
             params.not_before = date_time_ymd(2000, 1, 1);
         }
         let certificate = params.signed_by(&own, &issuer).unwrap().der().clone();
-        let mut provider = aws_lc_rs::default_provider();
-        provider.kx_groups = plan.groups;
-        let config = ServerConfig::builder_with_provider(provider.into())
-            .with_protocol_versions(&[&rustls::version::TLS13])
-            .unwrap()
-            .with_no_client_auth()
-            .with_single_cert(
-                vec![certificate],
-                PrivatePkcs8KeyDer::from(own.serialize_der()).into(),
-            )
-            .unwrap();
+        let config = |groups: Vec<&'static dyn SupportedKxGroup>| {
+            let mut provider = aws_lc_rs::default_provider();
+            provider.kx_groups = groups;
+            let key = PrivatePkcs8KeyDer::from(own.serialize_der()).into();
+            let config = ServerConfig::builder_with_provider(provider.into())
+                .with_protocol_versions(&[&rustls::version::TLS13])
+                .unwrap()
+                .with_no_client_auth()
+                .with_single_cert(vec![certificate.clone()], key);
+            Arc::new(config.unwrap())
+        };
+        let later = config(plan.later.unwrap_or_else(|| plan.groups.clone()));
+        let (first, early) = (config(plan.groups), plan.early);
 
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
-        let (config, answer) = (Arc::new(config), Arc::new(answer));
+        let answer = Arc::new(answer);
         let seen = Arc::<Mutex<Vec<Seen>>>::default();
         let connections = Arc::<AtomicUsize>::default();
         let (log, count) = (seen.clone(), connections.clone());
         thread::spawn(move || {
             for tcp in listener.incoming() {
-                count.fetch_add(1, Relaxed);
+                let config = if count.fetch_add(1, Relaxed) == 0 { &first } else { &later };
                 let (config, answer, log) = (config.clone(), answer.clone(), log.clone());
                 thread::spawn(move || {
                     let tls = ServerConnection::new(config).unwrap();
-                    serve(StreamOwned::new(tls, tcp.unwrap()), &log, &*answer)
+                    serve(StreamOwned::new(tls, tcp.unwrap()), &log, &*answer, early)
                 });
             }
         });
@@ -167,6 +177,7 @@ fn serve(
     mut tls: StreamOwned<ServerConnection, TcpStream>,
     log: &Mutex<Vec<Seen>>,
     answer: &dyn Fn(&Seen) -> Reply,
+    early: fn(&Seen) -> Option<Reply>,
 ) -> Option<()> {
     loop {
         let mut bytes = vec![];
@@ -190,7 +201,16 @@ fn serve(
             body: vec![],
             at: Instant::now(),
             group: tls.conn.negotiated_key_exchange_group().unwrap().name(),
+            resumed: tls.conn.handshake_kind() == Some(HandshakeKind::Resumed),
         };
+        if let Some(Reply::Whole(bytes)) = early(&seen) {
+            log.lock().unwrap().push(seen);
+            tls.write_all(&bytes).ok()?;
+            tls.flush().ok()?;
+            // As Go does: the answer has some time to arrive, then the connection closes.
+            thread::sleep(Duration::from_millis(500));
+            return None;
+        }
         let length = seen.header("content-length").map_or(0, |n| n.parse().unwrap());
         while body.len() < length {
             match tls.read(&mut part).ok()? {

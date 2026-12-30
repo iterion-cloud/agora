@@ -11,7 +11,7 @@ use std::{
     fmt,
     io::{self, ErrorKind, Read, Write},
     net::{Ipv4Addr, TcpListener, TcpStream},
-    sync::Arc,
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
     thread::sleep,
     time::{Duration, Instant},
 };
@@ -21,9 +21,12 @@ const EXCHANGE: &str = "/api/auth/agora/exchange";
 const ANSWER_BYTES: u64 = 16 * 1024;
 /// The longest name of a device, in characters.
 const LABEL: usize = 80;
-/// A browser opens connections that it does not use: none holds the door for long.
-const VISIT: Duration = Duration::from_secs(2);
-const VISIT_BYTES: usize = 16 * 1024;
+/// How long one visitor has to say what they want.
+const VISIT: Duration = Duration::from_secs(5);
+/// The head of a request, with the cookies that other programs left on this machine.
+const VISIT_BYTES: usize = 64 * 1024;
+/// Beyond that, the one who has waited longest leaves.
+const VISITORS: usize = 64;
 
 /// Why there is no token.
 #[derive(Clone, Debug, PartialEq)]
@@ -75,7 +78,8 @@ impl fmt::Debug for Code {
     }
 }
 
-/// A device that the owner approved.
+/// A device that someone approved. The host compares `account` with the one it expects, when it
+/// knows it, before it stores the token.
 #[derive(Debug)]
 pub struct Granted {
     pub token: Token,
@@ -134,7 +138,9 @@ impl SignIn {
         };
         if let Some(door) = door {
             add("redirect_uri", &format!("http://127.0.0.1:{}/", door.port));
-            add("state", &door.state);
+            let mut state = door.state();
+            *state = random::<32>();
+            add("state", &state);
         }
         Ok(Approval { link: self.link.clone(), page, verifier, renewed })
     }
@@ -167,7 +173,8 @@ struct Refused {
 }
 
 impl Approval {
-    /// The address to show to the owner, or to open in their browser. It holds no secret.
+    /// The address to show to the owner, or to open in their browser. **Only to them**: while a
+    /// `Door` waits, whoever reads it can answer in their place.
     pub fn page(&self) -> &str {
         &self.page
     }
@@ -215,26 +222,75 @@ impl Approval {
 pub struct Door {
     listener: TcpListener,
     port: u16,
-    state: Zeroizing<String>,
+    /// Of the last request alone: an old page answers for nobody.
+    state: Mutex<Zeroizing<String>>,
+}
+/// Someone at the door, and what they said so far.
+struct Visitor {
+    stream: TcpStream,
+    head: Zeroizing<Vec<u8>>,
+    until: Instant,
+}
+impl Visitor {
+    /// Whether they said all of it. An error when they are gone, too slow or too long.
+    fn listen(&mut self) -> io::Result<bool> {
+        loop {
+            let mut part = Zeroizing::new([0; 4096]);
+            match self.stream.read(&mut *part) {
+                Ok(0) => return Err(ErrorKind::UnexpectedEof.into()),
+                Ok(n) => self.head.extend_from_slice(&part[..n]),
+                Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+                Err(e) if e.kind() == ErrorKind::WouldBlock => break,
+                Err(e) => return Err(e),
+            }
+            if self.head.windows(4).any(|w| w == b"\r\n\r\n") {
+                return Ok(true);
+            }
+            if self.head.len() + part.len() > VISIT_BYTES {
+                return Err(ErrorKind::InvalidData.into());
+            }
+        }
+        if Instant::now() < self.until { Ok(false) } else { Err(ErrorKind::TimedOut.into()) }
+    }
+    fn answer(&mut self, status: &str, text: &str) -> io::Result<()> {
+        self.stream.set_nonblocking(false)?;
+        self.stream.set_write_timeout(Some(VISIT))?;
+        write!(
+            self.stream,
+            "HTTP/1.1 {status}\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\n\
+             Cache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\n\r\n{text}",
+            text.len()
+        )
+    }
 }
 impl Door {
     pub fn open() -> io::Result<Self> {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
         listener.set_nonblocking(true)?;
         let port = listener.local_addr()?.port();
-        Ok(Self { listener, port, state: random::<32>() })
+        Ok(Self { listener, port, state: Mutex::new(random::<32>()) })
+    }
+    fn state(&self) -> MutexGuard<'_, Zeroizing<String>> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Waits for the owner until then. `shown` is what their browser says afterwards.
     pub fn wait(&self, until: Instant, shown: &str) -> Result<Code, NoToken> {
         let broken = |e: io::Error| NoToken::Failed(Failure::Network(e.to_string()));
+        // A browser opens connections that it does not use: nobody holds the others back.
+        let mut visitors: Vec<Visitor> = vec![];
         while Instant::now() < until {
-            let visitor = match self.listener.accept() {
-                Ok((visitor, _)) => visitor,
-                Err(e) if e.kind() == ErrorKind::WouldBlock => {
-                    sleep(Duration::from_millis(50));
+            match self.listener.accept() {
+                Ok((stream, _)) => {
+                    stream.set_nonblocking(true).map_err(broken)?;
+                    if visitors.len() == VISITORS {
+                        visitors.remove(0);
+                    }
+                    let head = Zeroizing::new(Vec::with_capacity(VISIT_BYTES));
+                    visitors.push(Visitor { stream, head, until: Instant::now() + VISIT });
                     continue;
                 }
+                Err(e) if e.kind() == ErrorKind::WouldBlock => {}
                 Err(e)
                     if matches!(
                         e.kind(),
@@ -244,57 +300,37 @@ impl Door {
                     continue;
                 }
                 Err(e) => return Err(broken(e)),
-            };
-            // A visitor that breaks off is not the owner.
-            if let Ok(Some(answer)) = self.receive(visitor, shown) {
+            }
+            let mut answer = None;
+            visitors.retain_mut(|visitor| match visitor.listen() {
+                Ok(false) => true,
+                Ok(true) if answer.is_none() => {
+                    let head = std::str::from_utf8(&visitor.head).ok();
+                    answer = head.and_then(|head| self.understand(head));
+                    // The answer counts even if the browser is gone.
+                    _ = match answer {
+                        Some(_) => visitor.answer("200 OK", shown),
+                        None => visitor.answer("404 Not Found", ""),
+                    };
+                    false
+                }
+                // One that breaks off is not the owner.
+                _ => false,
+            });
+            if let Some(answer) = answer {
                 return answer;
             }
+            sleep(Duration::from_millis(20));
         }
         Err(NoToken::TooLate)
     }
 
-    fn receive(
-        &self,
-        mut visitor: TcpStream,
-        shown: &str,
-    ) -> io::Result<Option<Result<Code, NoToken>>> {
-        visitor.set_nonblocking(false)?;
-        visitor.set_write_timeout(Some(VISIT))?;
-        let until = Instant::now() + VISIT;
-        let mut head = Zeroizing::new(Vec::with_capacity(VISIT_BYTES));
-        while !head.windows(4).any(|w| w == b"\r\n\r\n") {
-            let left = until.saturating_duration_since(Instant::now());
-            let mut part = Zeroizing::new([0; 1024]);
-            if left.is_zero() || head.len() + part.len() > VISIT_BYTES {
-                return Ok(None);
-            }
-            visitor.set_read_timeout(Some(left))?;
-            match visitor.read(&mut *part)? {
-                0 => return Ok(None),
-                n => head.extend_from_slice(&part[..n]),
-            }
-        }
-        let answer = std::str::from_utf8(&head).ok().and_then(|head| self.understand(head));
-        let (status, text) = match answer {
-            Some(_) => ("200 OK", shown),
-            None => ("404 Not Found", ""),
-        };
-        // The answer counts even if the browser is gone.
-        let _ = write!(
-            visitor,
-            "HTTP/1.1 {status}\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\n\
-             Cache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\n\r\n{text}",
-            text.len()
-        );
-        Ok(answer)
-    }
-
-    /// Only the page of this request knows the `state`: anyone else is ignored.
+    /// Only the page of the last request knows the `state`: anyone else is ignored.
     fn understand(&self, head: &str) -> Option<Result<Code, NoToken>> {
         let target = head.strip_prefix("GET /?")?.split(' ').next()?;
         let field =
             |name: &str| target.split('&').find_map(|f| f.strip_prefix(name)?.strip_prefix('='));
-        if field("state")? != self.state.as_str() {
+        if field("state")? != self.state().as_str() {
             return None;
         }
         match field("error") {

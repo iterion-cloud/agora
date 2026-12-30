@@ -254,6 +254,8 @@ fn only_the_address_of_a_server_and_a_path_under_it_are_taken() {
         "https://someone@relay.example.org",
         "https://relay.example.org/?a=b",
         "https://relay.example.org/#a",
+        "https://127.0.0.1:99999",
+        "https://127.0.0.1:44x",
     ] {
         assert!(Https::new(address, &token, &server.settings()).is_err(), "{address}");
     }

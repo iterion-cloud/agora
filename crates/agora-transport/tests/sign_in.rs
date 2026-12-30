@@ -85,14 +85,17 @@ fn visit(port: &str, target: &str) -> String {
 /// An approval with its door, and the port and the `state` that its page carries.
 fn at_the_door(sign_in: &SignIn) -> (Door, String, String) {
     let door = Door::open().unwrap();
-    let approval = sign_in.ask(&Device::Known(&device()), Some(&door)).unwrap();
+    let (port, state) = shown(sign_in, &door);
+    (door, port, state)
+}
+fn shown(sign_in: &SignIn, door: &Door) -> (String, String) {
+    let approval = sign_in.ask(&Device::Known(&device()), Some(door)).unwrap();
     assert_eq!(field(&approval, "device"), Some(device().as_str()));
     let port = field(&approval, "redirect_uri").unwrap();
     let port = port.strip_prefix("http%3A%2F%2F127%2E0%2E0%2E1%3A").unwrap();
     let port = port.strip_suffix("%2F").unwrap().to_owned();
     let state = field(&approval, "state").unwrap();
-    let state = state.replace("%2D", "-").replace("%5F", "_");
-    (door, port, state)
+    (port, state.replace("%2D", "-").replace("%5F", "_"))
 }
 
 #[test]
@@ -102,7 +105,8 @@ fn the_browser_brings_the_code_to_the_door() {
     scope(|scope| {
         let waiting = scope.spawn(|| door.wait(soon(20), "Retournez à votre agent."));
         // A browser opens connections for later, asks for an icon, and anyone can knock.
-        let _idle = TcpStream::connect(format!("127.0.0.1:{port}")).unwrap();
+        let idle = || TcpStream::connect(format!("127.0.0.1:{port}")).unwrap();
+        let _idle: Vec<_> = (0..70).map(|_| idle()).collect();
         for stranger in [
             "/favicon.ico".to_owned(),
             format!("/?code={CODE}"),
@@ -118,6 +122,26 @@ fn the_browser_brings_the_code_to_the_door() {
         let approval = sign_in(&server).ask(&Device::New("laptop"), None).unwrap();
         approval.redeem(&code).unwrap();
         assert!(String::from_utf8_lossy(&server.seen()[0].body).contains(CODE));
+    });
+}
+
+/// The page of a first request stays open in a tab, and the browser brings the cookies that
+/// other programs left on this machine.
+#[test]
+fn only_the_last_page_opens_the_door() {
+    let server = Server::start(give);
+    let sign_in = sign_in(&server);
+    let (door, port, old) = at_the_door(&sign_in);
+    let (_, state) = shown(&sign_in, &door);
+    assert_ne!(old, state);
+    scope(|scope| {
+        let waiting = scope.spawn(|| door.wait(soon(20), "ok"));
+        let refuses = visit(&port, &format!("/?error=access_denied&state={old}"));
+        assert!(refuses.starts_with("HTTP/1.1 404"));
+        let cookies = format!(" HTTP/1.1\r\nCookie: {}", "a".repeat(40_000));
+        let page = visit(&port, &format!("/?code={CODE}&state={state}{cookies}\r\nX:"));
+        assert!(page.starts_with("HTTP/1.1 200"));
+        waiting.join().unwrap().unwrap();
     });
 }
 
@@ -145,6 +169,12 @@ fn each_refusal_is_told_apart() {
     let slow = redeem(|_| reply(429, "Retry-After: 12\r\n", br#"{"error":"rate limit"}"#));
     assert!(matches!(slow, Err(NoToken::Failed(Failure::Paused(d))) if d.as_secs() == 11));
     let down = redeem(|_| reply(500, "", br#"{"error":"internal server error"}"#));
+    assert!(matches!(down, Err(NoToken::Failed(Failure::Network(_)))));
+    // The page of an intermediary, larger than any answer of iterion.
+    let page = &[b' '; 20_000];
+    let slow = redeem(|_| reply(429, "Retry-After: 12\r\n", page));
+    assert!(matches!(slow, Err(NoToken::Failed(Failure::Paused(_)))));
+    let down = redeem(|_| reply(502, "", page));
     assert!(matches!(down, Err(NoToken::Failed(Failure::Network(_)))));
     let absent = redeem(|_| reply(200, "", b"<html>the studio</html>"));
     assert!(matches!(absent, Err(NoToken::Failed(Failure::Foreign(_)))));

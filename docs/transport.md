@@ -29,11 +29,13 @@ client.pull(&relay)?;
 
 ## The connection
 
-- **TLS 1.3 only.** The key exchange is `SecP384r1MLKEM1024`, or `X25519MLKEM768` with a server that does not have it. The client sends a key share for the first one alone, so that no server settles for less: the second one costs a round trip.
-- **`key_exchange` gives the group that the last handshake agreed on.** Show it.
-- **The certificate is always checked**, against the public authorities built into the program and those of the host. Signatures are RSA, P-384, P-521 or ML-DSA. Many public servers have a P-256 certificate: give the relay a P-384 one rather than changing the setting. RSA keys of 2048 bits are accepted, since public authorities still use them.
+- **TLS 1.3 only.** The key exchange is `SecP384r1MLKEM1024`, or `X25519MLKEM768` with a server that does not have it. The client sends a key share for the first one alone, so a server that takes what it is given takes the strongest. The second one costs a round trip.
+- **`key_exchange` gives the group of the connection that carried the last request.** Show it.
+- The ciphers are AES-256-GCM and ChaCha20-Poly1305. A server that has AES-128 alone is refused.
+- **The certificate is checked for each connection**, since no session is resumed, against the public authorities built into the program and those of the host. Signatures are RSA, P-384, P-521 or ML-DSA. Many public servers have a P-256 certificate: give the relay a P-384 one rather than changing the setting. RSA keys of 2048 bits are accepted, since public authorities still use them. Whether a certificate was revoked is not looked up.
 - No redirection is followed, and the proxy settings of the environment are not read.
-- **No answer comes from a cache**: each request forbids it, and a 200 with an `Age` field is refused. A cache that hides itself cannot be seen.
+- **No answer comes from a cache**: each request forbids it, and an answer whose `Age` is not zero is refused. A cache that hides itself cannot be seen.
+- A body of more than 256 KiB waits for the server to accept it first, so that a refusal is read.
 
 ## What an error means
 
@@ -42,14 +44,14 @@ client.pull(&relay)?;
 | `Failure` | `agora-client` says | |
 |---|---|---|
 | `Network` | `Transport` | Nothing came, or not all of it. The relay may have the request |
-| `Tls` | `Transport` | No connection that the settings accept. Tell the owner if it lasts |
+| `Tls` | `Transport` | No connection that the settings accept, or one that was damaged on the way: the relay may then have the request. Tell the owner if it lasts |
 | `Paused` | `Transport` | Nothing was sent: the relay asked to stay away for that long |
-| `Foreign` | `Protocol` | Too long, from a cache, or not HTTP |
+| `Foreign` | `Protocol` | Too long, from a cache, or not HTTP. A refusal that is too long comes with an empty body |
 | `Unsendable` | `Protocol` | Nothing was sent: the method or the path is not one |
 
 A page of an intermediary goes to `agora-client`, which answers `Transport` for a status of 500 or more, and `Protocol` otherwise.
 
-**After a 429, nothing leaves before the delay of `Retry-After`**, one hour at most, or ten seconds when the answer gives none. `waits_per_device` holds back waits only.
+**After a 429, even one that breaks off, nothing leaves before the delay of `Retry-After`**, one hour at most, or ten seconds when the answer gives none. `waits_per_device` holds back waits only.
 
 ## Waiting
 
@@ -57,15 +59,15 @@ A page of an intermediary goes to `agora-client`, which answers `Transport` for 
 
 - It asks again after a failure, a relay that stops or a refusal for the rate: after 1 s, then up to 60 s, less a random part of up to one half. An error of this sort returns only once the time is up.
 - Any other refusal, and an answer that is not one of the relay, return at once. **Do not call it again at once.**
-- A log that ends lower than the client says is asked again, and returned if it lasts: tell the owner.
+- A log that ends lower than the client says is watched from there, and returned if it lasts: tell the owner.
 - **Take a log out of the next wait once it is `unavailable`**, or every wait returns at once.
-- A request that the relay holds is not cut, since the relay would go on counting it. `wait` can return up to `wait_seconds` late.
+- A request under way is not cut, since the relay would go on counting it. `wait` can return late, by the `wait` of the settings at most and the time to connect.
 
 ## The token
 
-The owner approves in a browser, signed in to iterion. The client draws a secret and shows only its digest in the address of the page (RFC 7636). The browser gets a code, which is worth nothing without the secret, never the token.
+The owner approves in a browser, signed in to iterion. The client draws a secret and shows only its digest in the address of the page (RFC 7636). **Show that address to the owner alone, and keep it out of a journal and of a command line**: while a `Door` waits, whoever reads it can answer in their place, with an account of their own. When you know the account of the owner, compare it with `Granted::account` before you store the token. The browser gets a code, which is worth nothing without the secret, never the token.
 
-- **With a `Door`**, the browser brings the code to a port that only this machine reaches. Whoever does not know the random `state` of the request is ignored.
+- **With a `Door`**, the browser brings the code to a port that only this machine reaches. Whoever does not know the random `state` of the last `ask` is ignored.
 - **Without one**, the page shows the code, and the owner pastes it: `Code::new`. The server does not say that the owner refused.
 
 | `NoToken` | What to do |
@@ -78,7 +80,7 @@ The owner approves in a browser, signed in to iterion. The client draws a secret
 
 `Device::Known` renews the token of a device, which keeps its identifier. Do it before `expires_at`. The former token stops working.
 
-**The token never shows** in an error, a debug output, the journal or an address. `expose` gives it to the vault of the host, which has to store it.
+**The token never shows** in an error, a debug output, the journal or an address. `ureq` writes every byte it carries at the level `trace` of the `log` crate, so this one takes that level out of the whole program that uses it. `expose` gives it to the vault of the host, which has to store it.
 
 ## What it does not do
 

@@ -179,7 +179,8 @@ fn a_log_that_goes_back_is_asked_again_then_told() {
     let server = script(vec![|| at(3), || at(8)]);
     let ready = server.https(&server.settings()).wait(&one_log(), soon(20.0)).unwrap();
     assert_eq!(ready.logs.into_values().collect::<Vec<_>>(), [number(8)]);
-    let server = script(vec![|| at(3)]);
+    // From then on, the relay is asked from where it is, and has nothing to say.
+    let server = script(vec![|| at(3), nothing]);
     let ready = server.https(&server.settings()).wait(&one_log(), soon(0.7)).unwrap();
     assert_eq!(ready.logs.into_values().collect::<Vec<_>>(), [number(3)]);
     assert!(server.count() <= 2);

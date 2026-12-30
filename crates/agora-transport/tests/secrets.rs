@@ -17,6 +17,11 @@ impl log::Log for Journal {
     fn flush(&self) {}
 }
 static JOURNAL: Journal = Journal(Mutex::new(String::new()));
+/// `ureq` writes the bytes it carries by rows of 16: no line holds a secret whole.
+fn carried(journal: &str) -> String {
+    let rows = journal.lines().filter(|line| line.len() == 57 && line.is_char_boundary(41));
+    rows.map(|line| &line[41..]).collect()
+}
 
 #[test]
 fn neither_a_token_nor_a_code_shows_in_a_journal_or_an_error() {
@@ -54,6 +59,7 @@ fn neither_a_token_nor_a_code_shows_in_a_journal_or_an_error() {
 
     let journal = JOURNAL.0.lock().unwrap();
     assert!(journal.contains("HEADERS ARE REDACTED"), "the journal holds the requests");
+    assert_eq!(carried(&journal), "", "the bytes of the connection");
     let seen = server.seen();
     let sent: serde_json::Value = serde_json::from_slice(&seen.last().unwrap().body).unwrap();
     for secret in [TOKEN, CODE, sent["code_verifier"].as_str().unwrap()] {

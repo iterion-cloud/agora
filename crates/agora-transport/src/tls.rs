@@ -3,7 +3,7 @@
 use crate::{Invalid, Settings};
 use rustls::{
     ClientConfig, ClientConnection, NamedGroup, RootCertStore, SignatureScheme, StreamOwned,
-    client::{KeyShareSelection, KeyShareSelector},
+    client::{KeyShareSelection, KeyShareSelector, Resumption},
     crypto::{
         SupportedKxGroup, WebPkiSupportedAlgorithms,
         aws_lc_rs::{self, cipher_suite, kx_group},
@@ -89,6 +89,8 @@ fn config(settings: &Settings) -> Result<ClientConfig, Invalid> {
         .with_root_certificates(roots)
         .with_no_client_auth();
     config.kx_selector = &StrongestAlone;
+    // A session that resumes does not look at the certificate again.
+    config.resumption = Resumption::disabled();
     config.alpn_protocols = vec![b"http/1.1".to_vec()];
     Ok(config)
 }
@@ -133,12 +135,11 @@ impl<In: Transport> Connector<In> for Tls {
         let mut sock = TransportAdapter::new(tcp.boxed(), details.current_time.clone());
         sock.set_timeout(timeout);
         conn.complete_io(&mut sock)?;
-        *self.agreed.lock().unwrap_or_else(PoisonError::into_inner) =
-            conn.negotiated_key_exchange_group().map(|group| group.name());
 
         let config = details.config;
         let buffers = LazyBuffers::new(config.input_buffer_size(), config.output_buffer_size());
-        Ok(Some(Secured { buffers, stream: StreamOwned { conn, sock } }))
+        let agreed = self.agreed.clone();
+        Ok(Some(Secured { buffers, stream: StreamOwned { conn, sock }, agreed }))
     }
 }
 
@@ -146,6 +147,7 @@ impl<In: Transport> Connector<In> for Tls {
 pub(crate) struct Secured {
     buffers: LazyBuffers,
     stream: StreamOwned<ClientConnection, TransportAdapter>,
+    agreed: Arc<Mutex<Option<NamedGroup>>>,
 }
 impl Transport for Secured {
     fn buffers(&mut self) -> &mut dyn Buffers {
@@ -153,6 +155,9 @@ impl Transport for Secured {
     }
     fn transmit_output(&mut self, amount: usize, timeout: NextTimeout) -> Result<(), Error> {
         self.stream.sock.set_timeout(timeout);
+        // The group of the connection that carries this request, new or not.
+        *self.agreed.lock().unwrap_or_else(PoisonError::into_inner) =
+            self.stream.conn.negotiated_key_exchange_group().map(|group| group.name());
         let output = &mut self.buffers.output()[..amount];
         // The flush gives the error that a write may keep for the next call.
         let sent = self.stream.write_all(output).and_then(|()| self.stream.flush());
@@ -174,7 +179,9 @@ impl Transport for Secured {
         Ok(amount > 0)
     }
     fn is_open(&mut self) -> bool {
-        self.stream.sock.get_mut().is_open()
+        let tcp = self.stream.sock.get_mut();
+        // What was read ahead and that nobody asked for would answer the next request.
+        tcp.buffers().input().is_empty() && tcp.is_open()
     }
     fn is_tls(&self) -> bool {
         true

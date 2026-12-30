@@ -25,6 +25,8 @@ pub(crate) const WAIT: &str = "/v0/wait";
 const WAITS_PER_DEVICE: &str = "waits_per_device";
 /// For a refusal that does not say how long to stay away.
 const UNSAID: Duration = Duration::from_secs(10);
+/// What Go reads of a body after an early refusal, so that its answer arrives.
+const LARGE: usize = 256 * 1024;
 /// No server silences a client for longer with one answer.
 const LONGEST: Duration = Duration::from_secs(3600);
 
@@ -117,6 +119,11 @@ impl Link {
             return Err(Invalid("the address starts with https://"));
         }
         let user = uri.authority().is_none_or(|a| a.as_str().contains('@'));
+        // `http` drops a port that is not one, and `ureq` then takes 443.
+        let after_host = |a: &str| a.rfind([':', ']']).is_some_and(|i| a.as_bytes()[i] == b':');
+        if uri.port().is_none() && uri.authority().is_some_and(|a| after_host(a.as_str())) {
+            return Err(Invalid("the port is not one"));
+        }
         if user || address.contains(['?', '#']) {
             return Err(Invalid("the address is a server and a path, nothing more"));
         }
@@ -181,8 +188,8 @@ impl Link {
         path: &str,
         body: Option<&[u8]>,
     ) -> Result<(u16, Zeroizing<Vec<u8>>), Failure> {
-        // Anything else would continue the name of the server.
-        if !path.starts_with('/') {
+        // Any other path would continue the name of the server.
+        if !path.starts_with('/') || !["GET", "POST", "PUT", "DELETE"].contains(&method) {
             return Err(Failure::Unsendable);
         }
         if let Some(left) = self.paused(path) {
@@ -192,6 +199,7 @@ impl Link {
             .method(method)
             .uri(format!("{}{path}", self.address))
             .header(header::ACCEPT, "application/json")
+            .header(header::ACCEPT_ENCODING, "identity")
             .header(header::CACHE_CONTROL, "no-cache, no-store");
         if let Some(authorization) = &self.authorization {
             request = request.header(header::AUTHORIZATION, authorization.clone());
@@ -199,6 +207,11 @@ impl Link {
         let long = (path == WAIT).then_some(self.wait);
         let answer = match body {
             Some(body) => {
+                // A refusal that comes before the end of a body is lost with the connection:
+                // the server says first whether it takes a large one.
+                if body.len() > LARGE {
+                    request = request.header(header::EXPECT, "100-continue");
+                }
                 let request = request.header(header::CONTENT_TYPE, "application/json").body(body);
                 self.run(request, long)
             }
@@ -206,10 +219,26 @@ impl Link {
         };
         let mut answer = answer?;
         let status = answer.status().as_u16();
-        // A cache adds this field, and the relay never does.
-        if status == 200 && answer.headers().contains_key(header::AGE) {
+        // A cache says how old its answer is, a refusal included. Some proxies add a zero to
+        // what they only pass on.
+        if answer.headers().get(header::AGE).is_some_and(|age| age.as_bytes() != b"0") {
             return Err(Failure::Foreign("it comes from a cache"));
         }
+        let body = self.body(&mut answer);
+        if status == 429 {
+            self.pause(answer.headers(), body.as_ref().map_or(&[][..], |b| &b[..]));
+        }
+        match body {
+            // The page of an intermediary: its status says enough.
+            Err(Failure::Foreign(TOO_LONG)) if status >= 400 => Ok((status, Zeroizing::default())),
+            body => Ok((status, body?)),
+        }
+    }
+
+    fn body(
+        &self,
+        answer: &mut ureq::http::Response<ureq::Body>,
+    ) -> Result<Zeroizing<Vec<u8>>, Failure> {
         let length = answer.body().content_length();
         if length.is_some_and(|n| n > self.most) {
             return Err(Failure::Foreign(TOO_LONG));
@@ -219,10 +248,7 @@ impl Link {
         let mut bytes = Zeroizing::new(Vec::with_capacity(room));
         let body = answer.body_mut().with_config().limit(self.most);
         body.reader().read_to_end(&mut bytes).map_err(ureq::Error::from)?;
-        if status == 429 {
-            self.pause(answer.headers(), &bytes);
-        }
-        Ok((status, bytes))
+        Ok(bytes)
     }
 
     fn run(
@@ -238,15 +264,15 @@ impl Link {
     }
 }
 
-/// What `Retry-After` asks for, in seconds or as a date.
+/// What `Retry-After` asks for, in seconds or as a date. A date is read by the clock that
+/// wrote it, which may not be the one of this device.
 fn delay(headers: &HeaderMap) -> Duration {
-    let text = headers.get(header::RETRY_AFTER).and_then(|v| v.to_str().ok()).map(str::trim);
-    let asked = text.and_then(|text| match text.parse() {
+    let field = |name| headers.get(name).and_then(|v| v.to_str().ok()).map(str::trim);
+    let date = |text| httpdate::parse_http_date(text).ok();
+    let now = || field(header::DATE).and_then(date).unwrap_or_else(SystemTime::now);
+    let asked = field(header::RETRY_AFTER).and_then(|text| match text.parse() {
         Ok(seconds) => Some(Duration::from_secs(seconds)),
-        Err(_) => {
-            let date = httpdate::parse_http_date(text).ok()?;
-            Some(date.duration_since(SystemTime::now()).unwrap_or_default())
-        }
+        Err(_) => Some(date(text)?.duration_since(now()).unwrap_or_default()),
     });
     asked.unwrap_or(UNSAID).min(LONGEST)
 }

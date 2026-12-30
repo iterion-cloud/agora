@@ -16,6 +16,9 @@ base64 = { version = "0.22", default-features = false, features = ["alloc"] }
 # Holds the header that carries the token, and erases it with its last copy.
 bytes = "1.9"
 httpdate = "1"
+# `ureq` writes every byte it carries at the level `trace`, the token included. This takes
+# that level out of the whole program.
+log = { version = "0.4", features = ["max_level_debug"] }
 percent-encoding = "2"
 # Without TLS 1.2 and without its logs. AWS-LC is the one of the workspace.
 rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "std"] }

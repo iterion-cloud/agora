@@ -13,38 +13,53 @@ const MOST: Duration = Duration::from_secs(60);
 /// A relay that has nothing to say holds the request. One that is about to stop answers at
 /// once.
 const HELD: Duration = Duration::from_secs(1);
+/// A request that lasted that long reached the relay, whatever ended it.
+const REACHED: Duration = Duration::from_secs(20);
 
 impl Https {
     /// Waits until a log ends elsewhere than `wait` says, or can no longer be read.
     ///
     /// It asks again until then, more and more rarely while the relay does not answer. After
-    /// `until`, it returns with the last answer or the last failure. A request that the relay
-    /// holds is not cut: that adds one wait of the relay at most. A final refusal and an
+    /// `until`, it returns with the last answer or the last failure. A request under way is not
+    /// cut: that adds `Settings::wait` at most, and the time to connect. A final refusal and an
     /// answer that is not one of the relay return at once.
     pub fn wait(&self, wait: &Wait, until: Instant) -> Result<Ready, Failure> {
         let mut misses = 0;
+        // A log that this server shows lower is asked from where the server is: it then holds
+        // the request, and the news of the other logs come at once.
+        let mut shown = wait.clone();
         loop {
             let asked = Instant::now();
-            let result = self.wait_once(wait);
-            match &result {
-                Ok(ready) if is_news(ready, wait) => return result,
-                // An end lower than the one the client has seen: this server lags.
-                Ok(ready) if !ready.logs.is_empty() => {}
-                Ok(_) if asked.elapsed() >= HELD => {
-                    misses = 0;
-                    if Instant::now() >= until {
-                        return result;
-                    }
-                    continue;
-                }
-                // While the relay asks for time, an attempt sends nothing.
-                Ok(_) | Err(Failure::Network(_) | Failure::Tls(_) | Failure::Paused(_)) => {}
-                Err(Failure::Refused(r))
-                    if matches!(r.error_code, Code::Draining | Code::RateExceeded) => {}
-                Err(_) => return result,
+            let mut result = self.wait_once(&shown);
+            let lasted = asked.elapsed();
+            let mut news = false;
+            if let Ok(ready) = &mut result {
+                news = is_news(ready, wait);
+                shown.after.extend(ready.logs.iter().map(|(log, last)| (log.clone(), *last)));
+                // Every log that ends elsewhere than the client says, the lower ones too.
+                let elsewhere = shown.after.iter().filter(|(log, n)| **n != wait.after[*log]);
+                ready.logs = elsewhere.map(|(log, n)| (log.clone(), *n)).collect();
             }
-            sleep(spread(misses).min(until.saturating_duration_since(Instant::now())));
-            misses += 1;
+            let again = match &result {
+                _ if news => return result,
+                Ok(_) => true,
+                Err(Failure::Network(_) | Failure::Tls(_) | Failure::Paused(_)) => true,
+                Err(Failure::Refused(r)) => {
+                    matches!(r.error_code, Code::Draining | Code::RateExceeded)
+                }
+                Err(_) => false,
+            };
+            if !again {
+                return result;
+            }
+            let held = result.is_ok() && lasted >= HELD;
+            if held || lasted >= REACHED {
+                misses = 0;
+            }
+            if !held {
+                sleep(spread(misses).min(until.saturating_duration_since(Instant::now())));
+                misses += 1;
+            }
             if Instant::now() >= until {
                 return result;
             }
