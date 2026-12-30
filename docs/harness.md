@@ -94,7 +94,8 @@ twice, and nothing is forgotten:
 - `agora_done` given again with the same content answers the same and writes nothing.
 
 **A stop holds everything back.** While the owner has every agent stopped, a draft stays where
-it is, `held` or `queued`, and nothing leaves. It goes on when they let agents go on.
+it is, `held` or `queued`, and nothing leaves, not even a receipt. It goes on when they let agents
+go on.
 
 ### Names
 

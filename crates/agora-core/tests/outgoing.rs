@@ -718,6 +718,32 @@ fn a_day_answers_no_other_question() {
     assert_eq!(place.release(&approved), Verdict::Go);
 }
 
+/// A new reason came once the day was kept, and the text had not left. The owner sees all
+/// the reasons at once.
+#[test]
+fn the_day_of_a_draft_hides_nothing_of_it() {
+    let mut place = wider();
+    let first = place.approved(&note("hello"), Scope::Day);
+    assert_eq!(place.release(&first), Verdict::Go);
+    place.days.extend(first.day().as_ref().map(saved));
+    place.limits = place.limits.tighten(limits(r#"{"send":"ask"}"#));
+    let Verdict::Hold { body, there } = place.release(&first) else { panic!() };
+    assert_eq!(body.why.to_vec(), [Held::WiderAudience, Held::Always]);
+    let again = approve(&place.home, &note("hello"), body, there, Scope::Once, NOW + 1);
+    assert_eq!(place.release(&again), Verdict::Go);
+}
+
+/// Each draft has its own, and a machine keeps many.
+#[test]
+fn what_was_known_of_another_channel_lets_nothing_go() {
+    let (place, mut other) = (wider(), wider());
+    other.channel = log(3);
+    let Agreed { approved, .. } = place.approved(&note("hello"), Scope::Day);
+    let crossed = Agreed { approved, there: other.held(&note("hello")).1 };
+    assert_eq!(place.release(&crossed), Verdict::Refused(Refused::Channel));
+    assert_eq!(crossed.day(), None);
+}
+
 #[test]
 fn a_day_falls_with_another_source_person_channel_or_decision() {
     let asks = |place: &Place| place.why(&note("hello")).contains(&Held::WiderAudience);

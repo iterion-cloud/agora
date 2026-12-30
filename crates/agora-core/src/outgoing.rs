@@ -235,6 +235,8 @@ impl Refused {
 /// What the machine that wrote a draft knew then, and that the draft does not say.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct There {
+    /// The channel of the draft.
+    channel: LogId,
     /// Those who were there then, and never left since.
     people: BTreeSet<PersonId>,
     /// The channels read by then. The text of a draft holds nothing of the others.
@@ -301,10 +303,10 @@ impl Approved {
         &self.message
     }
 
-    /// What the owner agreed to for a day, if they did.
+    /// What the owner agreed to for a day, if they did. `there` is the one of this draft.
     pub fn day(&self, there: &There) -> Option<Day> {
         let day = self.scope == Scope::Day && !self.body.sources.is_empty();
-        day.then(|| Day {
+        (day && there.channel == self.body.channel).then(|| Day {
             channel: self.body.channel.clone(),
             sources: self.body.sources.iter().cloned().collect(),
             there: there.clone(),
@@ -366,9 +368,11 @@ impl Here<'_> {
     }
 
     /// The same for a draft that its owner lets go: the limits, the people there and
-    /// the reasons are looked at again. It goes to its own channel only.
+    /// the reasons are looked at again. It goes to its own channel only. `there` is the one
+    /// that came with this very draft: with the one of a later draft of the same channel,
+    /// whoever came in between would pass for someone that the owner knew of.
     pub fn release(&self, approved: &Approved, there: &There) -> Verdict {
-        if approved.body.channel != *self.channel {
+        if approved.body.channel != *self.channel || there.channel != *self.channel {
             return Verdict::Refused(Refused::Channel);
         }
         self.verdict(&approved.message, Some((approved, there)))
@@ -395,7 +399,14 @@ impl Here<'_> {
             if let Some((_, there)) = approved {
                 sources.retain(|source| there.read.contains(source));
             }
-            if self.days.iter().any(|day| day.covers(self, &present, &sources)) {
+            // The day that this very draft gave hides nothing of it: the owner would be asked
+            // again for a source that a new draft leaves out.
+            let own = approved.and_then(|(approved, there)| approved.day(there));
+            let is_own = |day: &&Day| {
+                own.as_ref().is_some_and(|own| (own.from, &own.sources) == (day.from, &day.sources))
+            };
+            let mut days = self.days.iter().filter(|day| !is_own(day));
+            if days.any(|day| day.covers(self, &present, &sources)) {
                 sources.clear();
             }
         }
@@ -429,7 +440,13 @@ impl Here<'_> {
         };
         Verdict::Hold {
             body: Draft { channel: self.channel.clone(), kind, why, sources },
-            there: There { people: present, read, restricted, decided: self.home.last() },
+            there: There {
+                channel: self.channel.clone(),
+                people: present,
+                read,
+                restricted,
+                decided: self.home.last(),
+            },
         }
     }
 
