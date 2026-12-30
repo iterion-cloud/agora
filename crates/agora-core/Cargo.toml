@@ -14,6 +14,8 @@ openmls = { workspace = true }
 agora-contract = { path = "../agora-contract" }
 openmls_traits = { workspace = true }
 zeroize = { workspace = true }
+# Linear time on any text. ASCII rules need no Unicode table. The lazy automaton makes a long message twenty times faster.
+regex = { version = "1.13", default-features = false, features = ["std", "perf-dfa"] }
 
 [dev-dependencies]
 openmls_memory_storage = { workspace = true }

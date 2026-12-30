@@ -459,8 +459,8 @@ def message_cases():
         yield f"draft held for {how}", a, with_(DRAFT, body__why=why), "body"
     yield "draft held for a reason that is not known", a, with_(DRAFT, body__why=["wider_audience", "mood"]), "body"
     yield "draft for a wider audience, no source", a, with_(DRAFT, body__sources=[]), "body"
-    yield "draft, 64 sources", a, with_(DRAFT, body__sources=[f"{i:032x}" for i in range(64)]), ok
-    yield "draft, 65 sources", a, with_(DRAFT, body__sources=[f"{i:032x}" for i in range(65)]), "body"
+    yield "draft, 256 sources", a, with_(DRAFT, body__sources=[f"{i:032x}" for i in range(256)]), ok
+    yield "draft, 257 sources", a, with_(DRAFT, body__sources=[f"{i:032x}" for i in range(257)]), "body"
     yield "draft, a source given twice", a, with_(DRAFT, body__sources=[ID["log2"], ID["log"], ID["log2"]]), "body"
     yield "identifier in capitals", a, with_(NOTE, id="A" + NOTE["id"][1:]), "malformed"
     heard = {**NOTE, "to": [{**g, "session": "agora-7k3q"}], "reply_to": OTHER, "hops": 1}
