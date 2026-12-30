@@ -35,9 +35,10 @@ jobs:
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$NDK_VERSION"
           NDK_HOME="$ANDROID_HOME/ndk/$NDK_VERSION" devbox run -- task android
 
-  # The same inputs give the same verdict: once the eight parts of the list have
-  # passed, a run whose inputs have the same digest does not play them again. A
-  # pull request reads what `main` has recorded, and `main` reads only its own.
+  # Once the eight parts of the list have passed, a run whose inputs have the
+  # same digest does not play them again. A pull request reads what `main` has
+  # recorded, and `main` reads only its own. The record holds the address of the
+  # run that passed. To play the list again: `gh cache delete <key>`.
   mutants-known:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -50,7 +51,7 @@ jobs:
           persist-credentials: false
       - id: inputs
         run: |
-          digest=$(python3 scripts/mutants.py --inputs)
+          digest=$(python3 -I scripts/mutants.py --inputs)
           echo "key=mutants-caught-$digest" | tee -a "$GITHUB_OUTPUT"
       - id: record
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -86,7 +87,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - run: date --utc > mutants-caught
+      - run: echo "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" > mutants-caught
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: mutants-caught

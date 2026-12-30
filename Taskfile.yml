@@ -77,4 +77,4 @@ tasks:
     desc: 'Remove each rule once and check that a vector notices (SHARD=1/8 for an eighth of them)'
     vars:
       SHARD: '{{.SHARD | default "1/1"}}'
-    cmds: ['python3 scripts/mutants.py --shard {{.SHARD}}']
+    cmds: ['python3 -I scripts/mutants.py --shard {{.SHARD}}']

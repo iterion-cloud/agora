@@ -11,8 +11,8 @@ temporary directory and `target/`.
 that three runs can go side by side. `--only directory` keeps the rules of one
 source file.
 
-`--inputs` runs nothing: it prints the digest of all that the verdict depends
-on. The same digest gives the same verdict, so CI runs the list once for each.
+`--inputs` runs nothing: it prints the digest of the files that decide the
+verdict. CI does not play the list again for a digest that it has seen pass.
 """
 import functools, hashlib, os, pathlib, re, subprocess, sys, tempfile, tomllib
 
@@ -766,17 +766,21 @@ VECTORS = ["-p", "agora-contract", "--test", "vectors", "--no-fail-fast", "--", 
 CHECKS = ["-p", "agora-conformance", "--test", "reference", "--", "the_reference_passes"]
 
 
-# The copy holds these and nothing else, so what is missing here breaks the build: it cannot be left out of the digest unseen.
+# The copy holds these and nothing else of the repository. A test that opens one more file fails there, so none is left out of the digest unseen.
 CRATES = ("agora-conformance", "agora-contract")
 PAGES = ("config", "directory", "frame", "harness", "message", "policy", "relay")
-# What says how the copy is built and judged.
-AROUND = (".github/workflows/ci.yml", "devbox.json", "devbox.lock", "nix", "scripts/mutants.py")
+# What says which part of the list runs, and with which tools. Nothing fails when one is missing from this line.
+AROUND = (".github/workflows/ci.yml", "Taskfile.yml", "devbox.json", "devbox.lock", "nix", "scripts/mutants.py")
 
 
 def files(*parts):
     """The bytes of each file, and of each file of a directory, by its path in the repository."""
-    found = [f for p in parts for f in ([ROOT / p] if (ROOT / p).is_file() else (ROOT / p).rglob("*")) if f.is_file()]
-    return {str(f.relative_to(ROOT)): f.read_bytes() for f in found}
+    out = {}
+    for part in parts:
+        found = [f for f in ([ROOT / part] if (ROOT / part).is_file() else (ROOT / part).rglob("*")) if f.is_file()]
+        if not found: sys.exit(f"no file at {part}")
+        out |= {str(f.relative_to(ROOT)): f.read_bytes() for f in found}
+    return out
 
 
 def workspace():
