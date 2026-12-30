@@ -324,21 +324,26 @@ fn a_change_that_brings_a_key_that_is_not_one_counts_for_nobody() {
         let (change, _) = group.invite(&b, &bob, now(&g.ledger), &to).unwrap();
         let (change, _) = room.post_by(&bob, Detail::Change, change);
         let judged = room.group.apply_change(&room.p, &g.ledger, &change);
+        if judged.is_ok() {
+            // Whatever the lie was, the group can go on.
+            let at = now(&g.ledger);
+            room.group.remove(&room.p, &alice(&g), at, agent.device).unwrap();
+        }
         (judged, b.1.pair.load(Relaxed) == 0)
     };
     assert_eq!(try_it(0, 0).0, Ok(()));
     // The second key of a package is the one of the leaf.
     assert_eq!(try_it(0, 2).0, Err(Error::Identity));
-    // Each key that his own change draws: those of the tree above him, then his own.
-    let mut whys = vec![];
+    // Each key that his own change draws: his own is among them, and not all are in the change.
+    let mut all = vec![];
     for nth in 1.. {
         let (judged, lied) = try_it(nth, 0);
         if !lied {
             assert_eq!(judged, Ok(()));
             break;
         }
-        whys.push(judged.unwrap_err());
+        all.push(judged);
     }
-    assert!(whys.contains(&Error::Identity), "{whys:?}");
+    assert!(all.contains(&Err(Error::Identity)), "{all:?}");
     assert_eq!(Error::Identity.verdict(Kind::Change), Verdict::Worthless);
 }

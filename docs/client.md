@@ -111,7 +111,7 @@ Each step can be started again from the list, after a crash or after someone els
 
 1. The device asks, and its request counts for nothing, as `Worthless(Invitation)`: it is in the group already.
 2. **Read on for a while.** A device often asks between the change and its welcome: it could not write in the log before `take` put its account on the list. If a welcome follows the request, all is well.
-3. If none follows, a device of an administrator removes that member, and one of them invites it again. The others get `Group(Rejected(removes))`.
+3. If none follows, a device of an administrator removes that member, and one of them invites it again. The others get `Group(Rejected(removes))`. **Do it once for each request, and only if no change has touched that member since**: someone else may have removed it and invited it again, and the old request says nothing about its new place.
 
 When you remove a device, look at those that it had just let in: they may wait for a welcome that no longer comes.
 

@@ -322,12 +322,11 @@ fn nobody_is_added_to_the_list_of_a_public_channel() {
     let crowd = Crowd::new();
     let (g, link) = (&crowd.g, Link::new(&crowd.g, &crowd.g.admin.id));
     let agent = Newcomer::new(&crowd, AGENT);
-    agent.publish();
     for (class, place) in [(Class::Public, None), (Class::Internal, Some(Role::Member))] {
         let (log, chain, p, group) = made(g, class);
         let mut alice = pair::host(g, crowd.id(0), log.clone(), &chain, p, group);
         alice.read(&link);
-        alice.take(&link, agent.id.device).unwrap();
+        alice.take(&link, agent.publish().id.device).unwrap();
         assert_eq!(role(g, &log, "account-2"), place);
     }
 }
