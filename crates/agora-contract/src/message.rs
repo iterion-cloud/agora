@@ -25,7 +25,7 @@ pub const TEXT_BYTES: usize = 16 * 1024;
 pub const ADDRESSES: usize = 20;
 
 /// Most channels that a draft names as its sources.
-pub const SOURCES: usize = 64;
+pub const SOURCES: usize = 256;
 
 /// The first field of what an owner signs to approve a draft.
 const APPROVAL: &str = "agora.message/0 approval";
@@ -207,6 +207,9 @@ impl Introduction {
     }
 }
 
+/// The text that a client writes in a claim, which holds no word of its agent.
+pub const CLAIM: &str = "I take it.";
+
 /// "I take it." It holds until `seconds` after the time of its entry.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "RawClaim")]
@@ -308,7 +311,7 @@ impl TryFrom<RawDraft> for Draft {
         }
         let each_once = r.sources.iter().collect::<BTreeSet<_>>().len() == r.sources.len();
         if r.sources.len() > SOURCES || !each_once {
-            return Err("up to 64 sources, each once");
+            return Err("up to 256 sources, each once");
         }
         Ok(Self { channel: r.channel, kind: r.kind, why: r.why, sources: r.sources })
     }
