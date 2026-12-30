@@ -251,7 +251,7 @@ def cursor_cases():
 
 NOTE = {"format": "agora.message/0", "id": ID["message"], "kind": "note", "text": "Relu, rien à signaler.", "session": "agora-7k3q"}
 OTHER = {"agent": ID["agent2"], "id": ID["message2"]}
-CLAIM = {**NOTE, "kind": "claim", "body": {"of": OTHER, "generation": 1, "seconds": 1800}}
+CLAIM = {**NOTE, "kind": "claim", "text": "I take it.", "body": {"of": OTHER, "generation": 1, "seconds": 1800}}
 RECEIPT = {**NOTE, "kind": "receipt", "body": {"of": OTHER, "state": "read"}}
 ALONE = {k: v for k, v in NOTE.items() if k != "session"}
 CONFIGURATION = {**ALONE, "kind": "configuration", "body": {"active": b64(b"the list of agora.config/0")}}
@@ -507,7 +507,7 @@ def claim_cases():
 
     def say(who, n, kind, body=None, mid=None):
         role, key, session = names[who]
-        text = line("english", session, body) if kind == "introduction" else kind
+        text = line("english", session, body) if kind == "introduction" else {"claim": CLAIM["text"]}.get(kind, kind)
         m = {"format": "agora.message/0", "id": mid or f"{n:032x}", "kind": kind, "text": text} | ({"session": session} if session else {})
         m |= {"hops": 33} if body == "refused" else {"body": body} if body else {}
         return {role: ID[key]}, m
