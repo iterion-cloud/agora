@@ -35,7 +35,33 @@ jobs:
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$NDK_VERSION"
           NDK_HOME="$ANDROID_HOME/ndk/$NDK_VERSION" devbox run -- task android
 
+  # The same inputs give the same verdict: once the eight parts of the list have
+  # passed, a run whose inputs have the same digest does not play them again. A
+  # pull request reads what `main` has recorded, and `main` reads only its own.
+  mutants-known:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      key: ${{ steps.inputs.outputs.key }}
+      caught: ${{ steps.record.outputs.cache-hit }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: inputs
+        run: |
+          digest=$(python3 scripts/mutants.py --inputs)
+          echo "key=mutants-caught-$digest" | tee -a "$GITHUB_OUTPUT"
+      - id: record
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: mutants-caught
+          key: ${{ steps.inputs.outputs.key }}
+          lookup-only: true
+
   mutants:
+    needs: mutants-known
+    if: needs.mutants-known.outputs.caught != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
@@ -54,3 +80,14 @@ jobs:
           enable-cache: 'true'
       - run: devbox run -- cargo fetch --locked
       - run: devbox run -- task mutants SHARD=${{ matrix.shard }}
+
+  mutants-caught:
+    needs: [mutants-known, mutants]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - run: date --utc > mutants-caught
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: mutants-caught
+          key: ${{ needs.mutants-known.outputs.key }}

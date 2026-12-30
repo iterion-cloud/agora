@@ -10,8 +10,11 @@ temporary directory and `target/`.
 `--shard 1/3` runs one third of the list, with a build directory of its own, so
 that three runs can go side by side. `--only directory` keeps the rules of one
 source file.
+
+`--inputs` runs nothing: it prints the digest of all that the verdict depends
+on. The same digest gives the same verdict, so CI runs the list once for each.
 """
-import functools, os, pathlib, shutil, subprocess, sys, tempfile
+import functools, hashlib, os, pathlib, re, subprocess, sys, tempfile, tomllib
 
 print = functools.partial(print, flush=True)
 
@@ -763,25 +766,78 @@ VECTORS = ["-p", "agora-contract", "--test", "vectors", "--no-fail-fast", "--", 
 CHECKS = ["-p", "agora-conformance", "--test", "reference", "--", "the_reference_passes"]
 
 
+# The copy holds these and nothing else, so what is missing here breaks the build: it cannot be left out of the digest unseen.
+CRATES = ("agora-conformance", "agora-contract")
+PAGES = ("config", "directory", "frame", "harness", "message", "policy", "relay")
+# What says how the copy is built and judged.
+AROUND = (".github/workflows/ci.yml", "devbox.json", "devbox.lock", "nix", "scripts/mutants.py")
+
+
+def files(*parts):
+    """The bytes of each file, and of each file of a directory, by its path in the repository."""
+    found = [f for p in parts for f in ([ROOT / p] if (ROOT / p).is_file() else (ROOT / p).rglob("*")) if f.is_file()]
+    return {str(f.relative_to(ROOT)): f.read_bytes() for f in found}
+
+
+def workspace():
+    """The manifest of a workspace that holds the crates of the copy only."""
+    members = "".join(f'    "crates/{c}",\n' for c in CRATES)
+    text, n = re.subn(r"^members = \[\n.*?^\]\n", f"members = [\n{members}]\n", (ROOT / "Cargo.toml").read_text(), flags=re.M | re.S)
+    if n != 1: sys.exit(f"Cargo.toml has {n} lists of members")
+    return text
+
+
+def packages(text):
+    """The packages of a lock file: what it says of each, and the text that says it."""
+    return [(tomllib.loads(t), "[[package]]\n" + t.strip() + "\n") for t in text.split("[[package]]\n")[1:]]
+
+
+def lock():
+    """The packages that the crates of the copy reach, as the lock file has them. Cargo takes out those it has no use for."""
+    whole = (ROOT / "Cargo.lock").read_text()
+    held, kept, left = packages(whole), set(), [(c, None) for c in CRATES]
+    while left:
+        name, version = left.pop()
+        for i, (package, _) in enumerate(held):
+            if i not in kept and package["name"] == name and version in (None, package["version"]):
+                kept.add(i); left += [(d.split() + [None])[:2] for d in package.get("dependencies", ())]
+    return whole.split("[[package]]")[0] + "\n".join(held[i][1] for i in sorted(kept))
+
+
+def copied():
+    return {"Cargo.toml": workspace().encode(), "Cargo.lock": lock().encode(),
+            **files(*(f"crates/{c}" for c in CRATES), *(f"docs/{p}.md" for p in PAGES))}
+
+
+def digest():
+    out = hashlib.sha384()
+    for part in (copied(), files(*AROUND)):
+        for name, body in sorted(part.items()):
+            for field in (name.encode(), body): out.update(len(field).to_bytes(8, "big") + field)
+    return out.hexdigest()
+
+
 def run(tree, env, test):
     p = subprocess.run(["cargo", "test", "--offline", *test], cwd=tree, env=env, capture_output=True, text=True)
     return p.returncode, [l for l in p.stdout.splitlines() if l.startswith("VECTOR ")], p.stdout + p.stderr
 
 
 def main():
+    if "--inputs" in sys.argv: return print(digest())
     shard, of = map(int, sys.argv[sys.argv.index("--shard") + 1].split("/")) if "--shard" in sys.argv else (1, 1)
     kept = [m for m in MUTANTS if "--only" not in sys.argv or m[0] == SRC[sys.argv[sys.argv.index("--only") + 1]]]
     mutants, wrong = kept[shard - 1::of], 0
     with tempfile.TemporaryDirectory(prefix="agora-mutants-") as tmp:
         tree = pathlib.Path(tmp) / "agora"
-        for part in ("Cargo.toml", "Cargo.lock"):
-            tree.mkdir(exist_ok=True); shutil.copy(ROOT / part, tree / part)
         # Files dated now: cargo would take an older build for the one of this copy.
-        for part in ("crates", "docs"): shutil.copytree(ROOT / part, tree / part, copy_function=shutil.copyfile)
+        for name, body in copied().items():
+            (tree / name).parent.mkdir(parents=True, exist_ok=True); (tree / name).write_bytes(body)
         env = {**os.environ, "CARGO_TARGET_DIR": str(ROOT / f"target/mutants-{shard}")}
         for test in (VECTORS, CHECKS):
             code, seen, out = run(tree, env, test)
             if code: sys.exit(f"the vectors already fail without any change:\n{out[-3000:]}")
+        given, used = ({(p["name"], p["version"], p.get("checksum")) for p, _ in packages(text)} for text in (lock(), (tree / "Cargo.lock").read_text()))
+        if used - given: sys.exit(f"cargo took packages that the digest does not hold: {used - given}")
         for file, old, new, vector in mutants:
             path = tree / file
             source = path.read_text()
