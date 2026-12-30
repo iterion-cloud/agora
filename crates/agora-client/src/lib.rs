@@ -63,6 +63,10 @@ pub enum Error {
     /// The relay gave this request twice the same number, which this device has already
     /// passed.
     Misplaced(RequestId),
+    /// The directory given does not have the lines that this request cites, since
+    /// `forget_directory`. It does not leave: the others would stop at it, or wait for
+    /// those lines. Read the directory further, or `withdraw` it.
+    OtherDirectory(RequestId),
     Pending,
     /// `take` a key package of this device first.
     NotTaken(DeviceId),
@@ -181,6 +185,8 @@ enum Fate {
 #[derive(Serialize, Deserialize)]
 struct Outgoing {
     append: Append,
+    /// How far the directory went when it was signed: it cites that line.
+    directory: Point,
     fate: Fate,
 }
 impl Outgoing {
@@ -228,15 +234,6 @@ impl State {
         let p = Provider::restore(self.storage.clone())?;
         let group = Group::restore(&p, log, self.group.clone())?;
         Ok((p, group))
-    }
-    /// After a restart, the host may give less of the directory than it had read, or the
-    /// relay may show it another one. Tells whether there is something to store.
-    fn follow(&mut self, snapshot: Snapshot<'_>) -> Result<bool, Error> {
-        if let Some(before) = self.directory {
-            snapshot.follows(before)?;
-        }
-        let point = Some(snapshot.point());
-        Ok(std::mem::replace(&mut self.directory, point) != point)
     }
     fn find(&self, request: &RequestId) -> Result<usize, Error> {
         let at = self.outbox.iter().position(|out| out.append.request == *request);
@@ -292,18 +289,21 @@ impl std::fmt::Debug for NotCreated {
     }
 }
 
-/// An answer to a request after which it may never count.
+/// Why a request may never count.
 #[derive(Clone, PartialEq)]
 enum Last {
     Declined(Code),
     /// Under a number that this device has already passed.
     Misplaced(EntryNumber),
+    /// It cites lines that the directory given does not have.
+    OtherDirectory,
 }
 impl Last {
     fn error(&self, request: RequestId) -> Error {
         match self {
             Self::Declined(code) => Error::Declined(request, *code),
             Self::Misplaced(_) => Error::Misplaced(request),
+            Self::OtherDirectory => Error::OtherDirectory(request),
         }
     }
 }
@@ -406,25 +406,46 @@ impl Client {
             Err(Error::Pending)
         }
     }
+    /// After a restart, the host may give less of the directory than it had read, or the
+    /// relay may show it another one. How far it went is stored before anything else, even
+    /// for a call that then fails: that call may have told who must not read this any more.
+    fn follow(&mut self, snapshot: Snapshot<'_>) -> Result<(State, Provider, Group), Error> {
+        let mut state = self.store.read()?;
+        let (p, group) = state.load(&self.log)?;
+        group.check_position(snapshot)?;
+        if let Some(before) = state.directory {
+            snapshot.follows(before)?;
+        }
+        let point = Some(snapshot.point());
+        if std::mem::replace(&mut state.directory, point) != point {
+            self.store.commit(&state)?;
+        }
+        Ok((state, p, group))
+    }
     /// The log must be read to its end before this device writes.
-    fn ready(&self, id: &Identity<'_>, snapshot: Snapshot<'_>) -> Result<State, Error> {
+    fn ready(
+        &mut self,
+        id: &Identity<'_>,
+        snapshot: Snapshot<'_>,
+    ) -> Result<(State, Provider, Group), Error> {
         if id.device != &self.device {
             return Err(Error::WrongDevice);
         }
-        let mut state = self.store.read()?;
-        self.at_the_end(&state)?;
-        state.follow(snapshot)?;
-        Ok(state)
+        let read = self.follow(snapshot)?;
+        self.at_the_end(&read.0)?;
+        Ok(read)
     }
     fn keep(
         &mut self,
         mut state: State,
+        snapshot: Snapshot<'_>,
         append: Append,
         p: &Provider,
         group: &Group,
     ) -> Result<RequestId, Error> {
         let request = append.request.clone();
-        state.outbox.push_back(Outgoing { append, fate: Fate::Waiting });
+        let directory = snapshot.point();
+        state.outbox.push_back(Outgoing { append, directory, fate: Fate::Waiting });
         state.capture(p, group)?;
         self.store.commit(&state)?;
         Ok(request)
@@ -437,11 +458,10 @@ impl Client {
         snapshot: Snapshot<'_>,
         plaintext: &[u8],
     ) -> Result<RequestId, Error> {
-        let state = self.ready(id, snapshot)?;
+        let (state, p, mut group) = self.ready(id, snapshot)?;
         if state.outbox.iter().any(|out| state.is_stale(out)) {
             return Err(Error::Pending);
         }
-        let (p, mut group) = state.load(&self.log)?;
         let request = ids::request(&AwsLc).map_err(|_| Error::Random)?;
         let env = Envelope {
             log: &self.log,
@@ -450,7 +470,7 @@ impl Client {
             cites: state.settled,
         };
         let append = group.write(&p, id, snapshot, env, plaintext)?;
-        self.keep(state, append, &p, &group)
+        self.keep(state, snapshot, append, &p, &group)
     }
     /// The members to `remove`, one after the other: the log shut them out.
     pub fn shut_out(&self) -> Result<Vec<DeviceId>, Error> {
@@ -480,11 +500,10 @@ impl Client {
         snapshot: Snapshot<'_>,
         prepare: impl FnOnce(&Provider, &mut Group) -> Result<Vec<u8>, group::Error>,
     ) -> Result<RequestId, Error> {
-        let state = self.ready(id, snapshot)?;
-        let (p, mut group) = state.load(&self.log)?;
+        let (state, p, mut group) = self.ready(id, snapshot)?;
         let content = prepare(&p, &mut group)?;
         let append = self.sign(id, snapshot, state.settled, Detail::Change, content)?;
-        self.keep(state, append, &p, &group)
+        self.keep(state, snapshot, append, &p, &group)
     }
     fn sign(
         &self,
@@ -508,15 +527,14 @@ impl Client {
         id: &Identity<'_>,
         snapshot: Snapshot<'_>,
     ) -> Result<Option<RequestId>, Error> {
-        let state = self.ready(id, snapshot)?;
+        let (state, p, group) = self.ready(id, snapshot)?;
         if let Some(out) = state.outbox.iter().find(|out| out.is(Kind::Revocation)) {
             return Ok(Some(out.append.request.clone()));
         }
-        let (p, group) = state.load(&self.log)?;
         let Some(statement) = group.unannounced(id, snapshot)? else { return Ok(None) };
         let detail = Detail::Revocation { statement };
         let append = self.sign(id, snapshot, state.settled, detail, vec![])?;
-        self.keep(state, append, &p, &group).map(Some)
+        self.keep(state, snapshot, append, &p, &group).map(Some)
     }
     /// The notes that the log may still show, the oldest first, those given up left
     /// out. A host that lost the answer of `queue` finds here what the store kept.
@@ -537,7 +555,7 @@ impl Client {
         snapshot: Snapshot<'_>,
         t: &impl Transport,
     ) -> Result<Option<Appended>, Error> {
-        let mut state = self.store.read()?;
+        let (mut state, _, group) = self.follow(snapshot)?;
         if state.outbox.iter().all(|out| out.fate != Fate::Waiting) {
             return Ok(None);
         }
@@ -545,14 +563,7 @@ impl Client {
         if !state.is_calm() {
             return Err(Error::Pending);
         }
-        let members = state.load(&self.log)?.1.check_members(snapshot);
-        if let Err(why @ (group::Error::Directory(_) | group::Error::OlderDirectory)) = members {
-            return Err(why.into());
-        }
-        // Another organisation is not remembered.
-        if state.follow(snapshot)? {
-            self.store.commit(&state)?;
-        }
+        let members = group.check_members(snapshot);
         let next = state
             .outbox
             .iter()
@@ -562,8 +573,13 @@ impl Client {
         if state.is_stale(&state.outbox[next]) {
             return Err(Error::Stale(request));
         }
-        if let Some((_, last)) = self.refused.as_ref().filter(|(refused, _)| *refused == request) {
-            return Err(last.error(request));
+        let elsewhere = snapshot.follows(state.outbox[next].directory).is_err();
+        match self.refused.as_ref().filter(|(refused, _)| *refused == request) {
+            // The directory was read further since.
+            Some((_, Last::OtherDirectory)) if !elsewhere => self.refused = None,
+            Some((_, last)) => return Err(last.error(request)),
+            None if elsewhere => return Err(self.refuse(request, Last::OtherDirectory)),
+            None => (),
         }
         connect(t, &self.device)?;
         let before = self.answer.take();
@@ -627,7 +643,7 @@ impl Client {
         last.error(request)
     }
     /// Let go of a note that a change left behind, or of a request that `flush_one` saw
-    /// refused for good, or misplaced before what it cites. Such a request is let go once
+    /// refused for good, misplaced before what it cites, or signed for another directory. Such a request is let go once
     /// the log, read since the refusal, does not have it: a note would leave twice, and
     /// the author of a change that counts would be cut off. The text is not kept: the
     /// caller queues it again if it still matters.
@@ -709,13 +725,23 @@ impl Client {
         }
         Ok(progress)
     }
-    /// Forget what the relay announced or showed past the last entry settled, and how far
-    /// the directory went, and believe them again. For the owner to decide, when the relay
-    /// keeps showing less, or another directory.
+    /// How far the directory went. The one given must go on from there.
+    pub fn directory(&self) -> Result<Option<Point>, Error> {
+        Ok(self.store.read()?.directory)
+    }
+    /// Forget how far the directory went, and go by the next one given. For the owner to
+    /// decide, when the relay keeps showing less of it, or another one: whoever was revoked
+    /// in the lines that go can read again.
+    pub fn forget_directory(&mut self) -> Result<(), Error> {
+        let mut state = self.store.read()?;
+        state.directory = None;
+        self.store.commit(&state)
+    }
+    /// Forget what the relay announced or showed past the last entry settled, and believe
+    /// it again. For the owner to decide, when the relay keeps showing less.
     pub fn forget(&mut self) -> Result<(), Error> {
         self.until = None;
         let mut state = self.store.read()?;
-        state.directory = None;
         state.inbox.clear();
         state.seen = state.settled.number;
         for out in &mut state.outbox {

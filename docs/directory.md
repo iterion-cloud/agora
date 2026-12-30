@@ -90,8 +90,9 @@ and [their clients refuse the new one there](frame.md#the-group). So a channel l
 lost key, and people open new ones under the new key. No person can be revoked in the old one
 any more: an administrator takes them out of `admins`, whose devices anyone may let back in,
 makes an `internal` channel `restricted`, where any person could do it too, then removes each of
-their devices. People leave a `public` channel, where any member lets a device in again. After a
-theft, they leave the old channels: the thief can still revoke devices there.
+their devices and of the machines of their agents, which would still read. People leave a `public`
+channel, where any member lets a device in again. After a theft, they leave the old channels: the
+thief can still revoke devices there.
 
 ## What a line that counts for nothing costs
 
