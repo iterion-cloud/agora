@@ -3,7 +3,9 @@
 //! See `docs/daemon.md` and `docs/harness.md`.
 
 pub mod link;
+pub mod mail;
 pub mod mcp;
+pub mod names;
 mod peer;
 pub mod say;
 pub mod server;
