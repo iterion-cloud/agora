@@ -12,6 +12,7 @@ mod outbox;
 mod rules;
 
 pub use channel::{GONE, GROUPS, KNOWN, Stands};
+pub use outbox::DAYS;
 pub use rules::{Carried, Given, Machine, Unreadable};
 
 use crate::{
@@ -225,9 +226,11 @@ fn is_recent(at: u64, now: u64) -> bool {
     now.saturating_sub(at) < u64::from(DRAFT_SECONDS)
 }
 
-/// What the sessions of one project have read on this machine.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-struct Reader {
+/// What the sessions of one project had read on this machine at one moment. The texts that were
+/// written before the next reading share it: they hold nothing of what is read later.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct Reading {
+    project: PathBuf,
     sources: Sources,
     /// The channels of `sources`.
     read: BTreeSet<LogId>,
@@ -256,7 +259,10 @@ pub struct Book {
     met: BTreeSet<Identity>,
     channels: BTreeMap<LogId, Channel>,
     speakers: BTreeMap<Session, Speaker>,
-    projects: BTreeMap<PathBuf, Reader>,
+    /// What each project has read by now: a number of `readings`.
+    projects: BTreeMap<PathBuf, u64>,
+    /// Those of today, and those that a text still needs.
+    readings: BTreeMap<u64, Reading>,
     contacts: Contacts,
     days: Vec<Day>,
     /// The configuration in force, or the last one that was.
@@ -284,6 +290,7 @@ impl Book {
             channels: BTreeMap::new(),
             speakers: BTreeMap::new(),
             projects: BTreeMap::new(),
+            readings: BTreeMap::new(),
             contacts: Contacts::default(),
             days: vec![],
             active: None,
@@ -314,7 +321,7 @@ impl Book {
             self.stay(&log, &owners);
             self.reclassify(&log, class);
         }
-        self.judge_again();
+        self.doubt();
         let is_claim = |item: &Item| matches!(item.what, What::Claim { .. });
         let claims = self.items.iter().filter(|(_, item)| is_claim(item)).map(|(n, _)| *n);
         claims.collect::<Vec<_>>().into_iter().for_each(|n| self.cancel(n));
@@ -398,6 +405,8 @@ impl Book {
             self.channels.insert(log.clone(), new);
         }
         self.reclassify(log, room.policy.class);
+        // It may be another home, or hold what nobody could read until now.
+        self.doubt();
         self.review(given);
         self.settle(given);
         Ok(())
@@ -463,12 +472,11 @@ impl Book {
     }
 
     fn reclassify(&mut self, log: &LogId, class: Class) {
-        let projects = self.projects.iter_mut();
-        let changed = projects.filter_map(|(project, reader)| {
-            reader.sources.reclassify(log, class).then(|| project.clone())
-        });
-        let changed: Vec<_> = changed.collect();
-        changed.iter().for_each(|project| self.again(project));
+        let readings = self.readings.values_mut();
+        let changed = readings.filter_map(|one| one.sources.reclassify(log, class).then_some(()));
+        if changed.count() > 0 {
+            self.doubt();
+        }
     }
 
     pub fn came(&mut self, room: Room<'_>, came: Came<'_>, given: &Given) -> io::Result<()> {
@@ -579,7 +587,7 @@ impl Book {
             let is_text = |item: &Item| matches!(item.what, What::Said { .. } | What::Done { .. });
             self.items.retain(|_, item| item.place.channel != *log || is_text(item));
         }
-        self.stirred.extend(self.channels.keys().cloned());
+        self.doubt();
         self.settle(given);
         Ok(())
     }
@@ -714,21 +722,10 @@ impl Book {
         let channel = &self.channels[&at.channel];
         let group = channel.group(at.number);
         let class = stricter(group.class, channel.policy.class);
-        let project = self.speakers[&read.session].project.clone();
-        let full = || no(Error::NotAllowed, READ_FULL);
         if class != Class::Public {
-            if !self.projects.contains_key(&project) && self.projects.len() >= PROJECTS {
-                return Err(full());
-            }
-            let mut reader = self.projects.get(&project).cloned().unwrap_or_default();
-            // What is read asks nothing about the texts that were written before. The class does.
-            let changed = reader.sources.reclassify(&at.channel, class);
-            reader.sources.read(&at.channel, class, &group.people).map_err(|_| full())?;
-            reader.read.insert(at.channel.clone());
-            self.projects.insert(project.clone(), reader);
-            if changed {
-                self.again(&project);
-            }
+            let had = group.people.clone();
+            let project = self.speakers[&read.session].project.clone();
+            self.learns(project, &at.channel, class, &had)?;
         }
         let channel = &self.channels[&at.channel];
         letter.taken = channel.known.get(&at.number.get()).and_then(|known| {
@@ -737,6 +734,42 @@ impl Book {
             Some(harness::Holder { by, until })
         });
         Ok(letter)
+    }
+
+    /// A message of this channel is given to a session of this project.
+    fn learns(
+        &mut self,
+        project: PathBuf,
+        log: &LogId,
+        class: Class,
+        had: &[Owner],
+    ) -> Result<(), Fault> {
+        let full = || no(Error::NotAllowed, READ_FULL);
+        let now = self.projects.get(&project).copied();
+        if now.is_none() && self.projects.len() >= PROJECTS {
+            return Err(full());
+        }
+        let none = || Reading {
+            project: project.clone(),
+            sources: Sources::default(),
+            read: BTreeSet::new(),
+        };
+        let before = now.map_or_else(none, |now| self.readings[&now].clone());
+        let mut after = before.clone();
+        after.sources.read(log, class, had).map_err(|_| full())?;
+        after.read.insert(log.clone());
+        // The class counts for the texts that were written before. What is read does not.
+        let earlier = self.readings.values_mut().filter(|one| one.project == project);
+        let stricter = earlier.filter_map(|one| one.sources.reclassify(log, class).then_some(()));
+        if stricter.count() > 0 {
+            self.doubt();
+        }
+        if after != before {
+            self.last += 1;
+            self.readings.insert(self.last, after);
+            self.projects.insert(project, self.last);
+        }
+        Ok(())
     }
 
     /// The program has the letter.
@@ -762,9 +795,10 @@ impl Book {
         let message = self.from(session, "Read.", Content::Receipt(receipt), given);
         let item = Item {
             id: message.id.clone(),
-            place: self.place(session, &seat.folder.clone(), &at.channel),
+            place: Self::place(&seat.folder.clone(), &at.channel),
             what: What::Read { bytes: self.written(&message) },
             stage: Stage::Ready,
+            reading: self.reading(session),
         };
         self.keep(item, given);
         let receipts = self.items.iter().filter(|(_, item)| matches!(item.what, What::Read { .. }));
@@ -774,9 +808,13 @@ impl Book {
         }
     }
 
-    fn place(&self, session: &Session, folder: &Path, channel: &LogId) -> Place {
-        let project = self.speakers[session].project.clone();
-        Place { channel: channel.clone(), folder: folder.to_owned(), project }
+    fn place(folder: &Path, channel: &LogId) -> Place {
+        Place { channel: channel.clone(), folder: folder.to_owned() }
+    }
+
+    /// What this session may draw on by now.
+    fn reading(&self, session: &Session) -> Option<u64> {
+        self.projects.get(&self.speakers.get(session)?.project).copied()
     }
 
     /// A message to the whole channel that answers nothing.
@@ -814,6 +852,7 @@ impl Book {
     fn first_look(
         &self,
         place: &Place,
+        reading: Option<u64>,
         message: &Message,
         is_silent: bool,
         given: &Given,
@@ -823,7 +862,15 @@ impl Book {
                 let refused = self.is_silent(&place.channel, limits, given);
                 refused.map_or(Verdict::Go, Verdict::Refused)
             } else {
-                let look = Look { n: None, place, limits, contacts: &self.contacts, given };
+                let look = Look {
+                    n: None,
+                    is_placed: false,
+                    place,
+                    limits,
+                    sources: self.sources(reading),
+                    contacts: &self.contacts,
+                    given,
+                };
                 self.judge(&look, message, None)
             }
         };
@@ -912,18 +959,18 @@ impl Book {
             Rejected::TooLarge => no(Error::TextTooLong, "Shorten the text, or send it in parts."),
             _ => no(Error::Malformed, "No reader would take this message. Write it again."),
         })?;
-        let place = self.place(session, &caller.folder, &log);
-        let verdict = self.first_look(&place, &message, false, given)?;
+        let place = Self::place(&caller.folder, &log);
+        let reading = self.reading(session);
+        let verdict = self.first_look(&place, reading, &message, false, given)?;
         let bytes = String::from_utf8(bytes).expect("JSON");
         let what = What::Said { session: session.clone(), bytes };
-        let project = place.project.clone();
-        let item = Item { id: message.id.clone(), place, what, stage: Stage::Ready };
+        let item = Item { id: message.id.clone(), place, what, stage: Stage::Ready, reading };
         let n = self.keep(item, given);
         let call = send.key.is_some().then_some(call);
         self.wrote(session, n, Wrote { key: send.key.clone(), call, waited: false, end: None });
         self.mail.wrote(session, &log, given.now);
         // Before the home is read, nobody knows whether the owner has to be asked.
-        if matches!(verdict, Verdict::Hold { .. }) && self.is_current(&project) {
+        if matches!(verdict, Verdict::Hold { .. }) && self.is_current(reading) {
             self.hold(n, verdict, &message, given);
         }
         self.settle(given);
@@ -1011,14 +1058,15 @@ impl Book {
         if channel.stands == Stands::Away {
             return Err(Fault::Failed(AWAY.into()));
         }
-        let place = self.place(session, &caller.folder, &at.channel);
+        let place = Self::place(&caller.folder, &at.channel);
         let seconds = claim.seconds.map_or(CLAIM_SECONDS, u32::from);
         let what = What::Claim { session: session.clone(), of: of.clone(), seconds };
         let content = message::Claim { of, generation: 1, seconds };
         let message = self.from(session, message::CLAIM, Content::Claim(content), given);
-        self.first_look(&place, &message, false, given)?;
+        let reading = self.reading(session);
+        self.first_look(&place, reading, &message, false, given)?;
         self.has(session, &at, given);
-        let item = Item { id: message.id, place, what, stage: Stage::Ready };
+        let item = Item { id: message.id, place, what, stage: Stage::Ready, reading };
         let n = self.keep(item, given);
         self.settle(given);
         Ok((n, at))
@@ -1070,8 +1118,8 @@ impl Book {
         let log = item.place.channel.clone();
         let channel = self.channels.get_mut(&log).expect("a text keeps its channel");
         if channel.busy().0.contains(&n) {
-            // The log may have it all the same.
-            channel.recall(|part| *part == channel::Part::Message(n));
+            // It comes back from the keeper, unless the log has it already.
+            channel.doubt();
             self.items.remove(&n);
             self.stirred.insert(log);
         } else {
@@ -1110,11 +1158,12 @@ impl Book {
         let words = done.text.is_some();
         let text = done.text.as_deref().unwrap_or("Done.");
         let message = self.from(session, text, Content::Receipt(receipt), given);
-        let place = self.place(session, &caller.folder, &at.channel);
-        self.first_look(&place, &message, !words, given)?;
+        let place = Self::place(&caller.folder, &at.channel);
+        let reading = self.reading(session);
+        self.first_look(&place, reading, &message, !words, given)?;
         self.has(session, &at, given);
         let what = What::Done { session: session.clone(), bytes: self.written(&message), words };
-        let item = Item { id: message.id, place, what, stage: Stage::Ready };
+        let item = Item { id: message.id, place, what, stage: Stage::Ready, reading };
         let n = self.keep(item, given);
         self.wrote(session, n, Wrote { key: None, call: Some(call), waited: false, end: None });
         self.mail.wrote(session, &at.channel, given.now);

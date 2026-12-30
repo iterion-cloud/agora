@@ -190,8 +190,8 @@ impl Book {
         found.map(|(n, _)| *n)
     }
 
-    /// Looks again at what the home says. When it has changed, every note that waits comes back
-    /// to be judged.
+    /// Looks again at what the home says. When it has changed, every note that waits is judged
+    /// again.
     pub(super) fn decide(&mut self, now: u64) {
         let door = self.door();
         let last = self.home().map(|(_, _, house)| house.home.last());
@@ -200,7 +200,7 @@ impl Book {
             return;
         }
         self.mail.stop(decided.stopped, now);
-        self.judge_again();
+        self.doubt();
         let is_another = decided.door.is_some() && decided.door != self.door;
         for item in self.items.values_mut() {
             let starts_again = match &item.stage {

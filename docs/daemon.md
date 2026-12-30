@@ -165,8 +165,19 @@ The caller of `Daemon::open` gives:
   until the limit changes or an hour has passed.
 - **Nothing leaves before the home is read to its end**, then each channel that the project of the
   session has read. After a start, every channel has to be read again.
-- **What waits comes back and is judged again** at each start, when the home decides something, and
-  when a channel that its project read becomes `restricted`. A draft that the home does not show yet is written again too.
+- **What the keeper has encrypted is judged again before it leaves**, and only what may not leave any
+  more comes back. The rest stays as it is, however often the daemon starts: a note that is encrypted
+  again leaves a gap in what the others read. Of the notes in hand, the limit for an hour takes back
+  the last ones first.
+- **The keeper waits as long as nobody knows whether a note in hand may leave**: until the home, and
+  the channels that its project read, are read to their end. Until then nothing leaves for this channel,
+  not even a change of its group. Without a note in hand, the keeper never waits. When the home is
+  paused or over, the notes come back at once: their texts wait here, and each is encrypted once more
+  when the home is read.
+- **A text is judged with what its project had read when it was written.** What is read later asks
+  nothing about it, but the class of a channel counts as it is now. An introduction is judged with
+  what the project had read when it was encrypted, since a session can say a new role at any time.
+- A draft that the home does not show yet comes back if its question is not the same any more.
 - A text is known by its number, `draft`, from the call that wrote it to its end. A note that was
   taken back can still come in the log: the text is then sent, whatever became of it since. If the
   owner was asked meanwhile and approved, readers can see it twice, since a draft has an `id` of its
@@ -204,6 +215,7 @@ its owner. One that names only others is not in its inbox, and can still be answ
 | Notes that were taken back, for one channel | 64 | If one still comes, its text can be sent twice |
 | People and agents told apart | 20,000 | The next ones are called by their whole identifier |
 | Projects that read something | 1,000 | `not_allowed`, and only the owner can have one forgotten |
+| What a project had read, for its texts that wait | One copy for those written between two letters | It goes with the last of them |
 | Texts that wait, for all sessions | 1,000 | `not_allowed`, until some have left |
 | `read` receipts that wait | 2,000 | The oldest is let go |
 | Messages with a `key`, and `agora_done`, for one session | 1,000 | `not_allowed`, until it joins as a new session |

@@ -3,7 +3,7 @@
 
 use super::{
     Book, End, Said, Speaker, TEXTS,
-    channel::{Part, Stands, Written},
+    channel::{Channel, Part, Stands, Written},
     draft,
     home::Door,
     number,
@@ -20,17 +20,23 @@ use agora_contract::{
     harness::{Event, Reasons},
     ids::{ChannelLabel, EntryNumber, LogId, MessageId, Number, RequestId, Session},
     message::{
-        Address, Approval, CLAIM, Claim, Content, Identity, Introduction, Language, Message,
+        Address, Approval, CLAIM, Claim, Content, Draft, Identity, Introduction, Language, Message,
         Reference,
     },
 };
-use agora_core::outgoing::{Approved, Contacts, Here, Refused, Sources, There, Verdict};
+use agora_core::outgoing::{Approved, Contacts, Day, Here, Refused, Sources, There, Verdict};
 use serde::{Deserialize, Serialize};
-use std::{cell::RefCell, collections::BTreeMap, io, path::PathBuf};
+use std::{
+    cell::RefCell,
+    collections::{BTreeMap, BTreeSet},
+    io,
+    path::PathBuf,
+    sync::LazyLock,
+};
 
 const HOUR: u64 = 3600;
 /// How many days agreed to by the owner are remembered.
-const DAYS: usize = 100;
+pub const DAYS: usize = 100;
 
 /// Where a text was written, and where it goes.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -38,8 +44,6 @@ pub(super) struct Place {
     pub channel: LogId,
     /// Its limits are those of this folder.
     pub folder: PathBuf,
-    /// What was read there is what it can hold.
-    pub project: PathBuf,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -88,7 +92,23 @@ pub(super) struct Item {
     pub place: Place,
     pub what: What,
     pub stage: Stage,
+    /// What it can draw on: a number of the readings.
+    pub reading: Option<u64>,
 }
+
+/// What is found of a text, whether the keeper has it or not.
+enum Found {
+    /// The home, or what its project read, is not read yet.
+    Unknown,
+    /// It does not leave, and nobody is asked.
+    Held,
+    /// Someone else has the work.
+    Taken,
+    /// The message to send. The approval of its owner may come with a day.
+    Judged(Box<(Message, Verdict, Option<Day>)>),
+}
+
+static NOTHING_READ: LazyLock<Sources> = LazyLock::new(Sources::default);
 
 impl What {
     /// The words are those of an agent, and make a contact.
@@ -102,7 +122,7 @@ impl What {
 }
 
 impl Item {
-    /// A draft that the home does not show is worth nothing.
+    /// A draft that the home does not show can still change.
     fn unasked(&mut self) {
         if matches!(self.stage, Stage::Asks { number: None, .. }) {
             self.stage = Stage::Ready;
@@ -115,8 +135,11 @@ impl Item {
 pub(super) struct Look<'a> {
     /// The number of the text, when it has one.
     pub n: Option<u64>,
+    /// It has its place already: only what was written before it counts in its hour.
+    pub is_placed: bool,
     pub place: &'a Place,
     pub limits: &'a Limits,
+    pub sources: &'a Sources,
     pub contacts: &'a Contacts,
     pub given: &'a Given<'a>,
 }
@@ -134,14 +157,34 @@ impl Book {
         Identity::Agent(self.me.agent.clone())
     }
 
-    /// The home and what this project read are up to date, as far as they can be.
-    pub(super) fn is_current(&self, project: &std::path::Path) -> bool {
+    pub(super) fn sources(&self, reading: Option<u64>) -> &Sources {
+        reading.map_or(&NOTHING_READ, |reading| &self.readings[&reading].sources)
+    }
+
+    /// What this text can draw on is up to date, as far as it can be.
+    fn is_read(&self, reading: Option<u64>) -> bool {
         let is_away = |log: &LogId| {
             self.channels.get(log).is_some_and(|channel| channel.stands == Stands::Away)
         };
-        let read = self.projects.get(project).map(|project| &project.read);
+        let read = reading.map(|reading| &self.readings[&reading].read);
+        !read.into_iter().flatten().any(is_away)
+    }
+
+    /// The same, and the home too.
+    pub(super) fn is_current(&self, reading: Option<u64>) -> bool {
         self.home().is_some_and(|(_, home, _)| home.stands == Stands::Follows)
-            && !read.into_iter().flatten().any(is_away)
+            && self.is_read(reading)
+    }
+
+    /// Whether anything that draws on this may leave now. Nothing when nobody knows yet. Nobody
+    /// will read soon a home that is paused or over.
+    fn is_ready(&self, reading: Option<u64>) -> Option<bool> {
+        let Some((_, home, house)) = self.home() else { return Some(false) };
+        match home.stands {
+            Stands::Away => None,
+            Stands::Follows if !house.is_stopped() => self.is_read(reading).then_some(true),
+            _ => Some(false),
+        }
     }
 
     /// Whether a message may leave now for this place.
@@ -151,13 +194,15 @@ impl Book {
         message: &Message,
         agreed: Option<(&Approved, &There)>,
     ) -> Verdict {
-        let Look { n, place, limits, contacts, given } = *look;
+        let Look { n, is_placed, place, limits, sources, contacts, given } = *look;
         let Some((_, _, house)) = self.home().filter(|(_, _, house)| !house.is_stopped()) else {
             return Verdict::Refused(Refused::Stopped);
         };
         let channel = &self.channels[&place.channel];
-        let none = Sources::default();
-        let others = channel.wrote.iter().filter(|(one, _)| Some(**one) != n);
+        let own = n.and_then(|n| channel.wrote.get(&n).map(|at| (*at, n)));
+        let others = channel.wrote.iter().filter(|(one, at)| {
+            if is_placed { own.is_some_and(|own| (**at, **one) < own) } else { Some(**one) != n }
+        });
         let here = Here {
             home: &house.home,
             limits,
@@ -165,7 +210,7 @@ impl Book {
             label: &self.rules(given).setting(&place.channel),
             class: channel.policy.class,
             present: &channel.owners(),
-            sources: self.projects.get(&place.project).map_or(&none, |project| &project.sources),
+            sources,
             contacts,
             days: &self.days,
             wrote: &others.map(|(_, at)| number(*at)).collect::<Vec<_>>(),
@@ -251,16 +296,14 @@ impl Book {
         self.reconcile(log, waiting)?;
         self.decide(given.now);
 
-        let channel = self.channel(log)?;
-        let stays =
-            |request: &&RequestId| channel.out.get(*request).is_some_and(|written| !written.recall);
-        if let Some(request) = waiting.iter().find(|request| !stays(request)) {
-            return Ok(Order::Recall(request.clone()));
+        if let Some(order) = self.looks_at(log, waiting, given) {
+            return Ok(order);
         }
         loop {
             match self.first(log, given) {
                 Leaves::Write(part, bytes) => {
-                    let written = Written { part, bytes: bytes.clone(), recall: false };
+                    let judged = Some(given.now);
+                    let written = Written { part, bytes: bytes.clone(), judged };
                     self.channel(log)?.writing = Some(written);
                     return Ok(Order::Write(bytes.into_bytes()));
                 }
@@ -268,6 +311,173 @@ impl Book {
                 Leaves::Stays => return Ok(Order::Nothing),
             }
         }
+    }
+
+    /// Judges what the keeper has in hand, the oldest first: all of it leaves after this call.
+    /// Answers what has to be done first, if anything.
+    fn looks_at(&mut self, log: &LogId, waiting: &[RequestId], given: &Given) -> Option<Order> {
+        for request in waiting {
+            let Some(written) = self.channels[log].out.get(request) else {
+                return Some(Order::Recall(request.clone()));
+            };
+            // The time alone changes a verdict too.
+            if written.judged == Some(given.now) {
+                continue;
+            }
+            match self.may_leave(log, written, given) {
+                Some(true) => {
+                    let channel = self.channels.get_mut(log).expect("it is known");
+                    let written = channel.out.get_mut(request).expect("it was found");
+                    written.judged = Some(given.now);
+                }
+                Some(false) => return Some(Order::Recall(request.clone())),
+                None => return Some(Order::Wait),
+            }
+        }
+        None
+    }
+
+    /// Whether a note that the keeper has may still leave. Nothing when nobody knows yet.
+    fn may_leave(&self, log: &LogId, written: &Written, given: &Given) -> Option<bool> {
+        let n = match &written.part {
+            Part::Stop => return Some(true),
+            Part::Message(n) | Part::Draft(n) | Part::Introduction { n, .. } => *n,
+        };
+        // It was given up, or the log has the same text already.
+        let Some(item) = self.items.get(&n) else { return Some(false) };
+        let message = self.read_back(&written.bytes);
+        match (&written.part, &message.content) {
+            (_, Content::Draft(asks)) => {
+                let is_its = matches!(&item.stage, Stage::Asks { id, .. } if *id == message.id);
+                let now = self.question(n, item, given)?;
+                Some(is_its && now.is_some_and(|(body, _)| body == *asks))
+            }
+            (Part::Introduction { reading, .. }, Content::Introduction(who)) => {
+                if !self.is_ready(*reading)? || !self.lets_write(log) {
+                    return Some(false);
+                }
+                let limits = self.rules(given).limits(log, &item.place.folder);
+                let Ok(limits) = limits else { return Some(false) };
+                let noted = self.noted(item);
+                let look = self.look(n, item, true, &limits, &noted, given);
+                let look = Look { sources: self.sources(*reading), ..look };
+                let is_shown = self.shown(who, given) == *who;
+                Some(is_shown && self.judge(&look, &message, None) == Verdict::Go)
+            }
+            _ => match self.weighs(n, item, Some(&message), true, given) {
+                Found::Unknown => None,
+                Found::Held | Found::Taken => Some(false),
+                Found::Judged(judged) => {
+                    let (now, verdict, _) = *judged;
+                    let is_same = now.id == message.id && verdict == Verdict::Go;
+                    Some(is_same && self.is_introduced(log, &message))
+                }
+            },
+        }
+    }
+
+    fn lets_write(&self, log: &LogId) -> bool {
+        let me = Owner::Agent(self.me.agent.clone(), self.me.owner.clone());
+        self.channels[log].policy.lets_write(&me)
+    }
+
+    /// Whether everyone there was told which session speaks. One that is forgotten says no more.
+    fn is_introduced(&self, log: &LogId, message: &Message) -> bool {
+        let speaker = message.session.as_ref().and_then(|session| self.speakers.get(session));
+        speaker.is_none_or(|speaker| {
+            speaker.said.get(log).is_some_and(|said| said.at >= self.channels[log].newcomer)
+        })
+    }
+
+    /// What the owner has to be asked about this text now, if anything. Nothing at all when
+    /// nobody knows yet.
+    fn question(&self, n: u64, item: &Item, given: &Given) -> Option<Option<(Draft, There)>> {
+        let ready = Item { stage: Stage::Ready, ..item.clone() };
+        match self.weighs(n, &ready, None, true, given) {
+            Found::Unknown => None,
+            Found::Judged(judged) => match judged.1 {
+                Verdict::Hold { body, there } => Some(Some((body, there))),
+                _ => Some(None),
+            },
+            Found::Held | Found::Taken => Some(None),
+        }
+    }
+
+    fn look<'a>(
+        &'a self,
+        n: u64,
+        item: &'a Item,
+        is_placed: bool,
+        limits: &'a Limits,
+        contacts: &'a Contacts,
+        given: &'a Given,
+    ) -> Look<'a> {
+        let sources = self.sources(item.reading);
+        Look { n: Some(n), is_placed, place: &item.place, limits, sources, contacts, given }
+    }
+
+    /// The contacts, once this text has left.
+    fn noted(&self, item: &Item) -> Contacts {
+        let mut noted = self.contacts.clone();
+        // A receipt that the client writes alone is no contact.
+        if let What::Said { bytes, .. } | What::Done { bytes, words: true, .. } = &item.what {
+            let (log, message) = (&item.place.channel, self.read_back(bytes));
+            noted.wrote(log, &message, &self.channels[log].owners());
+        }
+        noted
+    }
+
+    /// The message of this text, and whether it may leave now. `queued` is the one that the
+    /// keeper has.
+    fn weighs(
+        &self,
+        n: u64,
+        item: &Item,
+        queued: Option<&Message>,
+        is_placed: bool,
+        given: &Given,
+    ) -> Found {
+        match self.is_ready(item.reading) {
+            None => return Found::Unknown,
+            Some(false) => return Found::Held,
+            Some(true) => {}
+        }
+        let log = &item.place.channel;
+        if !self.lets_write(log) {
+            return Found::Held;
+        }
+        let Ok(limits) = self.rules(given).limits(log, &item.place.folder) else {
+            return Found::Held;
+        };
+        let look = self.look(n, item, is_placed, &limits, &self.contacts, given);
+        let (message, verdict, day) = match (&item.what, &item.stage) {
+            (_, Stage::Asks { .. }) => return Found::Held,
+            (What::Read { bytes } | What::Done { bytes, words: false, .. }, _) => {
+                let refused = self.is_silent(log, &limits, given);
+                (self.read_back(bytes), refused.map_or(Verdict::Go, Verdict::Refused), None)
+            }
+            (What::Claim { session, of, seconds }, _) => {
+                // The log says who has the work, once the claim is there.
+                let taking = || self.taking(item, session, of, *seconds, given);
+                let Some(message) = queued.cloned().or_else(taking) else { return Found::Taken };
+                let verdict = self.judge(&look, &message, None);
+                (message, verdict, None)
+            }
+            (_, Stage::Agreed { bytes, there, approval, at, .. }) => {
+                let Some(approved) = self.agreed(bytes, approval, *at) else {
+                    return Found::Held;
+                };
+                let message = approved.message().clone();
+                let verdict = self.judge(&look, &message, Some((&approved, there)));
+                (message, verdict, approved.day(there))
+            }
+            (What::Said { bytes, .. } | What::Done { bytes, .. }, _) => {
+                let message = self.read_back(bytes);
+                let verdict = self.judge(&look, &message, None);
+                (message, verdict, None)
+            }
+        };
+        Found::Judged(Box::new((message, verdict, day)))
     }
 
     /// What the keeper has in hand, after a crash that took some answers away.
@@ -283,8 +493,8 @@ impl Book {
             }
         }
         let channel = self.channel(log)?;
-        let lost: Vec<_> =
-            channel.out.keys().filter(|one| !waiting.contains(one)).cloned().collect();
+        let has: BTreeSet<_> = waiting.iter().collect();
+        let lost: Vec<_> = channel.out.keys().filter(|one| !has.contains(one)).cloned().collect();
         lost.iter().try_for_each(|request| self.dropped(log, request))
     }
 
@@ -296,7 +506,7 @@ impl Book {
         {
             return Leaves::Write(Part::Stop, self.written(&Self::stop(id)));
         }
-        if !channel.policy.lets_write(&Owner::Agent(self.me.agent.clone(), self.me.owner.clone())) {
+        if !self.lets_write(log) {
             return Leaves::Stays;
         }
         let (messages, drafts) = channel.busy();
@@ -317,58 +527,31 @@ impl Book {
 
     fn leaves(&mut self, n: u64, given: &Given) -> Leaves {
         let item = self.items[&n].clone();
-        if let Stage::Asks { bytes, .. } = item.stage {
-            // The client writes it on its own. Nothing was decided since: it would be over.
-            return Leaves::Write(Part::Draft(n), bytes);
+        if let Stage::Asks { bytes, there, .. } = &item.stage {
+            let Some(now) = self.question(n, &item, given) else { return Leaves::Stays };
+            let Content::Draft(body) = self.read_back(bytes).content else {
+                unreachable!("it carries a draft")
+            };
+            // Something was decided since: the question is asked as it is now, or not at all.
+            if now != Some((body, there.clone())) {
+                self.items.get_mut(&n).expect("it is kept").unasked();
+                return Leaves::Moved;
+            }
+            // The client writes it on its own.
+            return Leaves::Write(Part::Draft(n), bytes.clone());
         }
-        let place = &item.place;
-        let Ok(limits) = self.rules(given).limits(&place.channel, &place.folder) else {
-            return Leaves::Stays;
+        let (message, verdict, day) = match self.weighs(n, &item, None, false, given) {
+            Found::Unknown | Found::Held => return Leaves::Stays,
+            Found::Taken => {
+                // The call that waits looks at who has it.
+                self.forget(n);
+                return Leaves::Moved;
+            }
+            Found::Judged(judged) => *judged,
         };
-        if !self.is_current(&place.project) {
-            return Leaves::Stays;
+        if !matches!(verdict, Verdict::Hold { .. }) {
+            self.applies(n, day);
         }
-        let contacts = self.contacts.clone();
-        let look = Look { n: Some(n), place, limits: &limits, contacts: &contacts, given };
-        let (message, verdict) = match (&item.what, &item.stage) {
-            (What::Read { bytes } | What::Done { bytes, words: false, .. }, _) => {
-                let verdict = self.is_silent(&place.channel, &limits, given);
-                (self.read_back(bytes), verdict.map_or(Verdict::Go, Verdict::Refused))
-            }
-            (What::Claim { session, of, seconds }, _) => {
-                let Some(message) = self.taking(&item, session, of, *seconds, given) else {
-                    // Someone else holds it. The call that waits looks at who does.
-                    self.forget(n);
-                    return Leaves::Moved;
-                };
-                let verdict = self.judge(&look, &message, None);
-                (message, verdict)
-            }
-            (_, Stage::Agreed { bytes, there, approval, at, applied, .. }) => {
-                let Some(approved) = self.agreed(bytes, approval, *at) else {
-                    return Leaves::Stays;
-                };
-                let message = approved.message().clone();
-                let agreed = Some((&approved, there));
-                let verdict = self.judge(&look, &message, agreed);
-                if !applied && !matches!(verdict, Verdict::Hold { .. }) {
-                    self.days.extend(approved.day(there));
-                    let more = self.days.len().saturating_sub(DAYS);
-                    self.days.drain(..more);
-                    if let Some(Item { stage: Stage::Agreed { applied, .. }, .. }) =
-                        self.items.get_mut(&n)
-                    {
-                        *applied = true;
-                    }
-                }
-                (message, verdict)
-            }
-            (What::Said { bytes, .. } | What::Done { bytes, .. }, _) => {
-                let message = self.read_back(bytes);
-                let verdict = self.judge(&look, &message, None);
-                (message, verdict)
-            }
-        };
         match verdict {
             Verdict::Go => {}
             Verdict::Refused(_) => return Leaves::Stays,
@@ -377,20 +560,28 @@ impl Book {
                 return Leaves::Moved;
             }
         }
-        let mut noted = contacts.clone();
-        if item.what.has_words() {
-            noted.wrote(&place.channel, &message, &self.channels[&place.channel].owners());
-        }
         // Who the session is makes no contact that the message does not make.
-        if let Some(leaves) = self.introduces(&message, &Look { contacts: &noted, ..look }) {
+        let noted = self.noted(&item);
+        if let Some(leaves) = self.introduces(&message, n, &item, &noted, given) {
             return leaves;
         }
         self.contacts = noted;
         if item.what.counts() {
-            let channel = self.channels.get_mut(&place.channel).expect("it is known");
+            let channel = self.channels.get_mut(&item.place.channel).expect("it is known");
             channel.wrote.insert(n, given.now);
         }
         Leaves::Write(Part::Message(n), self.written(&message))
+    }
+
+    /// What an approval says of the day counts once, from the first time that it is used.
+    fn applies(&mut self, n: u64, day: Option<Day>) {
+        let item = self.items.get_mut(&n).expect("it is kept");
+        let Stage::Agreed { applied, .. } = &mut item.stage else { return };
+        if !std::mem::replace(applied, true) {
+            self.days.extend(day);
+            let more = self.days.len().saturating_sub(DAYS);
+            self.days.drain(..more);
+        }
     }
 
     /// This text will not leave, and has not.
@@ -431,19 +622,25 @@ impl Book {
     }
 
     /// Before a message of a session, who it is, for those who do not know it yet.
-    fn introduces(&mut self, message: &Message, look: &Look) -> Option<Leaves> {
-        let Look { place, given, .. } = *look;
+    fn introduces(
+        &mut self,
+        message: &Message,
+        n: u64,
+        item: &Item,
+        noted: &Contacts,
+        given: &Given,
+    ) -> Option<Leaves> {
+        let place = &item.place;
         let session = message.session.as_ref()?;
         let Speaker { role, harness, model, said, .. } = self.speakers.get(session)?;
         let before = said.get(&place.channel).cloned();
-        let show = self.rules(given).config().show.unwrap_or_default();
-        let shown = |is: Option<bool>| is != Some(false);
         let whole = Introduction {
-            role: role.clone().filter(|_| shown(show.role)),
-            harness: harness.clone().filter(|_| shown(show.harness)),
-            model: model.clone().filter(|_| shown(show.model)),
+            role: role.clone(),
+            harness: harness.clone(),
+            model: model.clone(),
             again: before.is_some(),
         };
+        let whole = self.shown(&whole, given);
         let bare = Introduction { role: None, harness: None, model: None, ..whole.clone() };
         let says = |who: &Introduction| Message {
             id: given.id(),
@@ -454,7 +651,14 @@ impl Book {
             hops: 0,
             content: Content::Introduction(who.clone()),
         };
-        let may = |who: &Introduction| self.judge(look, &says(who), None);
+        let Ok(limits) = self.rules(given).limits(&place.channel, &place.folder) else {
+            return Some(Leaves::Stays);
+        };
+        // The agent may have said its role after all that its project read.
+        let reading = self.reading(session);
+        let look = self.look(n, item, false, &limits, noted, given);
+        let look = Look { sources: self.sources(reading), ..look };
+        let may = |who: &Introduction| self.judge(&look, &says(who), None);
         let channel = &self.channels[&place.channel];
         let same = |said: &Said| {
             (&said.role, &said.harness, &said.model) == (&whole.role, &whole.harness, &whole.model)
@@ -463,6 +667,9 @@ impl Book {
         let known = before.as_ref().filter(|said| said.at >= channel.newcomer);
         if known.is_some_and(|said| same(said) || whole == bare) {
             return None;
+        }
+        if !self.is_read(reading) {
+            return known.is_none().then_some(Leaves::Stays);
         }
         let who = match may(&whole) {
             Verdict::Go => whole,
@@ -477,7 +684,19 @@ impl Book {
         let session = session.clone();
         let speaker = self.speakers.get_mut(&session).expect("it was found");
         speaker.said.insert(place.channel.clone(), said);
-        Some(Leaves::Write(Part::Introduction(session, before), bytes))
+        Some(Leaves::Write(Part::Introduction { session, n, reading, before }, bytes))
+    }
+
+    /// The same, without what its owner hides.
+    fn shown(&self, who: &Introduction, given: &Given) -> Introduction {
+        let show = self.rules(given).config().show.unwrap_or_default();
+        let shown = |is: Option<bool>| is != Some(false);
+        Introduction {
+            role: who.role.clone().filter(|_| shown(show.role)),
+            harness: who.harness.clone().filter(|_| shown(show.harness)),
+            model: who.model.clone().filter(|_| shown(show.model)),
+            again: who.again,
+        }
     }
 
     /// The keeper has it under this request.
@@ -507,15 +726,14 @@ impl Book {
     /// A note did not leave. Its text is looked at again, as every one that nobody holds.
     fn back(&mut self, log: &LogId, part: &Part) {
         match part {
-            Part::Introduction(session, before) => {
+            Part::Introduction { session, before, .. } => {
                 let Some(speaker) = self.speakers.get_mut(session) else { return };
                 match before {
                     Some(before) => _ = speaker.said.insert(log.clone(), before.clone()),
                     None => _ = speaker.said.remove(log),
                 }
             }
-            Part::Draft(n) => self.items.get_mut(n).into_iter().for_each(Item::unasked),
-            Part::Message(_) | Part::Stop => {}
+            Part::Message(_) | Part::Draft(_) | Part::Stop => {}
         }
     }
 
@@ -548,7 +766,7 @@ impl Book {
             return;
         }
         match written.part {
-            Part::Introduction(..) => {}
+            Part::Introduction { .. } => {}
             Part::Stop => {
                 if let Some(house) = &mut channel.house {
                     house.home.stop(at.into());
@@ -563,7 +781,11 @@ impl Book {
                     *number = Some(at.get());
                 }
             }
-            Part::Message(n) => self.arrived(log, at, n, &message, effect, given),
+            Part::Message(n) => {
+                // The keeper may have the same text a second time.
+                channel.doubt();
+                self.arrived(log, at, n, &message, effect, given);
+            }
         }
         self.comes(log, at, &message, given);
     }
@@ -616,6 +838,10 @@ impl Book {
     /// What is over lasts no longer than it has to.
     pub(super) fn tidy(&mut self, now: u64) {
         self.days.retain(|day| now < day.until());
+        let used = self.items.values().filter_map(|item| item.reading);
+        let out = self.channels.values().flat_map(Channel::introduced);
+        let used: BTreeSet<_> = used.chain(out).chain(self.projects.values().copied()).collect();
+        self.readings.retain(|one, _| used.contains(one));
         for channel in self.channels.values_mut() {
             channel.wrote.retain(|_, at| now.saturating_sub(*at) < HOUR);
         }
@@ -632,33 +858,12 @@ impl Book {
         }
     }
 
-    /// Every note that waits comes back to be judged, and every draft that the home does not
-    /// show is written again.
-    pub(super) fn judge_again(&mut self) {
-        self.channels.values_mut().for_each(|channel| channel.recall(|_| true));
-        // One that the keeper has may be in the log already: it is over once it comes back.
-        let held: Vec<_> = self.channels.values().map(|channel| channel.busy().1).collect();
-        for (n, item) in &mut self.items {
-            if !held.iter().any(|drafts| drafts.contains(n)) {
-                item.unasked();
-            }
-        }
+    /// What the keepers have in hand is judged again before anything leaves, and what may not
+    /// leave any more comes back. The rest stays as it is: a note that is encrypted again leaves
+    /// a gap in what the others read.
+    pub(super) fn doubt(&mut self) {
+        self.channels.values_mut().for_each(Channel::doubt);
         self.stirred.extend(self.channels.keys().cloned());
-    }
-
-    /// What this project read is not what it was: its texts are judged again.
-    pub(super) fn again(&mut self, project: &std::path::Path) {
-        let items = &self.items;
-        let is_its = |part: &Part| match part {
-            Part::Message(n) => items.get(n).is_some_and(|item| item.place.project == *project),
-            _ => false,
-        };
-        for (log, channel) in &mut self.channels {
-            channel.recall(is_its);
-            if channel.out.values().chain(&channel.writing).any(|written| written.recall) {
-                self.stirred.insert(log.clone());
-            }
-        }
     }
 
     /// Whether a message for this session is addressed to it or to its agent.

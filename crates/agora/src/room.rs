@@ -62,6 +62,9 @@ pub enum Order {
     /// Let go of this note, which has not left as far as anyone knows, and answer with
     /// [`Desk::dropped`].
     Recall(RequestId),
+    /// Send nothing in this channel for now, not even what is queued: the desk does not know yet
+    /// whether it may leave. Ask again when it stirs this channel, and once a minute.
+    Wait,
     Nothing,
 }
 
@@ -99,6 +102,9 @@ pub trait Desk: Send + Sync {
     ///
     /// Ask again when the desk stirs this channel, after each answer, and once a minute: a limit
     /// for an hour passes with time.
+    ///
+    /// Every note of `waiting` was judged before [`Order::Write`] or [`Order::Nothing`]: what may
+    /// not leave any more is recalled first. Send only after one of these two.
     fn next(&self, room: Room<'_>, waiting: &[RequestId]) -> io::Result<Order>;
 
     /// The last [`Order::Write`] is encrypted and kept under this request. Without this answer,

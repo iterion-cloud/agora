@@ -214,7 +214,18 @@ pub struct Keeper {
 #[derive(Clone, Debug)]
 pub enum Did {
     Came(usize, u64),
+    /// The book looked at what the keeper of this channel has, once it had read all of it.
+    Asked(usize),
     Write(usize, Vec<u8>),
+    /// The note leaves for the log.
+    Post(usize, Vec<u8>),
+    /// The book took the note back.
+    Recall(usize, Vec<u8>),
+    /// The keeper has no such note any more, for a reason of its own.
+    Lost(usize, Vec<u8>),
+    Wait(usize),
+    Away(usize),
+    Start,
 }
 
 pub const HOME: usize = 0;
@@ -410,7 +421,8 @@ impl World {
     /// This device is put out of a channel, and its keeper goes with what it had.
     pub fn out(&mut self, channel: usize) {
         self.keepers[channel].is_out = true;
-        self.keepers[channel].outbox.clear();
+        let had = std::mem::take(&mut self.keepers[channel].outbox);
+        self.did.extend(had.into_iter().map(|out| Did::Lost(channel, out.1)));
         let log = self.logs[channel].id.clone();
         let over = Standing::Over("this device is out".into());
         self.act(|book, given| book.stands(&log, &over, given)).unwrap();
@@ -464,6 +476,7 @@ impl World {
         assert_eq!(read, self.book, "the store changes nothing");
         self.book = read;
         self.act(|book, given| book.start(given));
+        self.did.push(Did::Start);
         self.keepers.iter_mut().for_each(|keeper| keeper.stirred = true);
     }
 
@@ -484,7 +497,9 @@ impl World {
             return Some(());
         }
         if self.is_away {
-            return self.tells(|book, given| book.stands(&log, &Standing::Away, given));
+            self.tells(|book, given| book.stands(&log, &Standing::Away, given))?;
+            self.did.push(Did::Away(c));
+            return Some(());
         }
         loop {
             while self.keepers[c].read < self.logs[c].lines.len() {
@@ -495,10 +510,12 @@ impl World {
             let order = self.tells(|book, given| {
                 in_room(&log, &line, |room| book.next(room, &waiting, given))
             })?;
+            self.did.push(Did::Asked(c));
             match order {
                 Order::Write(bytes) => {
                     self.did.push(Did::Write(c, bytes.clone()));
                     if self.stops() {
+                        self.did.push(Did::Lost(c, bytes));
                         return None;
                     }
                     let request: RequestId = self.id();
@@ -506,7 +523,21 @@ impl World {
                     self.keepers[c].outbox.push((request.clone(), bytes, epoch, false));
                     self.tells(|book, _| book.queued(&log, &request))?;
                 }
-                Order::Recall(request) => self.drops(c, &request)?,
+                Order::Recall(request) => {
+                    let mut has = self.keepers[c].outbox.iter();
+                    let (_, bytes, epoch, _) = has.find(|out| out.0 == request).unwrap().clone();
+                    // The group changed, and the keeper stopped before it let go of this one.
+                    let is_old = epoch < self.logs[c].epoch(self.keepers[c].read);
+                    if !is_old {
+                        self.did.push(Did::Recall(c, bytes));
+                    }
+                    self.drops(c, &request)?;
+                }
+                Order::Wait => {
+                    assert!(!waiting.is_empty(), "nothing waits");
+                    self.did.push(Did::Wait(c));
+                    return Some(());
+                }
                 Order::Nothing => {
                     if !self.posts_all(c) {
                         return Some(());
@@ -522,6 +553,7 @@ impl World {
         let place = self.keepers[c].outbox.iter().position(|out| out.0 == *request);
         if let Some(i) = place {
             let (request, bytes, epoch, posted) = self.keepers[c].outbox.remove(i);
+            self.did.push(Did::Lost(c, bytes.clone()));
             if !posted && self.keeps_limbo && self.dice.chance(3) {
                 self.limbo.push((c, request, bytes, epoch));
             }
@@ -585,6 +617,7 @@ impl World {
                 continue;
             }
             self.keepers[c].outbox[i].3 = true;
+            self.did.push(Did::Post(c, bytes.clone()));
             self.lands(c, request, bytes, epoch);
             any = true;
         }

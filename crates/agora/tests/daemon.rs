@@ -121,7 +121,7 @@ impl Keepers {
                     self.daemon.queued(&log, &request).unwrap();
                     self.logs.put(c, Put::Mine(request, bytes));
                 }
-                Order::Recall(_) => panic!("nothing waits"),
+                Order::Recall(_) | Order::Wait => panic!("nothing waits"),
                 Order::Nothing => return,
             }
         }

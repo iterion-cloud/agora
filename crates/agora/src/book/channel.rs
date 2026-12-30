@@ -88,8 +88,15 @@ pub(super) enum Part {
     Message(u64),
     /// The question to the owner about it.
     Draft(u64),
-    /// Who a session is, and what the channel knew of it before.
-    Introduction(Session, Option<super::Said>),
+    /// Who a session is, before the message `n`.
+    Introduction {
+        session: Session,
+        n: u64,
+        /// Its words may be more recent than those of the message.
+        reading: Option<u64>,
+        /// What the channel knew of the session until then.
+        before: Option<super::Said>,
+    },
     Stop,
 }
 
@@ -97,8 +104,8 @@ pub(super) enum Part {
 pub(super) struct Written {
     pub part: Part,
     pub bytes: String,
-    /// It has to come back, unless the log has it already.
-    pub recall: bool,
+    /// When it was last found that it may leave. Nothing when something was decided since.
+    pub judged: Option<u64>,
 }
 
 /// [`Standing`], as the store keeps it.
@@ -273,21 +280,28 @@ impl Channel {
             match written.part {
                 Part::Message(n) => _ = messages.insert(n),
                 Part::Draft(n) => _ = drafts.insert(n),
-                Part::Introduction(..) | Part::Stop => {}
+                Part::Introduction { .. } | Part::Stop => {}
             }
         }
         (messages, drafts)
+    }
+
+    /// The readings that judge the introductions that the keeper has in hand.
+    pub fn introduced(&self) -> impl Iterator<Item = u64> {
+        let written = self.out.values().chain(&self.writing);
+        written.filter_map(|written| match &written.part {
+            Part::Introduction { reading, .. } => *reading,
+            _ => None,
+        })
     }
 
     pub fn is_over(&self) -> bool {
         self.stands == Stands::Over
     }
 
-    /// What has to come back from the keeper.
-    pub fn recall(&mut self, which: impl Fn(&Part) -> bool) {
-        for written in self.out.values_mut().chain(&mut self.writing) {
-            written.recall |= which(&written.part);
-        }
+    /// What the keeper has in hand is judged again before anything leaves.
+    pub fn doubt(&mut self) {
+        self.out.values_mut().chain(&mut self.writing).for_each(|written| written.judged = None);
     }
 
     pub fn is_stopping(&self) -> bool {
