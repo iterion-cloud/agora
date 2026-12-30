@@ -53,6 +53,8 @@ pub enum Misread {
     Invitation,
     /// The answer to an invitation, where an invitation goes.
     Request,
+    /// Two places begin like the line that is awaited, and differ.
+    Several,
     /// Another version of Agora wrote it.
     Version,
     /// A part is missing, was changed, or was added.
@@ -65,6 +67,7 @@ impl fmt::Display for Misread {
             Self::Absent => "there is no Agora line in this text",
             Self::Invitation => "this is an invitation, not the answer to one",
             Self::Request => "this is the answer to an invitation, not an invitation",
+            Self::Several => "there are several Agora lines here: paste only the one you expect",
             Self::Version => "this line comes from another version of Agora",
             Self::Damaged => "this line is incomplete or was changed: copy all of it again",
         })
@@ -80,6 +83,9 @@ impl Misread {
             Self::Absent => "il n'y a pas de ligne Agora dans ce texte",
             Self::Invitation => "ceci est une invitation, pas la réponse à une invitation",
             Self::Request => "ceci est la réponse à une invitation, pas une invitation",
+            Self::Several => {
+                "il y a plusieurs lignes Agora ici : ne colle que celle que tu attends"
+            }
             Self::Version => "cette ligne vient d'une autre version d'Agora",
             Self::Damaged => {
                 "cette ligne est incomplète ou a été modifiée : copie-la de nouveau en entier"
@@ -127,19 +133,25 @@ fn write(name: &str, line: &impl Serialize) -> String {
 fn read<T: DeserializeOwned + Serialize>(name: &str, text: &str) -> Result<T, Misread> {
     let text: String = text.chars().filter(|c| !blank(*c)).collect();
     let text = text.to_ascii_lowercase();
-    let mut why = match (text.contains(INVITE), text.contains(REQUEST)) {
-        (true, _) => Misread::Invitation,
-        (_, true) => Misread::Request,
-        _ => Misread::Absent,
-    };
-    // The text around the line may hold its name too. No line has this word in its signs.
-    for line in text.split(name).skip(1).filter_map(|after| after.split("agora").next()) {
-        match one(name, line) {
-            Ok(line) => return Ok(line),
-            Err(e) => why = e,
+    // A sentence may hold the name too, and a quote or a bracket stand around the line. No line
+    // has this word in its signs.
+    let places = text.split(name).skip(1).filter_map(|after| after.split("agora").next());
+    let mut places: Vec<_> =
+        places.map(|place| place.trim_end_matches(|c: char| !c.is_alphanumeric())).collect();
+    if places.iter().any(|place| place.starts_with(VERSION)) {
+        places.retain(|place| place.starts_with(VERSION));
+        places.dedup();
+        // Good or not, one of them may come from someone else, and nobody tells which one is meant.
+        if places.len() > 1 {
+            return Err(Misread::Several);
         }
     }
-    Err(why)
+    match places.first() {
+        Some(place) => one(name, place),
+        None if text.contains(INVITE) => Err(Misread::Invitation),
+        None if text.contains(REQUEST) => Err(Misread::Request),
+        None => Err(Misread::Absent),
+    }
 }
 
 /// What follows the name of a line.
@@ -150,8 +162,7 @@ fn one<T: DeserializeOwned + Serialize>(name: &str, line: &str) -> Result<T, Mis
         Some(other) if other.is_ascii_alphanumeric() => return Err(Misread::Version),
         _ => return Err(Misread::Damaged),
     }
-    // The quote, the bracket or the full stop around the line.
-    let signs = signs.as_str().trim_end_matches(|c: char| !c.is_alphanumeric());
+    let signs = signs.as_str();
     let mut bytes = vec![0; signs.len() * 5 / 8 + 1];
     let count = signs::read(signs, &mut bytes).map_err(|_| Misread::Damaged)?;
     let filling = bytes.split_off(count * 5 / 8);

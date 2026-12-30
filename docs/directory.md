@@ -116,6 +116,11 @@ the holder signs a `checkpoint`.
   and devices that count are those that this device posts. A line between two earlier ones would
   change every digest after it, and an old line of a stolen device could come before the one
   that revokes it. Everyone else posts theirs after the checkpoint.
+- **Nothing new is signed until then, a revocation included.** `Ledger::post` refuses it, even for
+  the device in charge: its line would count, and end this log. To take a stolen device out in a
+  hurry, finish the restore first: nobody is let into a channel meanwhile, and the checkpoint only
+  waits for the lines to be back. If the lines cannot be back soon, whoever runs the relay can
+  withdraw the token of that device, which then reads and posts nothing.
 - **When that device is lost halfway, the holder names another one**, with one more
   `organisation` line: its `restorers` holds every device named so far in this log, then the new
   one, which goes on where the other stopped. The line counts only when it goes on from the last

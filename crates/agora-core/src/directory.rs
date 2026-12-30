@@ -3,7 +3,7 @@
 use std::fmt;
 
 use agora_contract::{
-    directory::{self, Checkpoint, Device, Directory, Line, Statement, Target},
+    directory::{self, Checkpoint, Device, Directory, Line, Person, Statement, Target},
     frame::Point,
     ids::{AgentId, DeviceId, Digest, EntryNumber, LogId, Number, Payload, PersonId},
     relay::{Append, Chain, Entry, Kind, Position},
@@ -142,6 +142,16 @@ impl Ledger {
         self.directory.settled()
     }
 
+    /// Whether the lines of an earlier directory are being posted again.
+    pub fn restoring(&self) -> bool {
+        self.directory.restoring()
+    }
+
+    /// The digest after so many lines, to compare with a directory read before.
+    pub fn digest_after(&self, lines: Number) -> Option<Digest> {
+        self.directory.digest_after(lines)
+    }
+
     /// How many lines counted after the first, and their digest.
     pub fn checkpoint(&self) -> Checkpoint {
         self.directory.checkpoint()
@@ -169,7 +179,8 @@ impl Ledger {
         self.directory.device(id, at)
     }
 
-    pub(crate) fn enrolled(&self, id: &DeviceId, at: EntryNumber) -> Option<&Device> {
+    /// A device that the directory had enrolled at this number, revoked or not.
+    pub fn enrolled(&self, id: &DeviceId, at: EntryNumber) -> Option<&Device> {
         self.directory.enrolled(id, at)
     }
 
@@ -185,14 +196,8 @@ impl Ledger {
         self.directory.device(id, at).map(|device| device.key.as_slice())
     }
 
-    /// The fingerprint of the key of the recovery code of this person, as it stands.
-    pub fn recovery(&self, person: &PersonId) -> Option<&Digest> {
-        self.directory.recovery(person)
-    }
-
-    /// The line that brought this person, with their first device.
-    pub fn joined(&self, person: &PersonId) -> Option<EntryNumber> {
-        self.directory.joined(person)
+    pub fn person(&self, id: &PersonId) -> Option<&Person> {
+        self.directory.person(id)
     }
 
     /// The devices that stopped counting with this line of the directory.
@@ -229,7 +234,8 @@ impl Ledger {
     ///
     /// `keys` are the public keys that travel beside the line, in the order of
     /// `docs/directory.md`. `poster` is the device whose token posts it. Any
-    /// may, except between the lines of an earlier directory.
+    /// may. Between the lines of an earlier directory, only those that name this log are signed:
+    /// a new one would change every digest after it. `again` posts the earlier ones.
     pub fn post<P: Source>(
         &self,
         p: &P,
@@ -241,6 +247,9 @@ impl Ledger {
         let named: Vec<directory::Signer> = by.iter().map(By::named).collect();
         if line.by != named {
             return Err(Error::Signers);
+        }
+        if self.restoring() && !line.statement.of_one_log() {
+            return Err(Error::Line(directory::Rejected::Early));
         }
         let bytes = line.write();
         let signed = Line::to_sign(&self.organisation, &bytes);

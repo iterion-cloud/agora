@@ -129,13 +129,6 @@ impl Presentation {
         let host = &self.invitation.account;
         let new = CreateLog { request: self.create.clone(), audience: Audience::Members };
         let Log { log, closed, .. } = relay::post(t, "/v0/logs", &new)?;
-        // An account that names itself a member would no longer administer the log. Nobody has to
-        // read one that is closed.
-        if own != *host && !closed {
-            let member = serde_json::to_vec(&Grant { role: Role::Member }).expect("a role is JSON");
-            let path = format!("/v0/logs/{log}/access/{host}");
-            relay::exchange(t, "PUT", &path, Some(&member), 204)?;
-        }
         let append = Append {
             request: self.append.clone(),
             kind: Kind::Join,
@@ -143,6 +136,13 @@ impl Presentation {
             payload: self.deposit.clone(),
         };
         relay::post::<Appended>(t, &format!("/v0/logs/{log}/entries"), &append)?;
+        // An account that names itself a member would no longer administer the log. Nobody has to
+        // read one that is closed.
+        if own != *host && !closed {
+            let member = serde_json::to_vec(&Grant { role: Role::Member }).expect("a role is JSON");
+            let path = format!("/v0/logs/{log}/access/{host}");
+            relay::exchange(t, "PUT", &path, Some(&member), 204)?;
+        }
         Ok(Request { log, deposit: digest(&self.deposit) })
     }
 
@@ -151,23 +151,26 @@ impl Presentation {
         call_code(&self.invitation, &digest(&self.deposit))
     }
 
-    /// Whose device this is, once the directory says of it what was deposited and nothing else.
-    /// Nothing as long as it is not there. Any member can have a line written about a device whose
-    /// public key they know, so only this tells that the newcomer is in.
-    pub fn entered(&self, ledger: &Ledger) -> Result<Option<Owner>, Error> {
+    /// Whether the directory says of this device what was deposited and nothing else. Nothing as
+    /// long as it is not there. Any member can have a line written about a device whose public key
+    /// they know, so only this tells that the newcomer is in.
+    pub fn entered(&self, ledger: &Ledger) -> Result<Option<Entered>, Error> {
         let deposit = Deposit::read(&self.deposit)?;
         let last = EntryNumber::try_from(ledger.position().number.get()).ok();
-        let Some(found) = last.and_then(|last| ledger.device(deposit.device(), last)) else {
+        let Some(found) = last.and_then(|last| ledger.enrolled(deposit.device(), last)) else {
             return Ok(None);
         };
+        let mut code_replaced = false;
         let asked = match (&deposit, &found.owner) {
             (Deposit::Person { level, key, authority, recovery, .. }, Owner::Person(person)) => {
+                let person = ledger.person(person).ok_or(Error::Misnamed)?;
+                code_replaced = person.recovery != *recovery;
                 found.key == key.as_bytes()
                     && found.authority.as_deref() == Some(authority.as_bytes())
                     && found.level == Some(*level)
-                    && ledger.recovery(person) == Some(recovery)
+                    && person.first_recovery == *recovery
                     // Not one more device of someone who was there.
-                    && ledger.joined(person) == Some(found.enrolled)
+                    && person.at == found.enrolled
             }
             (Deposit::Machine { key, .. }, Owner::Agent(_, person)) => {
                 found.key == key.as_bytes() && *person == self.invitation.person
@@ -177,9 +180,23 @@ impl Presentation {
         if !asked {
             return Err(Error::Misnamed);
         }
-        open(ledger)?;
-        Ok(Some(found.owner.clone()))
+        if found.revoked.is_some() {
+            return Err(Error::Revoked);
+        }
+        if !ledger.settled() {
+            return Err(Error::Unsettled);
+        }
+        Ok(Some(Entered { owner: found.owner.clone(), code_replaced }))
     }
+}
+
+/// The newcomer is in.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Entered {
+    pub owner: Owner,
+    /// The recovery code of the person is no longer the one of the deposit. Ask them whether they
+    /// replaced it.
+    pub code_replaced: bool,
 }
 
 /// Closes the log of a deposit, once the newcomer `entered`. It may be done again.
@@ -187,11 +204,6 @@ pub fn close(t: &impl Transport, device: &DeviceId, log: &LogId) -> Result<(), E
     relay::connect(t, device)?;
     relay::exchange(t, "DELETE", &format!("/v0/logs/{log}"), None, 204)?;
     Ok(())
-}
-
-/// Between the lines of an earlier directory, a new one would spoil the restore.
-fn open(ledger: &Ledger) -> Result<(), Error> {
-    if ledger.settled() { Ok(()) } else { Err(Error::Unsettled) }
 }
 
 /// The side of the host: what a newcomer deposited, as it was read.
@@ -222,10 +234,13 @@ impl Opened {
         &self.deposit
     }
 
-    /// What to compare aloud, with the invitation as it was sent. Between two people, sign nothing
-    /// before they agree.
-    pub fn call_code(&self, sent: &Invitation) -> String {
-        call_code(sent, &self.digest)
+    /// What to compare aloud, with the invitation that this device kept when it sent it. Between
+    /// two people, sign nothing before they agree. `ledger` is the directory of the host.
+    pub fn call_code(&self, sent: &Invitation, ledger: &Ledger) -> Result<String, Error> {
+        if sent.organisation != *ledger.organisation() {
+            return Err(Error::OtherInvitation);
+        }
+        Ok(call_code(sent, &self.digest))
     }
 
     /// The line that lets this person in, to give to `enrol::post`.
@@ -242,7 +257,6 @@ impl Opened {
         if organisation.0.key.fingerprint() != *ledger.organisation() {
             return Err(Error::OtherPaper);
         }
-        open(ledger)?;
         let (day, authority) = (key(day)?, key(authority)?);
         let own = Own {
             device: device.clone(),
@@ -253,7 +267,7 @@ impl Opened {
         let statement = Statement::Person { person: person.clone(), own, recovery: *recovery };
         let line = Line { statement, by: vec![Signer::Organisation] };
         let by = [By::Organisation(organisation)];
-        ledger.post(&AwsLc, poster, &line, &[&day, &authority], &by).map_err(Error::Unsigned)
+        ledger.post(&AwsLc, poster, &line, &[&day, &authority], &by).map_err(Error::unsigned)
     }
 
     /// The line that lets this machine run an agent of `person`, signed by one of their devices.
@@ -267,7 +281,6 @@ impl Opened {
         let Deposit::Machine { device, key: day } = &self.deposit else {
             return Err(Error::Person);
         };
-        open(ledger)?;
         let day = key(day)?;
         let statement = Statement::Agent {
             agent: agent.clone(),
@@ -276,6 +289,6 @@ impl Opened {
             key: day.fingerprint(),
         };
         let line = Line { statement, by: vec![Signer::Device(by.id.clone())] };
-        ledger.post(&AwsLc, &by.id, &line, &[&day], &[By::Device(by)]).map_err(Error::Unsigned)
+        ledger.post(&AwsLc, &by.id, &line, &[&day], &[By::Device(by)]).map_err(Error::unsigned)
     }
 }

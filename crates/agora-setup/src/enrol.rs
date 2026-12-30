@@ -4,8 +4,9 @@ use crate::relay;
 use agora_awslc::AwsLc;
 use agora_client::{Error as Client, Transport};
 use agora_contract::{
+    directory::{Checkpoint, Rejected},
     frame::Point,
-    ids::{DeviceId, Digest, EntryNumber, LogId},
+    ids::{DeviceId, Digest, EntryNumber, LogId, Number},
     relay::{Append, Appended, Chain, Code, Position},
 };
 use agora_core::directory::{self, Ledger, Sight};
@@ -26,11 +27,12 @@ pub enum Error {
     Emptied,
     /// The relay shows less of the directory than this device has read.
     Less,
-    /// The relay shows another directory than the one this device has read.
-    Another,
+    /// The relay shows another directory than the one this device has read. This is what it shows:
+    /// compare it with the mark.
+    Another(Checkpoint),
     /// The relay keeps its directory in another log.
     Moved,
-    /// The line was signed for another directory. It was not sent.
+    /// The line was signed for another directory, and is not in this one.
     Elsewhere,
     /// The relay took the line, and does not show the directory that far yet.
     Late,
@@ -42,14 +44,20 @@ pub enum Error {
     Unsigned(directory::Error),
     /// The directory is not open: it has no first line, or it is being restored.
     Unsettled,
+    /// The directory holds something, and no first line of this organisation.
+    Stranger,
     /// The key is not the one of this organisation.
     OtherPaper,
+    /// The invitation is not one that this host sent: it names another organisation.
+    OtherInvitation,
     /// Nothing is deposited yet.
     Empty,
     /// The keys at the relay are not those of the line that a person sent.
     Swapped,
     /// A line of the directory names this device, and is not the one that was asked for.
     Misnamed,
+    /// This device came in as it asked, and was revoked since.
+    Revoked,
     /// What was deposited is not the keys of a device.
     Deposit,
     /// The deposit names another device than the one that sends it.
@@ -65,7 +73,14 @@ pub enum Error {
 fn words(why: &Client) -> String {
     match why {
         Client::Refused(refusal) => format!("{:?}", refusal.error_code),
-        Client::Version(_) => "Version".into(),
+        Client::Version(spoken) => {
+            let number = |version: &&String| {
+                let number = version.strip_prefix("agora.relay/").unwrap_or_default();
+                (1..=4).contains(&number.len()) && number.bytes().all(|b| b.is_ascii_digit())
+            };
+            let known: Vec<_> = spoken.iter().filter(number).map(String::as_str).collect();
+            format!("Version, {}", known.join(", "))
+        }
         why => format!("{why:?}"),
     }
 }
@@ -76,21 +91,28 @@ impl fmt::Display for Error {
             Self::Relay(why) => {
                 return write!(f, "the relay does not do what is asked: {}", words(why));
             }
+            Self::Another(now) => {
+                let Checkpoint { lines, digest } = now;
+                let lines = lines.get();
+                return write!(f, "the relay shows another directory: {lines} lines, {digest}");
+            }
             Self::Worthless(why) => return write!(f, "the line was sent, but {why}"),
             Self::Unsigned(why) => return write!(f, "nothing was signed: {why}"),
             Self::Unsteady => "the relay never says twice the same: try again",
             Self::Emptied => "the relay has lost a part of what it kept",
             Self::Less => "the relay shows less of the directory than before",
-            Self::Another => "the relay shows another directory than before",
             Self::Moved => "the directory of this relay is not the one that this device follows",
-            Self::Elsewhere => "this line was signed for another directory: it was not sent",
+            Self::Elsewhere => "this line was signed for another directory, and is not in this one",
             Self::Late => "the relay took the line and does not show it yet: try again",
             Self::Hidden => "the relay took the line and shows something else in its place",
             Self::Unsettled => "the directory is not open: nobody comes in for now",
+            Self::Stranger => "this directory is not the one of this organisation",
             Self::OtherPaper => "this is the paper of another organisation",
+            Self::OtherInvitation => "this is not the invitation that you sent",
             Self::Empty => "nothing is deposited yet: try again",
             Self::Swapped => "the keys at the relay are not those of this line: accept nobody",
             Self::Misnamed => "someone else had this device written in the directory: stop here",
+            Self::Revoked => "this device came in, and was revoked since: ask who invited you",
             Self::Deposit => "what was deposited is not the keys of a device",
             Self::OtherDevice => "these are the keys of another device than this one",
             Self::Machine => "this line comes from the machine of an agent, not from a person",
@@ -102,6 +124,13 @@ impl fmt::Display for Error {
 impl std::error::Error for Error {}
 
 impl Error {
+    pub(crate) fn unsigned(why: directory::Error) -> Self {
+        match why {
+            directory::Error::Line(Rejected::Early) => Self::Unsettled,
+            why => Self::Unsigned(why),
+        }
+    }
+
     /// Whether the same call may pass later as it is. The others need someone to do something
     /// first.
     pub fn may_pass(&self) -> bool {
@@ -110,7 +139,7 @@ impl Error {
             Self::Relay(Client::Refused(why)) => {
                 matches!(why.error_code, Code::RateExceeded | Code::Draining)
             }
-            Self::Unsteady | Self::Less | Self::Late | Self::Empty => true,
+            Self::Unsteady | Self::Less | Self::Late | Self::Empty | Self::Unsettled => true,
             _ => false,
         }
     }
@@ -126,16 +155,20 @@ impl Error {
             Self::Unsteady => "le relais ne dit jamais deux fois la même chose : réessaie".into(),
             Self::Emptied => "le relais a perdu une partie de ce qu'il gardait".into(),
             Self::Less => "le relais montre moins de l'annuaire qu'avant".into(),
-            Self::Another => "le relais montre un autre annuaire qu'avant".into(),
+            Self::Another(Checkpoint { lines, digest }) => {
+                format!("le relais montre un autre annuaire : {} lignes, {digest}", lines.get())
+            }
             Self::Moved => "l'annuaire de ce relais n'est pas celui que suit cet appareil".into(),
             Self::Elsewhere => {
-                "cette ligne a été signée pour un autre annuaire : elle n'est pas partie".into()
+                "cette ligne a été signée pour un autre annuaire, et n'est pas dans celui-ci".into()
             }
             Self::Late => "le relais a pris la ligne et ne la montre pas encore : réessaie".into(),
             Self::Hidden => "le relais a pris la ligne et montre autre chose à sa place".into(),
             Self::Unsettled => {
                 "l'annuaire n'est pas ouvert : personne n'entre pour l'instant".into()
             }
+            Self::Stranger => "cet annuaire n'est pas celui de cette organisation".into(),
+            Self::OtherInvitation => "ceci n'est pas l'invitation que tu as envoyée".into(),
             Self::OtherPaper => "ceci est la feuille d'une autre organisation".into(),
             Self::Empty => "rien n'est encore déposé : réessaie".into(),
             Self::Swapped => {
@@ -144,6 +177,9 @@ impl Error {
             Self::Misnamed => {
                 "quelqu'un d'autre a fait inscrire cet appareil dans l'annuaire : arrête-toi là"
                     .into()
+            }
+            Self::Revoked => {
+                "cet appareil est entré, puis il a été révoqué : demande à qui t'a invité".into()
             }
             Self::Deposit => "ce qui a été déposé n'est pas les clés d'un appareil".into(),
             Self::OtherDevice => "ces clés sont celles d'un autre appareil que celui-ci".into(),
@@ -170,18 +206,33 @@ pub struct Mark {
     organisation: Digest,
     log: LogId,
     position: Position,
+    /// How many lines counted, and their digest: the same after a restore, in another log.
+    lines: Number,
+    digest: Digest,
 }
 
 impl Mark {
-    /// For a device that has read nothing yet. Both come from a person.
+    /// For a device that has read nothing yet, and for the one in charge of a restore. Both come
+    /// from a person.
     pub fn new(organisation: Digest, log: LogId) -> Self {
-        let position = Chain::start(&log).position();
-        Self { organisation, log, position }
+        Self::of(&Ledger::new(organisation, log))
+    }
+
+    /// For the log where the relay was restored. The lines that this device has read have to be
+    /// there.
+    pub fn moved(&self, log: LogId) -> Self {
+        Self { position: Chain::start(&log).position(), log, ..self.clone() }
+    }
+
+    /// What two people compare: how many lines counted, and their digest.
+    pub fn read(&self) -> Checkpoint {
+        Checkpoint { lines: self.lines, digest: self.digest }
     }
 
     fn of(ledger: &Ledger) -> Self {
         let (organisation, log) = (*ledger.organisation(), ledger.log().clone());
-        Self { organisation, log, position: ledger.position() }
+        let Checkpoint { lines, digest } = ledger.checkpoint();
+        Self { organisation, log, position: ledger.position(), lines, digest }
     }
 }
 
@@ -216,7 +267,9 @@ pub fn post(
             Some(_) => {}
             None => {
                 if !signed_for(&ledger, line.cites) {
-                    return Err(Error::Elsewhere);
+                    // The one in charge of the restore may still post it.
+                    let open = ledger.settled();
+                    return Err(if open { Error::Elsewhere } else { Error::Unsettled });
                 }
                 let path = format!("/v0/logs/{}/entries", mark.log);
                 taken = Some(relay::post::<Appended>(t, &path, line)?.number);
@@ -231,6 +284,9 @@ pub fn post(
 pub fn follow(t: &impl Transport, device: &DeviceId, mark: &Mark) -> Result<(Ledger, Mark), Error> {
     same_log(t, device, mark)?;
     let (ledger, _) = read(t, mark, None)?;
+    if ledger.position().number > Number::default() && !ledger.settled() && !ledger.restoring() {
+        return Err(Error::Stranger);
+    }
     let mark = Mark::of(&ledger);
     Ok((ledger, mark))
 }
@@ -260,13 +316,11 @@ fn read(
     line: Option<(&DeviceId, &Append)>,
 ) -> Result<(Ledger, Fate), Error> {
     let mut ledger = Ledger::new(mark.organisation, mark.log.clone());
-    let mut fate: Fate = None;
+    let (mut fate, mut same): (Fate, bool) = (None, true);
     relay::walk(t, &mark.log, |entry| {
         let read = ledger.read(&entry, &AwsLc).map(|_| ());
         let position = ledger.position();
-        if position.number == mark.position.number && position != mark.position {
-            return Err(Error::Another);
-        }
+        same &= position.number != mark.position.number || position == mark.position;
         if let Some((device, line)) = line {
             // After a restore, another device posts the lines that counted.
             let counts = read.is_ok() && entry.payload == line.payload;
@@ -282,7 +336,11 @@ fn read(
         }
         Ok(ControlFlow::Continue(()))
     })?;
-    if ledger.position().number < mark.position.number {
+    let digest = ledger.digest_after(mark.lines);
+    if !same || digest.is_some_and(|digest| digest != mark.digest) {
+        return Err(Error::Another(ledger.checkpoint()));
+    }
+    if ledger.position().number < mark.position.number || digest.is_none() {
         return Err(Error::Less);
     }
     Ok((ledger, fate))

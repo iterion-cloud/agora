@@ -88,9 +88,33 @@ fn a_line_cut_anywhere_or_with_more_is_refused() {
         assert_eq!(Invitation::read(&INVITE[..end]), Err(Misread::Damaged), "{end}");
     }
     assert_eq!(Invitation::read(&format!("{INVITE} merci")), Err(Misread::Damaged));
-    // The reason is the one of the line, not of the words before it.
-    let after_words = format!("Colle la ligne agora-invite: ci-dessous.\n{INVITE} merci");
-    assert_eq!(Invitation::read(&after_words), Err(Misread::Damaged));
+    // The reason is the one of the line, not of the words around it.
+    for text in [
+        format!("Colle la ligne agora-invite: ci-dessous.\n{INVITE} merci"),
+        format!("{}\n(c'est la ligne agora-invite: complète)", &INVITE[..200]),
+    ] {
+        assert_eq!(Invitation::read(&text), Err(Misread::Damaged), "{text}");
+    }
+}
+
+/// Someone else wrote in the same conversation.
+#[test]
+fn of_two_lines_that_differ_none_is_taken() {
+    let other = Invitation { account: "compte-9".try_into().unwrap(), ..invitation() }.write();
+    for text in [
+        format!("{INVITE}\n{other}"),
+        format!("{INVITE} merci\n{other}"),
+        format!("{other}\n{INVITE} merci"),
+        format!("{}\n{other}", &INVITE[..300]),
+        format!("{INVITE}\n{other}\n{INVITE}"),
+    ] {
+        assert_eq!(Invitation::read(&text), Err(Misread::Several), "{text}");
+    }
+    let mine = Request { log: "f".repeat(32).try_into().unwrap(), ..request() }.write();
+    assert_eq!(Request::read(&format!("{REQUEST} ok\n{mine}")), Err(Misread::Several));
+    // The same one twice, and the line of the other sort.
+    let twice = format!("« {INVITE} »\n{}\n{REQUEST}", INVITE.to_uppercase());
+    assert_eq!(Invitation::read(&twice), Ok(invitation()));
 }
 
 #[test]

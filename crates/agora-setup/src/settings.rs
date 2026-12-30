@@ -110,6 +110,8 @@ pub enum Error {
     /// This field does not hold what it should.
     Wrong(&'static str, String),
     Unknown(String),
+    /// The settings of this other device are there. Nothing else names its vault.
+    Taken(DeviceId),
 }
 
 impl fmt::Display for Error {
@@ -129,6 +131,7 @@ impl fmt::Display for Error {
             Self::Missing(name) => write!(f, "{NAME} lacks `{name}`"),
             Self::Wrong(name, why) => write!(f, "`{name}` of {NAME} is wrong: {why}"),
             Self::Unknown(name) => write!(f, "{NAME} has an unknown field: {name:?}"),
+            Self::Taken(device) => write!(f, "{NAME} is there for another device: {device}"),
         }
     }
 }
@@ -147,6 +150,7 @@ impl Settings {
             Error::Io(e) if e.kind() == ErrorKind::NotFound => Error::Absent,
             e => e,
         };
+        let folder = &plain(folder);
         private(folder, Metadata::is_dir).map_err(absent)?;
         let path = folder.join(NAME);
         private(&path, Metadata::is_file).map_err(absent)?;
@@ -185,10 +189,17 @@ impl Settings {
 
     /// Puts the settings in this folder, which is made when it is not there. Whoever reads finds
     /// the old ones or the new ones, whole. One program writes at a time: the one that holds the
-    /// vault. After an error, write again: the new ones may be in place and not last.
+    /// vault. After an error of the disk, write again: the new ones may be in place and not last.
+    ///
+    /// Those of another device stay, and those that cannot be read.
     pub fn write(&self, folder: &Path) -> Result<(), Error> {
+        let folder = &plain(folder);
         DirBuilder::new().recursive(true).mode(0o700).create(folder)?;
-        private(folder, Metadata::is_dir)?;
+        match Self::read(folder) {
+            Ok(there) if there.device != self.device => return Err(Error::Taken(there.device)),
+            Ok(_) | Err(Error::Absent) => (),
+            Err(why) => return Err(why),
+        }
         let place = File::open(folder)?;
         let mut fields = serde_json::to_value(self).map_err(|e| Error::Json(e.to_string()))?;
         fields["format"] = FORMAT.into();
@@ -226,6 +237,11 @@ fn take<T: DeserializeOwned + Serialize>(
     } else {
         Err(Error::Wrong(name, "another spelling".into()))
     }
+}
+
+/// Without a slash or a dot at the end, which would lead through a link.
+fn plain(folder: &Path) -> PathBuf {
+    folder.components().collect()
 }
 
 /// The rule of the folder of the daemon, for a folder and for a file.

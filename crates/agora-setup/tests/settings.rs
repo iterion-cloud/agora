@@ -189,6 +189,27 @@ fn a_link_is_not_the_folder_of_a_device() {
     assert!(matches!(settings().write(&link), Err(Error::Open(path)) if path == link));
     let file = folder.path().join("setup.json");
     assert!(matches!(Settings::read(&file), Err(Error::Open(path)) if path == file));
+    // The system would go through the link.
+    for end in ["agora/", "agora/."] {
+        let through = elsewhere.path().join(end);
+        assert!(matches!(Settings::read(&through), Err(Error::Open(path)) if path == link));
+        assert!(matches!(settings().write(&through), Err(Error::Open(path)) if path == link));
+    }
+}
+
+#[test]
+fn the_settings_of_another_device_stay() {
+    let folder = folder(&document().to_string());
+    let device = "ffffffffffffffffffffffffffffffff".try_into().unwrap();
+    let other = Settings { device, ..settings() };
+    let why = other.write(folder.path());
+    assert!(matches!(&why, Err(Error::Taken(there)) if *there == settings().device), "{why:?}");
+    assert_eq!(Settings::read(folder.path()).unwrap(), settings());
+    // Nor is a file replaced that says nothing of its device.
+    let path = folder.path().join("setup.json");
+    fs::write(&path, "{").unwrap();
+    assert!(matches!(settings().write(folder.path()), Err(Error::Json(_))));
+    assert_eq!(fs::read_to_string(&path).unwrap(), "{");
 }
 
 #[test]
