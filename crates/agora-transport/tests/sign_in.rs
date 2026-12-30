@@ -9,7 +9,7 @@ use server::{Reply, Seen, Server, TOKEN, reply};
 use std::{
     io::{Read, Write},
     net::TcpStream,
-    thread::scope,
+    thread::{scope, sleep},
     time::{Duration, Instant},
 };
 
@@ -75,8 +75,16 @@ fn a_pasted_code_and_the_secret_give_a_token() {
 
 /// What a browser gets for this address of the door.
 fn visit(port: &str, target: &str) -> String {
+    hear(knock(port, target))
+}
+fn knock(port: &str, target: &str) -> TcpStream {
     let mut tcp = TcpStream::connect(format!("127.0.0.1:{port}")).unwrap();
-    write!(tcp, "GET {target} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n").unwrap();
+    // Another program left a cookie on this machine, with a letter that is not UTF-8.
+    write!(tcp, "GET {target} HTTP/1.1\r\nHost: 127.0.0.1\r\nCookie: name=L").unwrap();
+    tcp.write_all(b"\xe9a\r\n\r\n").unwrap();
+    tcp
+}
+fn hear(mut tcp: TcpStream) -> String {
     tcp.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
     let mut answer = String::new();
     tcp.read_to_string(&mut answer).unwrap();
@@ -123,6 +131,55 @@ fn the_browser_brings_the_code_to_the_door() {
         approval.redeem(&code).unwrap();
         assert!(String::from_utf8_lossy(&server.seen()[0].body).contains(CODE));
     });
+}
+
+/// Everyone knocks before the door listens, so that their order is known. It keeps 64 of them.
+#[test]
+fn nobody_at_the_door_keeps_the_owner_out() {
+    let server = Server::start(give);
+    let sign_in = sign_in(&server);
+    let anyone = |port: &str| TcpStream::connect(format!("127.0.0.1:{port}")).unwrap();
+    // Those who came first and left do not make the owner wait, and those who come later do not
+    // push them out.
+    for (before, after) in [(120, 0), (0, 70)] {
+        let (door, port, state) = at_the_door(&sign_in);
+        (0..before).for_each(|_| drop(anyone(&port)));
+        let owner = knock(&port, &format!("/?code={CODE}&state={state}"));
+        let _others: Vec<_> = (0..after).map(|_| anyone(&port)).collect();
+        let start = Instant::now();
+        door.wait(soon(5), "Done.").unwrap();
+        assert!(start.elapsed() < Duration::from_secs(2), "{:?}", start.elapsed());
+        assert!(hear(owner).starts_with("HTTP/1.1 200"));
+    }
+    let (door, port, _) = at_the_door(&sign_in);
+    scope(|scope| {
+        scope.spawn(|| door.wait(soon(9), "Done."));
+        let mut silent = TcpStream::connect(format!("127.0.0.1:{port}")).unwrap();
+        let start = Instant::now();
+        assert_eq!(silent.read(&mut [0]).unwrap_or(0), 0);
+        assert!((4..8).contains(&start.elapsed().as_secs()), "{:?}", start.elapsed());
+    });
+}
+
+/// The head of a browser may come in two parts, cut inside the empty line that ends it.
+#[test]
+fn a_head_cut_near_its_end_opens_the_door() {
+    let server = Server::start(give);
+    let sign_in = sign_in(&server);
+    for left in 1..4 {
+        let (door, port, state) = at_the_door(&sign_in);
+        let head = format!("GET /?code={CODE}&state={state} HTTP/1.1\r\nHost: a\r\n\r\n");
+        let (start, end) = head.split_at(head.len() - left);
+        scope(|scope| {
+            let waiting = scope.spawn(|| door.wait(soon(4), "ok"));
+            let mut tcp = TcpStream::connect(format!("127.0.0.1:{port}")).unwrap();
+            tcp.write_all(start.as_bytes()).unwrap();
+            // The door looks every 20 ms.
+            sleep(Duration::from_millis(200));
+            tcp.write_all(end.as_bytes()).unwrap();
+            assert!(waiting.join().unwrap().is_ok(), "{left} bytes come later");
+        });
+    }
 }
 
 /// The page of a first request stays open in a tab, and the browser brings the cookies that
