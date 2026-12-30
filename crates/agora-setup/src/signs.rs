@@ -1,5 +1,6 @@
 //! Bytes as signs that a person can copy: base 32, five bits each, the first bits first.
 
+pub(crate) const GROUP: usize = 4;
 /// Digits and capitals, without I, L, O and U.
 const SIGNS: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 
@@ -12,6 +13,16 @@ pub(crate) fn write(bytes: &[u8]) -> impl Iterator<Item = char> {
         });
         char::from(SIGNS[usize::from(value)])
     })
+}
+
+/// Groups of four signs, with a dash between them.
+pub(crate) fn groups(bytes: &[u8], out: &mut String) {
+    for (place, sign) in write(bytes).enumerate() {
+        if place > 0 && place % GROUP == 0 {
+            out.push('-');
+        }
+        out.push(sign);
+    }
 }
 
 /// A sign that no writing here has, after this many good ones.
@@ -41,7 +52,13 @@ pub(crate) fn read(text: &str, out: &mut [u8]) -> Result<usize, Foreign> {
     Ok(count)
 }
 
+/// What does not show, or shows as a space.
+pub(crate) fn blank(c: char) -> bool {
+    let slipped_in = matches!(c, '\u{ad}' | '\u{200b}'..='\u{200d}' | '\u{2060}' | '\u{feff}');
+    c.is_whitespace() || slipped_in
+}
+
 fn gap(c: char) -> bool {
     // The dashes are the ones that a word processor puts in place of the plain one.
-    c.is_whitespace() || matches!(c, '-' | '\u{2010}'..='\u{2015}' | '\u{2212}')
+    blank(c) || matches!(c, '-' | '\u{2010}'..='\u{2015}' | '\u{2212}')
 }

@@ -132,6 +132,7 @@ name = "agora-setup"
 version = "0.0.0"
 dependencies = [
  "agora-awslc",
+ "agora-client",
  "agora-conformance",
  "agora-contract",
  "agora-core",

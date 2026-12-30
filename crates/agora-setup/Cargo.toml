@@ -1,8 +1,9 @@
 [package]
 name = "agora-setup"
-description = "What brings a person and their devices in: the codes on paper and the settings of a device."
+description = "What brings a person and their devices in: the codes on paper, the settings of a device, and the enrolment."
 edition.workspace = true
-rust-version.workspace = true
+# The one of `agora-client`.
+rust-version = "1.89"
 license.workspace = true
 repository.workspace = true
 publish.workspace = true
@@ -10,6 +11,7 @@ version.workspace = true
 
 [dependencies]
 agora-awslc = { path = "../agora-awslc" }
+agora-client = { path = "../agora-client" }
 agora-contract = { path = "../agora-contract" }
 agora-core = { path = "../agora-core" }
 openmls_traits = { workspace = true }

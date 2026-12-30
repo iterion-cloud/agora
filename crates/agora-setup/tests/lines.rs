@@ -1,0 +1,104 @@
+//! The lines that people paste: read whole, or refused with a reason they can act on.
+
+use agora_setup::lines::{Invitation, Misread, Request};
+
+/// Written by another program.
+const INVITE: &str = "agora-invite:0fch74sbcc5wj4eh2d1t78w3k78qjywk5dhgpjwsecnw62vbgdhjjwvvjcwqp2svfe9gj4b12dxs6erbed5sp2x39dxq24eh26ngkar9nc4tp2db16ngkar9nc4tp2db16ngkar9nc4tp2db16ngkar9nc4tp2db16ngkar9nc4tp2db16ngkar9nc4tp2db16ngkar9nc4tp2db16ngkar9nc4tp2db16ngkar9nc4tp2db16ngkar9nc4h2r8k4d5s6arvmdxs7j8ht49k6as33c9gkje1q6rtk8csj64r6csb4cdh62e9r6wv3ad1k68rk08hc49gp6rvfenq788ht49hpyvbgehjjtc92fq8y3c8az8";
+const REQUEST: &str = "agora-request:0fch6rvv748x24c1h68sk8d9p6ww3jrb2cdj6ashg64s36d1n6rvkgeb1c9hp8sb648p24s35e1qq6tbm48x24rskccsp6cv36dhk6rskccsp6cv36dhk6rskccsp6cv36dhk6rskccsp6cv36dhk6rskccsp6cv36dhk6rskccsp6cv36dhk6rskccsp6cv36dhk6rskccsp6cv36dhk6rskccsp6cv36dhk6rskccsp6cs2fq8csfy13g";
+
+fn invitation() -> Invitation {
+    Invitation {
+        relay: "https://relais.example.org/agora".to_owned().try_into().unwrap(),
+        organisation: "5a".repeat(48).try_into().unwrap(),
+        directory: "fedcba9876543210fedcba9876543210".try_into().unwrap(),
+        account: "compte-1".try_into().unwrap(),
+    }
+}
+
+fn request() -> Request {
+    Request {
+        log: "0123456789abcdef0123456789abcdef".try_into().unwrap(),
+        deposit: "c3".repeat(48).try_into().unwrap(),
+    }
+}
+
+#[test]
+fn both_lines_are_written_as_the_page_says() {
+    assert_eq!(invitation().write(), INVITE);
+    assert_eq!(request().write(), REQUEST);
+}
+
+#[test]
+fn a_line_is_read_as_people_paste_it() {
+    let wrapped: String = INVITE
+        .chars()
+        .enumerate()
+        .flat_map(|(i, c)| [(i % 40 == 7).then_some('\n'), Some(c)])
+        .flatten()
+        .collect();
+    for pasted in [
+        INVITE.to_owned(),
+        wrapped,
+        INVITE.to_uppercase(),
+        format!("  {INVITE}\r\n"),
+        format!("Bonjour, voici la ligne : « {INVITE} »."),
+        format!("agora enroll '{INVITE}'"),
+        // What messengers slip in a long word.
+        format!("{}\u{200b}{}\u{ad}{}", &INVITE[..9], &INVITE[9..80], &INVITE[80..]),
+    ] {
+        assert_eq!(Invitation::read(&pasted), Ok(invitation()), "{pasted}");
+    }
+    // Each size fills the last sign another way.
+    for length in 1..=10 {
+        let account = "a".repeat(length).try_into().unwrap();
+        let other = Invitation { account, ..invitation() };
+        assert_eq!(Invitation::read(&other.write()), Ok(other));
+    }
+}
+
+/// The line is a fixed one: the check lets one wrong line in a million million pass.
+#[test]
+fn each_changed_sign_is_refused() {
+    for line in [INVITE, REQUEST] {
+        let from = line.find(':').unwrap() + 2;
+        for place in from..line.len() {
+            for sign in "0123456789abcdefghjkmnpqrstvwxyz".chars() {
+                let mut changed = line.to_owned();
+                changed.replace_range(place..=place, &sign.to_string());
+                if changed != line {
+                    let read = Invitation::read(&changed).map(|_| ());
+                    let read =
+                        if line == INVITE { read } else { Request::read(&changed).map(|_| ()) };
+                    assert_eq!(read, Err(Misread::Damaged), "{changed}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_line_cut_anywhere_or_with_more_is_refused() {
+    let from = INVITE.find(':').unwrap() + 1;
+    for end in from..INVITE.len() {
+        assert_eq!(Invitation::read(&INVITE[..end]), Err(Misread::Damaged), "{end}");
+    }
+    assert_eq!(Invitation::read(&format!("{INVITE} merci")), Err(Misread::Damaged));
+    assert_eq!(Invitation::read(&format!("{INVITE}{INVITE}")), Err(Misread::Damaged));
+}
+
+#[test]
+fn the_wrong_line_is_named() {
+    assert_eq!(Invitation::read(REQUEST), Err(Misread::Request));
+    assert_eq!(Request::read(INVITE), Err(Misread::Invitation));
+    assert_eq!(Invitation::read(""), Err(Misread::Absent));
+    assert_eq!(Invitation::read("https://relais.example.org"), Err(Misread::Absent));
+    let later = INVITE.replacen(":0", ":1", 1);
+    assert_eq!(Invitation::read(&later), Err(Misread::Version));
+    // The name is in the check: one line does not pass for the other under its name.
+    let renamed = invitation().write().replacen("invite", "request", 1);
+    assert_eq!(Request::read(&renamed), Err(Misread::Damaged));
+    assert_eq!(
+        Misread::Damaged.french(),
+        "cette ligne est incomplète ou a été modifiée : copie-la de nouveau en entier"
+    );
+}

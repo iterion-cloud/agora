@@ -1,7 +1,11 @@
-//! What brings a person and their devices in: the codes they write on paper, and the
-//! settings of a device. See `docs/setup.md`.
+//! What brings a person and their devices in: the codes they write on paper, the settings of
+//! a device, and what goes through the relay and by hand. See `docs/setup.md`.
 #![cfg(unix)]
+pub mod deposit;
+pub mod enrol;
+pub mod lines;
 pub mod paper;
+pub mod relay;
 pub mod settings;
 mod signs;
 

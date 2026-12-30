@@ -1,6 +1,6 @@
 //! A private key on paper: 14 groups of 4 signs.
 
-use crate::signs::{self, Foreign};
+use crate::signs::{self, Foreign, GROUP};
 use agora_awslc::AwsLc;
 use agora_contract::Fields;
 use agora_core::keys::{SEED_BYTES, Seed};
@@ -9,7 +9,6 @@ use std::fmt;
 use zeroize::Zeroizing;
 
 const SIGNS: usize = 56;
-const GROUP: usize = 4;
 const CHECK_BYTES: usize = 3;
 /// They fill the 56 signs to the last bit.
 const BYTES: usize = SEED_BYTES + CHECK_BYTES;
@@ -105,12 +104,7 @@ pub fn write(kind: Kind, seed: &Seed) -> Zeroizing<String> {
     bytes[..SEED_BYTES].copy_from_slice(seed.as_bytes());
     bytes[SEED_BYTES..].copy_from_slice(&kind.check(seed.as_bytes()));
     let mut text = Zeroizing::new(String::with_capacity(SIGNS + SIGNS / GROUP - 1));
-    for (place, sign) in signs::write(&bytes[..]).enumerate() {
-        if place > 0 && place % GROUP == 0 {
-            text.push('-');
-        }
-        text.push(sign);
-    }
+    signs::groups(&bytes[..], &mut text);
     text
 }
 
