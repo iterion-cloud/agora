@@ -30,7 +30,7 @@ A write goes to a new file, `vault.next`, which is synced, renamed to `vault`, a
 
 The way is written in the header. `Vault::way_of` reads it, so that you know what to ask for. **There is no fallback**: when the way fails, the vault stays closed.
 
-**Nothing proves the way before the vault opens.** Whoever can change one byte of the file can make your program ask for a passphrase that never existed. Remember the way you chose, outside the file, and refuse another one. During a `rekey` that changes it, remember both.
+**Nothing proves the way before the vault opens.** Whoever can change one byte of the file can make your program ask for a passphrase that never existed. Remember the way you chose, outside the file, and refuse another one. During a `rekey` that changes it, remember both, **and when `rekey` answers an error, keep both keys until the vault has opened again**.
 
 | Way | What opens it | Protects against | Does not protect against |
 |---|---|---|---|
@@ -67,6 +67,7 @@ On Linux the label is `Agora vault` and these 8 digits. On macOS the item is nam
 - **Give each vault a name that no other one has**, such as the identifier of its device, and give the same one each time. It keeps another vault from being opened in its place. It is not stored.
 - **Ask for the passphrase yourself**, and judge whether it is good enough. The crate refuses only an empty one. It takes bytes: normalise the text the same way each time.
 - **Read the given key yourself**, from `$CREDENTIALS_DIRECTORY` for instance, and make it with a random generator. It is not a place for a passphrase.
+- **Put a copy back only when no program has the vault open.** A `rekey` that waits for the keyring would take its place, and answer `Ok`.
 - **Wipe your own copies** of what you give. What comes back wipes itself when dropped.
 - **Do not call it from an asynchronous task.** Every call blocks, for a disk, for Argon2id or for the keyring. Use a thread for blocking work.
 - **Expect to wait for the keyring.** On Linux each exchange with it, connection included, ends within 30 seconds, and a `create` or a `rekey` makes several. The directory stays locked meanwhile. On macOS a dialog waits for the person.

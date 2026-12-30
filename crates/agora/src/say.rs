@@ -10,7 +10,7 @@ use std::{
 };
 
 /// What a pipe with any room left takes at once.
-const ROOM: usize = 4096;
+const ROOM: usize = nix::libc::PIPE_BUF;
 
 static BUSY: AtomicBool = AtomicBool::new(false);
 

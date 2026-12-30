@@ -69,13 +69,13 @@ const CANDIDATES: [(&str, &str, Filter); 5] = [
     (
         "assignment",
         // Between the word and its value, what JSON, Markdown and French put there. A count
-        // of `jetons`, the end of `vehicle` or of `Oracle` announce no secret. The `m` ends a
-        // colour that a terminal left.
+        // of `jetons`, the end of `vehicle` or of `Oracle` announce no secret. The `m` and the
+        // `K` end a colour that a terminal left, and `\n` a line inside a quoted text.
         concat!(
             r"(?i)(?:passw(?:or)?ds?|pwd|passphrase|mots?[ _-]?de[ _-]?passe|mdp|token",
-            r"|secret(?:[ _-]?key)?",
+            r"|secret(?:[ _-]?keys?)?",
             r"|jeton(?:s?[ _-](?:d.{1,6})?(?:acc(?:\xc3[\xa8\x88]|e)s|api|session))?",
-            r"|(?:cl\xc3[\xa9\x89]|(?:\b|[_m])clef?)s?[ _-](?:d.{1,6})?(?:api|secr(?:\xc3[\xa8\x88]|e)tes?",
+            r"|(?:cl\xc3[\xa9\x89]|(?:\b|[_mk]|\\[nrt])clef?)s?[ _-](?:d.{1,6})?(?:api|secr(?:\xc3[\xa8\x88]|e)tes?",
             r"|priv(?:\xc3[\xa9\x89]|e)es?|acc(?:\xc3[\xa8\x88]|e)s)",
             r"|(?:api|access|private)[ _-]?(?:keys?|token))",
             r#"(?:[\s"'`*\\]|\xc2[\xa0\xbb]|\xe2\x80[\xaf\x9d\x99])*[:=|]"#,

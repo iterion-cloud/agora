@@ -221,8 +221,10 @@ impl Vault {
         Ok(found)
     }
     /// Open with this key from now on, and no longer with the one of before. The way may
-    /// stay the same. After any error but `OldKeyKept` and `Reopen`, the vault keeps the
-    /// key it had. `Reopen` leaves the old key in the keyring, as `OldKeyKept` does.
+    /// stay the same. After `OldKeyKept` and `Reopen`, the new key opens it, and the old one
+    /// stays in the keyring. After any other error, the vault keeps the key it had, unless the
+    /// disk is on a network, where a file can be in place and the answer an error: keep both
+    /// keys until it has opened again.
     pub fn rekey(&mut self, key: Key) -> Result<(), Error> {
         let entries = self.read()?;
         let lid = install(&mut self.dir, &self.name, key, &entries, self.keyring)?;

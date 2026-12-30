@@ -12,7 +12,7 @@ use fake::{Home, Program, question, until};
 use serde_json::{Value, json};
 use std::{
     fs,
-    io::{BufRead, BufReader, Read, Write},
+    io::{BufRead, BufReader, Read, Write, pipe},
     path::Path,
     process::{Command, Stdio},
     sync::mpsc::{Receiver, channel},
@@ -346,6 +346,38 @@ fn it_goes_on_and_ends_when_nobody_hears_its_errors() {
         });
         assert_eq!(code.unwrap().code(), Some(1));
     }
+}
+
+/// No thread is left to say them, nobody reads, and the pipe has room for one page.
+#[cfg(target_os = "linux")]
+#[test]
+fn its_last_words_do_not_hold_it_back() {
+    let home = Home::new();
+    let daemon = home.listen();
+    let (mut reader, writer) = pipe().unwrap();
+    let mut fill = writer.try_clone().unwrap();
+    let fill = thread::spawn(move || fill.write_all(&[b'x'; 65536]).unwrap());
+    until("a full pipe", || fill.is_finished());
+    reader.read_exact(&mut [0; 4096]).unwrap();
+    let mut command = home.agora(&["watch"]);
+    command.stdout(fs::File::create(home.path().join("lines")).unwrap()).stderr(writer);
+    let mut watch = command.spawn().unwrap();
+    drop(command);
+    let (mut stream, _) = daemon.accept().unwrap();
+    question(&stream);
+    let limited = Command::new("prlimit")
+        .args(["--nproc=1:1", "--pid", &watch.id().to_string()])
+        .status()
+        .unwrap();
+    assert!(limited.success());
+    let refusal = json!({"refused": {"error": "unknown_session", "hint": "é".repeat(10_000)}});
+    stream.write_all(format!("{refusal}\n").as_bytes()).unwrap();
+    until("its end", || watch.try_wait().unwrap().is_some());
+    let mut all = vec![];
+    reader.read_to_end(&mut all).unwrap();
+    let words = String::from_utf8(all).unwrap();
+    let words = words.trim_start_matches('x');
+    assert!(words.len() > 4000 && words.ends_with("é\n"), "{} bytes", words.len());
 }
 
 /// It writes to a file, so no reader leaves, and the shell that started it is gone.

@@ -129,9 +129,11 @@ impl Link {
         if uri.scheme_str() != Some("https") {
             return Err(Invalid("the address starts with https://"));
         }
-        let user = uri.authority().is_none_or(|a| a.as_str().contains('@') || a.host().is_empty());
+        // A name or a number of a machine has at least a letter or a digit.
+        let named = |a: &Authority| a.host().contains(|c: char| c.is_ascii_alphanumeric());
+        let named = uri.authority().is_some_and(|a| named(a) && !a.as_str().contains('@'));
         journal(log::STATIC_MAX_LEVEL)?;
-        if user || address.contains(['?', '#']) {
+        if !named || address.contains(['?', '#']) {
             return Err(Invalid("the address is a server and a path, nothing more"));
         }
         // `http` drops what is neither the name nor the port, and `ureq` goes where the rest says.

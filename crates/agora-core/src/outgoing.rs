@@ -62,8 +62,8 @@ impl std::error::Error for Full {}
 impl Sources {
     /// One message is given to the agent. `had` is the group that it was encrypted
     /// for, and `class` the stricter of the classes that the channel had then and has
-    /// now. Tells whether there is something to save, in the transaction that marks
-    /// the message as read.
+    /// now. Tells whether this call changed something to save, in the transaction that marks
+    /// the message as read. A `reclassify` just before may have changed something too.
     pub fn read(&mut self, channel: &LogId, class: Class, had: &[Owner]) -> Result<bool, Full> {
         let had = people(had);
         if let Some(source) = self.0.get_mut(channel) {
