@@ -14,7 +14,7 @@ Writes use a fresh random nonce, a new owner-only file named `state.next`, file 
 
 ## Sending
 
-`queue` commits the outgoing ratchet and the encrypted request together. `flush_one` sends the oldest request that the relay has not taken. After a lost reply, the next call sends the same request, with the same identifier. Give both the directory as you have last read it, never an older one: it says who must not read this any more. While a [restored](directory.md) directory does not count yet, nothing leaves.
+`queue` commits the outgoing ratchet and the encrypted request together. `flush_one` sends the oldest request that the relay has not taken. After a lost reply, the next call sends the same request, with the same identifier. Give both the directory as you have last read it: it says who must not read this any more. **The client remembers how far it went**, and refuses an older one, as after a restart, until you have read it again. While a [restored](directory.md) directory does not count yet, nothing leaves.
 
 **A request leaves the outbox when the log shows it, byte for byte.** An acknowledgement is only the word of the relay: if the log shows something else under that number, the request is sent again.
 
@@ -25,7 +25,7 @@ Writes use a fresh random nonce, a new owner-only file named `state.next`, file 
 - until `pull` has gone as far as the relay announced, so after an acknowledgement until your own note shows;
 - while a note written before the last group change waits.
 
-It can also refuse the text. `Group(Revoked)`: [remove a device](#removing-a-device) first. `Group(Policy)`: this account may not write in this channel. `Group(Removed)`: this device is out of the group. `Group(OlderDirectory)`: the group goes by a later directory than this one. `Group(Identity)`: the directory, as you have read it, does not have this device. `Group(Directory(Another))`: this channel was made under [another key](directory.md) of the organisation. `Group(Directory(There))`: this directory was [restored](directory.md) and does not count yet, so read it to its end.
+It can also refuse the text. `Group(Revoked)`: [remove a device](#removing-a-device) first. `Group(Policy)`: this account may not write in this channel. `Group(Removed)`: this device is out of the group. `Group(OlderDirectory)`: read the directory to its end. `Group(Identity)`: the directory, as you have read it, does not have this device. `Group(Directory(Another))`: this channel was made under [another key](directory.md) of the organisation, or this is not the directory that you gave before. Tell the owner. If the new one is right, `forget` the other. `Group(Directory(There))`: this directory was [restored](directory.md) and does not count yet, so read it to its end.
 
 To send several notes, queue them all, then flush them all.
 
@@ -38,8 +38,8 @@ To send several notes, queue them all, then flush them all.
 | `Declined(request, code)` | The relay said twice that the log is closed, or that the request is too large. Nothing is sent any more. The log may have the request already, so read on, and try to `withdraw` it after each page. If the cause is mended, queue its text again |
 | `Pending` | Read on: a fetched entry may shut a device out |
 | `Group(Revoked)` | A note waits, and a member is revoked. [Announce the revocation, and remove the device](#removing-a-device) first |
-| `Group(OlderDirectory)`, `Group(Directory(Another))` | A note waits, and this directory is older than the one that the group goes by, or is [another one](directory.md) |
-| `Misplaced(request)` | The relay gave this request twice the same number, which this device has already passed: one of them has another log. Tell the owner, read on, and try to `withdraw` the request after each page. If the answer is `NotRefused`, the others may read it, and this device will never see it: `abandon` a note, and come back as a new device for a change |
+| `Group(OlderDirectory)`, `Group(Directory(Another))` | As for `queue`: nothing leaves |
+| `Misplaced(request)` | The relay gave this request twice the same number, which this device has already passed: one of them has another log. Tell the owner, read on, and try to `withdraw` the request after each page. If the answer is `NotRefused`, the others may read it, and this device will never see it: `abandon` a note, come back as a new device for a change, and leave an announcement, which goes out again |
 | Anything else | It concerns the account, the relay, the network or the moment. Keep the request and try later. A refusal for good first comes this way, as `Refused` or `Protocol`: call `flush_one` once more before you close the store, since only two answers in a row confirm it |
 
 `withdraw` works only in the cases above. Except for `Stale`, it follows the last answers to that request, which are not stored: after a restart, `flush_one` asks the relay again. It answers `Pending` until the log, read since then, has shown that it does not have the request, and `NotWaiting` when the log had it, or when the change of someone else counted first.
@@ -92,7 +92,7 @@ An error of `consume` changes nothing. The entry stays the oldest one, and nothi
 | `Stopped(Rejected(_))` | A later version may count this change. Update the client, then call `consume` again |
 | `Stopped(_)` otherwise | This device was removed, cannot open a change of the group, or was restored from an old state. Tell the owner, and come back as a new device |
 
-**`Behind`, from `pull`, means that the relay showed or announced more than it now shows.** Try again, and tell the owner if it lasts. If the owner decides that the rest was false, `forget` drops the number announced and the entries not settled. Then `pull` again: what the log really has comes back.
+**`Behind`, from `pull`, means that the relay showed or announced more than it now shows.** Try again, and tell the owner if it lasts. If the owner decides that the rest was false, `forget` drops the number announced, the entries not settled, and how far the directory went. Then `pull` again: what the log really has comes back.
 
 **`skip` goes past an entry without judging it. Leave it to the owner**: it is final, and a change or a revocation that counts for the others cuts this device off. `oldest` gives the entry to show them, with its number, kind and author. The relay must have given it twice: `skip` answers `NotWaiting` otherwise. An entry that the log does not have is for `forget`, never for `skip`. A change of this very device that is skipped is let go.
 

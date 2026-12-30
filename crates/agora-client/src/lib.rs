@@ -2,7 +2,7 @@
 #![cfg(unix)]
 use agora_awslc::AwsLc;
 use agora_contract::{
-    frame::{Detail, Envelope, Header},
+    frame::{Detail, Envelope, Header, Point},
     ids::{DeviceId, EntryNumber, LogId, Number, RequestId},
     relay::{
         Append, Appended, BadPage, Chain, Code, Cursor, Entry, FORMAT, Kind, Page, Position,
@@ -163,6 +163,8 @@ struct State {
     seen: Number,
     /// The last change settled. The relay refuses a note that cites less.
     changed: Number,
+    /// How far the host had read the directory. It only goes forward.
+    directory: Option<Point>,
     outbox: VecDeque<Outgoing>,
     /// The digests of the notes given up since the last change that counts. They are not
     /// sent again, and may still come back.
@@ -186,6 +188,15 @@ impl State {
         p.0.values.get_mut().map_err(|_| Error::StorageFormat)?.extend(self.storage.clone());
         let group = Group::restore(&p, log, self.group.clone())?;
         Ok((p, group))
+    }
+    /// After a restart, the host may give less of the directory than it had read, or the
+    /// relay may show it another one. Tells whether there is something to store.
+    fn follow(&mut self, snapshot: Snapshot<'_>) -> Result<bool, Error> {
+        if let Some(before) = self.directory {
+            snapshot.follows(before)?;
+        }
+        let point = Some(snapshot.point());
+        Ok(std::mem::replace(&mut self.directory, point) != point)
     }
     fn find(&self, request: &RequestId) -> Result<usize, Error> {
         let at = self.outbox.iter().position(|out| out.append.request == *request);
@@ -314,6 +325,7 @@ impl Client {
             settled: position,
             seen: position.number,
             changed: Number::default(),
+            directory: None,
             outbox: VecDeque::new(),
             given_up: vec![],
             inbox: VecDeque::new(),
@@ -342,12 +354,13 @@ impl Client {
         }
     }
     /// The log must be read to its end before this device writes.
-    fn ready(&self, id: &Identity<'_>) -> Result<State, Error> {
+    fn ready(&self, id: &Identity<'_>, snapshot: Snapshot<'_>) -> Result<State, Error> {
         if id.device != &self.device {
             return Err(Error::WrongDevice);
         }
-        let state = self.store.read()?;
+        let mut state = self.store.read()?;
         self.at_the_end(&state)?;
+        state.follow(snapshot)?;
         Ok(state)
     }
     fn keep(
@@ -371,7 +384,7 @@ impl Client {
         snapshot: Snapshot<'_>,
         plaintext: &[u8],
     ) -> Result<RequestId, Error> {
-        let state = self.ready(id)?;
+        let state = self.ready(id, snapshot)?;
         if state.outbox.iter().any(|out| state.is_stale(out)) {
             return Err(Error::Pending);
         }
@@ -414,7 +427,7 @@ impl Client {
         snapshot: Snapshot<'_>,
         prepare: impl FnOnce(&Provider, &mut Group) -> Result<Vec<u8>, group::Error>,
     ) -> Result<RequestId, Error> {
-        let state = self.ready(id)?;
+        let state = self.ready(id, snapshot)?;
         let (p, mut group) = state.load(&self.log)?;
         let content = prepare(&p, &mut group)?;
         let append = self.sign(id, snapshot, state.settled, Detail::Change, content)?;
@@ -442,7 +455,7 @@ impl Client {
         id: &Identity<'_>,
         snapshot: Snapshot<'_>,
     ) -> Result<Option<RequestId>, Error> {
-        let state = self.ready(id)?;
+        let state = self.ready(id, snapshot)?;
         if let Some(out) = state.outbox.iter().find(|out| out.is(Kind::Revocation)) {
             return Ok(Some(out.append.request.clone()));
         }
@@ -489,6 +502,9 @@ impl Client {
         // An entry that is not settled may shut a device out.
         if !state.is_calm() {
             return Err(Error::Pending);
+        }
+        if state.follow(snapshot)? {
+            self.store.commit(&state)?;
         }
         let members = state.load(&self.log)?.1.check_members(snapshot);
         let next = state
@@ -591,7 +607,7 @@ impl Client {
     }
     /// Never send this note again, whatever the relay said of it. It may be in the
     /// log already. A change is not given up: its author would be cut off. Nor is the
-    /// announcement of a revocation: the notes wait for it.
+    /// announcement of a revocation: `announce` would sign it again.
     pub fn abandon(&mut self, request: &RequestId) -> Result<(), Error> {
         let mut state = self.store.read()?;
         let at = state.find(request)?;
@@ -644,11 +660,13 @@ impl Client {
         }
         Ok(progress)
     }
-    /// Forget what the relay announced or showed past the last entry settled, and
-    /// believe it again. For the owner to decide, when the relay keeps showing less.
+    /// Forget what the relay announced or showed past the last entry settled, and how far
+    /// the directory went, and believe them again. For the owner to decide, when the relay
+    /// keeps showing less, or another directory.
     pub fn forget(&mut self) -> Result<(), Error> {
         self.until = None;
         let mut state = self.store.read()?;
+        state.directory = None;
         state.inbox.clear();
         state.seen = state.settled.number;
         for out in &mut state.outbox {
