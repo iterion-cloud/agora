@@ -52,7 +52,7 @@ To send several notes, queue them all, then flush them all.
 | `Group(Revoked)` | A note waits, and a member is revoked. [Announce the revocation, and remove the device](#removing-a-device) first |
 | `Group(OlderDirectory)`, `Group(Directory(Another))` | As for `queue`: nothing leaves |
 | `OtherDirectory(request)` | After `change_directory`: this request cites lines that the directory given does not have. The others would stop at it, or wait for those lines, so nothing was sent. If you have not read the directory to its end, do it: the request may then leave. Otherwise read the log on, `withdraw` the request, and write it again. If `flush_one` had answered `Misplaced` for it before, and it is a change, do not `withdraw` it: come back as a new device |
-| `Unwelcome(request)` | A device that this change or this [welcome](#letting-others-in) lets in was revoked, or removed, since. It was not sent. Read on, and `withdraw` it. If the answer is `NotWaiting`, the log has it: change nothing. After a welcome, an administrator removes those of its devices that are still members, so tell the owner when this device is not one. Then invite again the ones that you still want in |
+| `Unwelcome(request)` | A device that this change or this [welcome](#letting-others-in) lets in was revoked, or removed, since. It was not sent. Read on, and `withdraw` it. If the answer is `NotWaiting`, the log has it, or another change won: `members` tells. After a welcome, an administrator removes those of its devices that are still members, so tell the owner when this device is not one. Then invite again the ones that you still want in |
 | `Misplaced(request)` | The relay gave this request twice the same number, which this device has already passed: one of them has another log. Tell the owner, read on, and try to `withdraw` the request after each page. If the answer is `NotRefused`, the others may read it, and this device will never see it: `abandon` a note or an announcement, and come back as a new device for a change |
 | Anything else | It concerns the account, the relay, the network or the moment. Keep the request and try later. A refusal for good first comes this way, as `Refused` or `Protocol`: call `flush_one` once more before you close the store, since only two answers in a row confirm it |
 
@@ -75,8 +75,8 @@ A device that is not in a channel has only its `Arrivals`. To come in:
 |---|---|
 | `Waits(More)` | Call it again |
 | `Waits(_)` | Nobody let this device in yet. Try later |
-| `In { client, by }` | It is in. **Write that down before the client reads anything**: after a crash, the next call gives it again only if it has not moved. If you find there a store that you did not write down, `open` it. **Show the owner who let it in, `by`, and who is there, `members`**: only that author vouches for the group. Read the log to its end before you write |
-| `Refused { by, why }` | This welcome lets nobody in, and the next call goes on after it. `Revoked`: the directory has revoked its author. `Mls("stage welcome")`: it was made with a key package that this device does not have any more. `Invitation`: what it needs has passed its retention, or its author read another log. The members have this device in their group all the same, until one of them removes it and invites it again: wait an hour, then `ask` |
+| `In { client, by }` | It is in. **Write that down before the client reads anything**: after a crash, call `enter` again with the same directory and the same key before anything else. It gives this again if the client has not moved. Only if it answers `Waits`, and a store is there, `open` it. **Show the owner who let it in, `by`, and who is there, `members`**: only that author vouches for the group. Read the log to its end before you write |
+| `Refused { by, why }` | This welcome lets nobody in, and the next call goes on after it. `Revoked`: the directory has revoked its author. `Mls("stage welcome")`: it was made with a key package that this device does not have any more. `Invitation`: what it needs has passed its retention, or its author read another log. `Identity`: the change that lets this device in does not count. The members have this device in their group all the same, until one of them removes it and invites it again: wait an hour, then `ask` |
 | `Unjudged { number, why, .. }` | `Directory(Ahead)`: read the directory further. Otherwise update the client, or tell the owner. If it stays, `skip` goes past it. Once the directory revokes its author, it is `Refused` |
 | `Refused` with `unknown_log`, as an error | This account is not on the access list yet. The invitation puts it there |
 | `Exists` | The directory given has the store of an earlier time in this channel. Give an empty one |
@@ -100,9 +100,9 @@ Each step can be started again from the list, after a crash or after someone els
 | `Group(Revoked)` | It is revoked, or a member is: [remove that member](#removing-a-device) first |
 | `Group(Rejected(adds))` | The [policy](policy.md) does not let this device invite that one |
 | `Group(Identity)`, from `take` | The directory does not have this device, or has revoked it. Otherwise, as for the next line |
-| `Group(Mls(_))`, from `take` | The relay gave a package that cannot serve, and it was not kept. Call `take` again, and tell the owner if it lasts: the clock of that device may be wrong |
+| `Group(Mls(_))`, from `take` | The relay gave a package that cannot serve, and it was not kept. Call `take` again, and tell the owner if it lasts: the clock of that device may be wrong, or a member shows a key of that package, so one device copied the other |
 | `Refused` with `no_key_package` | That device has published nothing, or was off for too long |
-| `Group(Mls(_))`, from `invite` | Two of these packages show the same key, so one of these devices copied the other. Invite them one at a time: `take` then refuses the package that shows a key of a member |
+| `Group(Mls(_))`, from `invite` | Two of these packages show the same key, so one of these devices copied the other. Invite them one at a time: `take` then refuses the package that shows a key of the group. Or a package became too old since `take`: call it again |
 | `NotTaken(device)` | Call `take` for that one first. It also comes after a change that the relay dated outside the life of a package |
 | `TooLarge` | Invite fewer devices at once. If one alone is too many, the group is too large for this relay |
 | `Pending` | Read on. After `consume` settled your change, call `welcome` first |
@@ -112,7 +112,7 @@ Each step can be started again from the list, after a crash or after someone els
 **A device whose welcome never came is a member that reads nothing.** It happens when the device that let it in was lost or removed too early, or when a welcome is given up by `withdraw` or `abandon`. The members only see one more member. Then:
 
 1. The device asks, and its request counts for nothing, as `Worthless(Invitation)`: it is in the group already.
-2. **Do nothing for a request that the relay dates less than an hour after the change that let that device in.** A device often asks just before its welcome, or just after when it read the log before that: it could not write there until `take` put its account on the list. A device that still waits asks again the next day.
+2. **Do nothing when a welcome for that device follows its request, or came less than an hour before it, nor for a request that the relay dates less than an hour after the change that let that device in.** A device often asks just before its welcome, or just after when it read the log before that: it could not write there until `take` put its account on the list. The header of a welcome names its devices. A device that still waits asks again the next day.
 3. For a later request, and unless that member has written something since, a device of an administrator removes it, and one of them invites it again. The others get `Group(Rejected(removes))`. **Do it once for each request, and only if no change has touched that member since**: someone else may have removed it and invited it again, and the old request says nothing about its new place.
 
 When you remove a device, look at those that it had just let in: they may wait for a welcome that no longer comes.
@@ -158,6 +158,7 @@ An error of `consume` changes nothing. The entry stays the oldest one, and nothi
 |---|---|
 | `Group(Directory(Ahead))`, or `There` for a [restored](directory.md) one | Read the directory to its end, then call `consume` again. If the answer stays the same, the entry cites a line that does not exist, or the relay hides it: tell the owner |
 | `Stopped(Directory(Another))` | This channel was made under [another key](directory.md) of the organisation, two directories exist, or the author lies. Tell the owner. Call `consume` again once yours is mended. If yours is the right one, the owner can `skip` the entry |
+| Either of these two, when `directory` names a point that yours does not have | A revocation that counted here cites [another directory](#when-the-directory-is-not-the-same-any-more). No entry is judged until it is settled: never `skip` for this |
 | `Stopped(Rejected(_))` | A later version may count this change. Update the client, then call `consume` again |
 | `Stopped(Removed)` | This device was removed. Tell the owner. If it should be in, it is not a new device: call [`enter`](#coming-in) again, with an empty directory and a fresh key |
 | `Stopped(_)` otherwise | This device cannot open a change of the group, or was restored from an old state. Tell the owner, and come back as a new device |
@@ -170,21 +171,17 @@ An error of `consume` changes nothing. The entry stays the oldest one, and nothi
 
 ## When the directory is not the same any more
 
-The relay orders the directory too, and can show less of it than before, or something else. The client then answers `Group(OlderDirectory)` although you have read it to its end, or `Group(Directory(Another))`, and neither writes nor sends.
+The relay orders the directory too, and can show less of it than before, or something else. The client then answers `Group(OlderDirectory)` although you have read it to its end, or `Group(Directory(Another))`, and neither writes nor sends. When a revocation that counted cites the other one, it does not read either: it would judge the next entries otherwise than the others.
 
 1. **Read it again from its first line**, into a new `Ledger`: a server may have lagged, or you may hold the false one.
-2. **If it lasts, tell the owner**, with the number and the digest that `Ledger::position` gives for yours, and those that `directory` remembers. Those of the [checkpoint](directory.md) are not enough: they do not cover the time of a line. The holder of the organisation's key can say which one is right.
-3. If yours is right, `change_directory` takes the point that the owner approved, in place of the other one. **Leave it to the owner**: a device revoked only in the lines that go can read again.
+2. **If it lasts, tell the owner**, with the number and the digest that `Ledger::position` gives for yours, and those that `directory` remembers. Those of the [checkpoint](directory.md) are not enough: they do not cover the time of a line. The holder of the organisation's key can say which one is right. When `directory` names a line that yours does not have yet, the relay may only be hiding it.
+3. If yours is right, `change_directory` takes it, up to the point that the owner approved, in place of the other one. **Leave it to the owner**: a device revoked only in the lines that go can read again. The revocations that cite those lines count for nothing any more, as for the other members, who passed them. `announce` then tells what the right one revokes.
 4. From then on, give `consume` too no directory that goes against that point: what it takes under the false one counts here, and nowhere else.
 5. What was written under the other one does not leave any more: `flush_one` answers `OtherDirectory`. A note that had already left under it may be told as `Sent`, although the others passed it: write it again if it still matters.
 
-**The answer can stay, when something that counted here cites the other directory too.** When `directory` names a line that yours does not have yet, read further: the relay may be hiding it. Otherwise:
+**When the answer stays after `change_directory`, a change that counted here cites the other directory.** This device went by it alone, and has to come back as a new device. When every member counted that change, or when the channel was made under another key of the organisation, go on in another channel: nobody can do anything here any more.
 
-- **It is a revocation when only `remove` gives this answer**, and `queue` answers `Group(Revoked)`. The others passed it, so [announce it again](#removing-a-device): the right directory then lets this device go on. When `announce` gives nothing, that directory does not revoke the device. An administrator can still remove it.
-- **It is a change when every call gives this answer.** This device went by the false directory alone, and has to come back as a new device.
-- **When every member counted that change, or when the channel was made under another key of the organisation, go on in another channel**: nobody can let anyone in here any more.
-
-**After a false directory, this device can be alone without knowing it.** Between a revocation that it alone counted and the right one, it judged each change otherwise than the others. It then reads `Sent` for notes that nobody opens. The sign is a change that `consume` gave as `Worthless(Revoked)` between the two: come back as a new device. Without that sign, ask another member for an answer, and do the same if none comes.
+**After a false directory, this device can be alone without knowing it.** Between a revocation that it alone counted and the choice of the owner, it may have judged a change otherwise than the others. It then reads `Sent` for notes that only a device removed since can open. The sign is a change that `consume` gave as `Worthless(Revoked)` in between: come back as a new device. Without that sign, ask another member for an answer, and do the same if none comes.
 
 ## Limits
 
@@ -192,7 +189,7 @@ The relay orders the directory too, and can show less of it than before, or some
 - **A device that stays keeps its key.** Only a change that it makes itself gives it a new one.
 - **An old backup is noticed only if the relay shows what came after it**, as `Stopped(NotRemembered)`. Do not copy a live snapshot to another device or resume a stale backup.
 - **No comparison of the digests that entries cite** with those of this device, although [frame](frame.md) asks for it. Two histories of one log are not reported. A relay that lies twice alike can make one: this device may then be alone in its group, lose notes both ways and be told `Sent`, or end up with `Stopped(NotRemembered)`.
-- **A note can be written twice when three things meet**: the answer to it was lost, the relay then lowered its ceiling below the size of that note, or the owner changed the directory, and the page read next came from a server that lags. The client then takes the refusal for the truth. For a change, this device ends up with `Stopped(NotRemembered)`.
+- **A note can be written twice when three things meet**: the answer to it was lost, the relay then lowered its ceiling below the size of that note, or the owner changed the directory, or a device that the change lets in was revoked, and the page read next came from a server that lags. The client then takes the refusal for the truth. For a change, this device ends up with `Stopped(NotRemembered)`.
 - **1,000 missing notes per sender and epoch.** Beyond that many notes encrypted and never posted, or skipped by a reader, the next ones cannot be read until the group changes. A note that comes after 1,000 newer ones cannot be read either. Nothing tells the sender.
 - **The secrets of the channel stay in the memory of the process** after the client is dropped, since OpenMLS memory storage does not erase them. Allow neither core dumps nor unencrypted swap.
 - **A welcome that this client cannot read is passed without a word**, as one in a later format. So is one that the relay twice said was emptied, even if it gives it later. The device then waits, and [asks](#letting-others-in).

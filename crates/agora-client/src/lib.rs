@@ -419,7 +419,7 @@ impl Client {
     fn follow(&mut self, snapshot: Snapshot<'_>) -> Result<(State, Provider, Group), Error> {
         let mut state = self.store.read()?;
         let (p, group) = state.load(&self.log)?;
-        group.check_position(snapshot)?;
+        group.check_floor(snapshot)?;
         if let Some(before) = state.directory {
             snapshot.follows(before)?;
         }
@@ -427,6 +427,7 @@ impl Client {
         if std::mem::replace(&mut state.directory, point) != point {
             self.store.commit(&state)?;
         }
+        group.check_position(snapshot)?;
         Ok((state, p, group))
     }
     /// The log must be read to its end before this device writes.
@@ -665,7 +666,9 @@ impl Client {
             Slot::Emptied(_) => false,
         };
         let shown = after + page.entries.len() as u64;
-        Ok(shown >= page.last.get() && page.entries.iter().all(is_quiet))
+        // A server that lags does not know all that the relay told.
+        let last = page.last.max(state.seen).get();
+        Ok(shown >= last && page.entries.iter().all(is_quiet))
     }
     /// The devices that a welcome of this device names.
     fn lets_in(&self, append: &Append) -> Result<Vec<DeviceId>, Error> {
@@ -781,19 +784,21 @@ impl Client {
         Ok(progress)
     }
     /// How far the directory went, in the calls of this device or in what counted: the last
-    /// change, and each revocation whose device is still to remove. The one given must go on
-    /// from there.
+    /// change, and the revocations. The one given must go on from there.
     pub fn directory(&self) -> Result<Point, Error> {
         let state = self.store.read()?;
         let counted = state.load(&self.log)?.1.directory();
         Ok(state.directory.filter(|given| given.number >= counted.number).unwrap_or(counted))
     }
-    /// Go by the directory that goes up to this point, in place of the one remembered. For the
-    /// owner to decide, when the relay keeps showing less of it, or another one: whoever was
-    /// revoked in the lines that go can read again.
-    pub fn change_directory(&mut self, to: Point) -> Result<(), Error> {
+    /// Go by this directory, in place of the one remembered. For the owner to decide, when the
+    /// relay keeps showing less of it, or another one: a revocation that cites the lines that go
+    /// does not count any more, and whoever was revoked there can read again.
+    pub fn change_directory(&mut self, snapshot: Snapshot<'_>) -> Result<(), Error> {
         let mut state = self.store.read()?;
-        state.directory = Some(to);
+        let (p, mut group) = state.load(&self.log)?;
+        group.change_directory(snapshot)?;
+        state.directory = Some(snapshot.point());
+        state.capture(&p, &group)?;
         self.store.commit(&state)
     }
     /// Forget what the relay announced or showed past the last entry settled, and believe

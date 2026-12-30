@@ -356,6 +356,7 @@ impl Group {
         ledger: &Ledger,
         entry: &Entry,
     ) -> Result<Option<Vec<u8>>, Error> {
+        self.check_revocations(ledger)?;
         match entry.kind {
             Kind::Note => self.read(p, ledger, entry).map(Some),
             Kind::Change => self.apply_change(p, ledger, entry).map(|()| None),
@@ -488,13 +489,11 @@ impl Group {
             Err(Error::Rejected(Rejected::Adds))
         }
     }
-    /// Whether the welcome of these devices can still leave: each one is a member, and neither
-    /// the log nor the directory shuts it out. One that came in again since gets a welcome that
-    /// no longer serves, and passes it.
+    /// Whether the welcome of these devices can still leave: each one is a member, and the
+    /// directory does not revoke it. One that came in again since gets a welcome that no longer
+    /// serves, and passes it.
     pub fn may_welcome(&self, snapshot: Snapshot<'_>, to: &[DeviceId]) -> Result<(), Error> {
-        let is_in = |device: &DeviceId| {
-            self.has(device) && self.allowed(device).is_ok() && snapshot.revoked(device).is_none()
-        };
+        let is_in = |device: &DeviceId| self.has(device) && snapshot.revoked(device).is_none();
         if to.iter().all(is_in) { Ok(()) } else { Err(Error::Revoked) }
     }
     /// Whether `invite` can use this key package for that device now. The relay hands it
@@ -536,10 +535,11 @@ impl Group {
         {
             return Err(Error::Identity);
         }
-        // What `invite` would refuse for the whole list: a key that is not one, and one that a
-        // member shows as its own.
+        // What `invite` would refuse for the whole list, and what would shut the door behind it:
+        // a key that is not one, and one that is in the tree.
+        let there = keys(&self.inner);
         for key in [first(package.hpke_init_key()), first(leaf.encryption_key())] {
-            if !takes(p, &key) || self.inner.members().any(|m| m.encryption_key == key) {
+            if !takes(p, &key) || there.contains(&key) {
                 return Err(Error::Mls("validate package"));
             }
         }
@@ -583,13 +583,18 @@ fn first(node: &impl Serialize) -> Vec<u8> {
     let bytes = node.tls_serialize_detached().unwrap_or_default();
     VLBytes::tls_deserialize_bytes(&bytes).map(|(key, _)| key.into()).unwrap_or_default()
 }
-/// Whether something can be encrypted to every key of the tree. The next changes need them all,
-/// those of the leaves and those that each author puts above its own. OpenMLS looks at the
-/// latter only in the members that find them again.
-fn can_go_on(p: &impl OpenMlsProvider, group: &MlsGroup) -> bool {
+/// Every key of the tree: those of the leaves, and those that each author puts above its own.
+fn keys(group: &MlsGroup) -> Vec<Vec<u8>> {
     let tree = group.export_ratchet_tree();
-    let mut keys = tree.leaves().map(|leaf| first(leaf.encryption_key()));
-    keys.all(|key| takes(p, &key)) && tree.parents().all(|node| takes(p, &first(node)))
+    let leaves = tree.leaves().map(|leaf| first(leaf.encryption_key()));
+    leaves.chain(tree.parents().map(first)).collect()
+}
+/// Whether something can be encrypted to every key of the tree, and none is there twice. The next
+/// changes need them all, and a newcomer refuses a tree that repeats one. OpenMLS looks at those
+/// above the leaves only in the members that find them again.
+fn can_go_on(p: &impl OpenMlsProvider, group: &MlsGroup) -> bool {
+    let mut seen = std::collections::HashSet::new();
+    keys(group).into_iter().all(|key| takes(p, &key) && seen.insert(key))
 }
 impl Identity<'_> {
     /// `position` is the log digest computed through `change` by the caller.

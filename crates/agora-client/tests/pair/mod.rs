@@ -380,6 +380,10 @@ impl Host<'_> {
     pub fn reopen(&mut self) {
         self.client = Some(self.open().unwrap());
     }
+    /// The owner says that the directory of this host is the right one.
+    pub fn choose_directory(&mut self) -> Result<(), Error> {
+        self.client.as_mut().unwrap().change_directory(now(&self.ledger))
+    }
     pub fn queue(&mut self, text: &[u8]) -> Result<RequestId, Error> {
         self.client.as_mut().unwrap().queue(&self.id, now(&self.ledger), text)
     }
