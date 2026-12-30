@@ -295,6 +295,18 @@ fn every_character_of_a_text() {
     failures.done();
 }
 
+/// Python has no `\u{…}`: a pattern holds the character itself.
+#[test]
+fn no_pattern_is_for_javascript_alone() {
+    let mut failures = Failures::default();
+    let all = fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/schemas")).unwrap();
+    for path in all.map(|one| one.unwrap().path()) {
+        let has = fs::read_to_string(&path).unwrap().contains(r"\\u{");
+        failures.same(&path.display().to_string(), "has `\\u{`", has, false);
+    }
+    failures.done();
+}
+
 #[test]
 fn every_character_of_a_folder() {
     let at = "/$defs/Config/properties/limits/properties/projects/propertyNames";
@@ -310,14 +322,6 @@ fn every_character_of_a_folder() {
     for c in refused {
         texts.same(&mut failures, "a character that both refuse", &format!("~/a{c}b"));
     }
-    // Python has no `\u{…}`: the pattern holds the characters themselves.
-    let pattern = schema("agora.config.0.json").pointer(&format!("{at}/pattern")).cloned();
-    failures.same(
-        "a folder",
-        "a pattern of JavaScript alone",
-        pattern.unwrap().as_str().unwrap().contains(r"\u{"),
-        false,
-    );
     failures.done();
 }
 
