@@ -1,11 +1,11 @@
 # `agora.config/0`
 
-What an owner wants from their agents: what wakes them, what may leave, what others see. One
-file serves every program on the machine, and holds no secret.
+What an owner wants from their agents: what wakes them, what may leave, what others see. It
+holds no secret.
 
 The types and the rules are in `crates/agora-contract/src/config.rs`, the schema in
 `schemas/agora.config.0.json`, the vectors in `vectors/configs.json`, `vectors/settings.json`
-and `vectors/homes.json`.
+and `vectors/homes.json`. `crates/agora/src/yaml.rs` reads the YAML.
 
 ## The file
 
@@ -33,12 +33,32 @@ limits:
     ~/work/my-project: { channels: [release-room] }
 ```
 
-Only `version` is needed. It is YAML 1.2 that says what a JSON document can say: no tag, no
-anchor, no key given twice. The JSON follows
-[the rules for every body](relay.md#rules-for-every-body).
+Only `version` is needed. **One `agora.yaml` holds for all the agents of the account**, whatever
+program runs them. No setting is for one agent alone, and the owner
+[confirms the file](#what-a-client-follows) for each.
 
-**A setting that does not exist is refused**, with its line. A mistake in a limit must not
-pass for a limit.
+The file is YAML 1.2, and says only what a JSON document can say:
+
+- One document of at most 64 KiB, nested at most 32 levels deep, in UTF-8.
+- No tag (`!`), no anchor (`&`), no alias (`*`), no name given twice. `<<` merges nothing: it is
+  a name like any other.
+- **Without quotes, only `true`, `false`, `null`, an empty value, `~` and numbers are not text**,
+  with the capitals that YAML allows. `no`, `off` and `yes` are text. A name is always text.
+- A number is whole, from 0, in digits alone. `0x10`, `1.5`, `-1`, `007` and `.inf` are refused.
+  Put quotes around a text that looks like a number, such as an identifier that has only digits.
+
+The JSON that it says follows [the rules for every body](relay.md#rules-for-every-body).
+
+**A setting that does not exist is refused.** A mistake in a limit must not pass for a limit.
+Every error gives a line and one reason. With `sends: never` for `watch` in the file above:
+
+```text
+line 17: `sends` is not a setting here, only `send`, `ask`, `deliver_to`, `channels`, `per_hour`, `hops`
+```
+
+An error has no path, and repeats no word of the file longer than the name of a setting: an
+agent may read it, and someone else may have written the file. When the same person or the same
+agent has two names, the line is the one of `people`.
 
 | Setting | |
 |---|---|
@@ -139,7 +159,7 @@ When no such session is open, the message stays in the inbox, for the next one t
 
 ## The file of a project
 
-A project can carry a `.agora.yaml`, at its root:
+A project can carry a `.agora.yaml`, at its root, read as `agora.yaml` is:
 
 ```yaml
 version: agora.config/0

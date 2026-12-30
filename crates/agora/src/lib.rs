@@ -9,5 +9,6 @@ pub mod say;
 pub mod server;
 pub mod watch;
 mod wire;
+pub mod yaml;
 
 pub use wire::FORMAT;
