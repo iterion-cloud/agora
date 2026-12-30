@@ -32,6 +32,19 @@ pub fn socket(agent: &Nickname) -> io::Result<PathBuf> {
     Ok(state()?.join(agent.as_str()).join("daemon.sock"))
 }
 
+/// Whether this agent has a folder here. Its daemon refuses a link, and so does this.
+pub fn is_here(agent: &Nickname) -> io::Result<bool> {
+    let folder = state()?.join(agent.as_str());
+    let no = |why: String| io::Error::other(format!("{folder:?} is no agent: {why}"));
+    match fs::symlink_metadata(&folder) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(no(e.to_string())),
+        Ok(there) if !there.is_dir() => return Err(no("it is not a folder".into())),
+        Ok(_) => {}
+    }
+    fs::read_dir(&folder).map(|_| true).map_err(|e| no(e.to_string()))
+}
+
 /// The agents that have a folder here, whether their daemon runs or not.
 pub fn agents() -> io::Result<Vec<Nickname>> {
     let state = state()?;
@@ -44,11 +57,20 @@ pub fn agents() -> io::Result<Vec<Nickname>> {
     for entry in entries {
         let entry = entry.map_err(unreadable)?;
         let name = entry.file_name().into_string().ok();
-        let name = name.and_then(|name| Nickname::try_from(name).ok());
-        agents.extend(name.filter(|_| entry.path().is_dir()));
+        let Some(name) = name.and_then(|name| Nickname::try_from(name).ok()) else { continue };
+        // Left out in silence, it would leave another agent alone, and chosen.
+        if is_here(&name)? {
+            agents.push(name);
+        }
     }
     agents.sort();
     Ok(agents)
+}
+
+/// The agent that was named, even before its daemon makes its folder, or the only one.
+pub fn agent(named: Option<Nickname>) -> Result<Nickname, String> {
+    let Some(agent) = named else { return only_agent() };
+    is_here(&agent).map(|_| agent).map_err(|e| e.to_string())
 }
 
 /// The only agent of this account. Between several, nothing is guessed.

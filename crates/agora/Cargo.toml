@@ -12,7 +12,7 @@ version.workspace = true
 [dependencies]
 agora-contract = { path = "../agora-contract" }
 # Who is at the other end of a socket, without unsafe code here.
-nix = { version = "0.31", default-features = false, features = ["poll", "process", "signal", "socket", "user"] }
+nix = { version = "0.31", default-features = false, features = ["poll", "process", "signal", "socket", "term", "user"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 
@@ -21,8 +21,6 @@ serde_json = { version = "1", features = ["raw_value"] }
 sysinfo = { version = "0.40", default-features = false, features = ["system"] }
 
 [dev-dependencies]
-# A terminal that answers.
-nix = { version = "0.31", default-features = false, features = ["term"] }
 tempfile = "3"
 
 [lints]

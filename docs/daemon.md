@@ -20,7 +20,8 @@ says that it has what it was given. `crates/agora/tests/fake` holds a service wi
   `~/.local/state/agora/<name>/`, with `daemon.sock` in it. The name is a `Nickname` of the contract,
   the one its owner calls it by, so it cannot lead to another folder. A program says which one with
   `--agent`. Without it, the only folder there counts, whether its daemon runs or not; between
-  several, `agora` names them and does nothing.
+  several, `agora` names them and does nothing. A link, a file or a folder that cannot be read, under
+  a name that an agent could have, is an error and never left out in silence.
 - **That path comes from the home directory alone**: programs hand few variables to the servers they
   start. `open` makes the folder of the agent, closed to other accounts,
   and refuses one that is open to them. It holds a lock on that folder, so one daemon listens at a

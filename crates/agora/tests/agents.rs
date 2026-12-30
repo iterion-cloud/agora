@@ -3,7 +3,11 @@
 mod fake;
 
 use fake::{Home, Program, until};
-use std::{fs, process::Stdio};
+use std::{
+    fs::{self, Permissions},
+    os::unix::fs::{PermissionsExt, symlink},
+    process::Stdio,
+};
 
 #[test]
 fn each_agent_has_its_daemon() {
@@ -20,7 +24,7 @@ fn each_agent_has_its_daemon() {
 
     let first = home.serve_as("first");
     // Neither is an agent.
-    fs::write(home.path().join(".local/state/agora/notes"), "").unwrap();
+    fs::write(home.path().join(".local/state/agora/notes.txt"), "").unwrap();
     fs::create_dir(home.path().join(".local/state/agora/Old.1")).unwrap();
     let inbox = r#"{"session":"release-7k3q"}"#;
     Program::start(home.bare(&["mcp"])).call("agora_inbox", inbox);
@@ -45,4 +49,41 @@ fn each_agent_has_its_daemon() {
         assert_eq!(code, Some(2), "{name}");
         assert!(said.contains("--agent: expected"), "{said}");
     }
+}
+
+/// Left out in silence, it would leave another agent alone, and chosen.
+#[test]
+fn what_has_the_name_of_an_agent_is_one_or_is_said() {
+    let home = Home::new();
+    home.agent("first");
+    let second = home.socket_of("second").parent().unwrap().to_owned();
+    let says = |args: &[&str]| {
+        let output = home.bare(args).stdin(Stdio::null()).output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{args:?}: {output:?}");
+        String::from_utf8(output.stderr).unwrap()
+    };
+    let told = |why: &str| {
+        for args in [&["mcp"][..], &["mcp", "--agent", "second"], &["watch", "--agent", "second"]] {
+            let said = says(args);
+            assert!(
+                said.contains("second\" is no agent") && said.contains(why),
+                "{args:?}: {said}"
+            );
+        }
+        let said = says(&["connect", "claude-code", "--yes", "--agent", "second"]);
+        assert!(said.contains("second\" is no agent"), "{said}");
+    };
+    symlink("first", &second).unwrap();
+    told("it is not a folder");
+    fs::remove_file(&second).unwrap();
+    symlink("nowhere", &second).unwrap();
+    told("it is not a folder");
+    fs::remove_file(&second).unwrap();
+    fs::write(&second, "").unwrap();
+    told("it is not a folder");
+    fs::remove_file(&second).unwrap();
+    home.agent("second");
+    fs::set_permissions(&second, Permissions::from_mode(0o000)).unwrap();
+    told("Permission denied");
+    fs::set_permissions(&second, Permissions::from_mode(0o700)).unwrap();
 }

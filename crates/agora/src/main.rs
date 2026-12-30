@@ -2,7 +2,7 @@
 
 use agora::{
     connect::{self, HARNESSES},
-    link::{Link, only_agent, socket},
+    link::{self, Link, socket},
     mcp,
     say::say_last,
     watch::{End, PATIENCE, Watch},
@@ -139,7 +139,7 @@ fn end_with_the_reader() -> io::Result<()> {
 }
 
 fn run(watch: bool, options: Options) -> Result<(), String> {
-    let agent = options.agent.map_or_else(only_agent, Ok)?;
+    let agent = link::agent(options.agent)?;
     let path = socket(&agent).map_err(|e| e.to_string())?;
     let link = Link { path, program: options.program };
     if !watch {
