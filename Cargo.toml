@@ -7,6 +7,7 @@ members = [
     "crates/agora-conformance",
     "crates/agora-contract",
     "crates/agora-core",
+    "crates/agora-desk",
     "crates/agora-kem",
     "crates/agora-transport",
 ]
