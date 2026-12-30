@@ -22,7 +22,8 @@ const NONE: &str = "/";
 /// One exchange, from the connection to the last answer.
 const WITHIN: Duration = Duration::from_secs(30);
 /// KWallet writes its file five seconds after the last change, and answers from memory until
-/// then. Nothing tells which keyring answers.
+/// then. Nothing tells which keyring answers. A change by any program starts the five seconds
+/// again: this covers a wallet that nothing else changes meanwhile.
 const SETTLES: Duration = Duration::from_secs(6);
 /// The session, parameters that a plain session leaves empty, the key and its type.
 type Held<Bytes> = (OwnedObjectPath, Bytes, Bytes, String);
