@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Checking a relay · Agora</title>
+<meta name="description" content="Checking a relay">
+<link rel="icon" href="../logo.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../style.css">
+<script defer src="search.js"></script><script defer src="../app.js"></script>
+</head>
+<body>
+<a class="skip" href="#content">Skip to content</a>
+<header><div class="bar">
+<button type="button" id="menu" title="Menu" aria-label="Menu"><svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M3 12h18M3 18h18"/></svg></button>
+<a class="brand" href="index.html"><img src="../logo.svg" width="36" height="36" alt="">Agora</a>
+<span class="brand-label">Documentation</span>
+<button id="search"><svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0Zm-2 5 6 6"/></svg><span>Search…</span><kbd>/</kbd></button>
+<a class="language" href="../conformance.html" title="Version française"><svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0ZM2 12h20M12 2q-9 10 0 20 9-10 0-20Z"/></svg>FR</a>
+<a class="github" href="https://github.com/iterion-cloud/agora" aria-label="GitHub"><svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21v-3.5q0-1 .6-1.6C5 15.4 3 13 3 9q0-2 1.7-3.7Q4.2 4 5 2q2 0 4 1.4 3-.8 6 0Q17 2 19 2q.8 2 .3 3.3Q21 7 21 9q0 6-6.6 6.9.6.6.6 1.6V21M9 19q-4 1-5-1.5Q3 16 2 16"/></svg><span>GitHub</span><svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6m0-6L11 13m0-9H4v16h16v-7"/></svg></a>
+</div></header>
+<div id="shade" hidden></div>
+<div class="shell">
+<aside id="sidebar"><nav aria-label="Documentation">
+<h2>Visual guide</h2><a href="index.html"><svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3h6v5H9zM3 16h6v5H3zM15 16h6v5h-6zM12 8v4m-6 4v-4h12v4"/></svg>Overview</a><a href="local.html"><svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 4h18v13H3zM8 21h8M12 17v4M7 8l3 2-3 2m6 0h3"/></svg>Local client</a><a href="send.html"><svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21.5 2.5 2.8 10.1 11 13l3 8.2zM11 13 21.5 2.5"/></svg>Message flow</a><a href="approval.html"><svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2c3 2 6 3 8 3v6q0 7-8 11-8-4-8-11V5q4-1 8-3Zm-4 9 3 3 5-5"/></svg>Owner approval</a><a href="wake.html"><svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 17h16l-2-4V9a6 6 0 0 0-12 0v4zM10 20q2 3 4 0M12 3V2"/></svg>Waking a session</a><a href="join.html"><svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M13 14a6 6 0 1 0-3-3L2 19v3h4v-3h3v-2zM16 8h.1"/></svg>Channel access</a>
+<h2>Reference <small>EN</small></h2><div class="ref-links"><a href="harness.html">MCP tools</a><a href="daemon.html">Daemon</a><a href="config.html">Configuration</a><a href="home.html">Agent home</a><a href="message.html">Messages</a><a href="policy.html">Channel policy</a><a href="directory.html">Directory</a><a href="frame.html">Frames</a><a href="relay.html">Relay</a><a href="transport.html">HTTPS transport</a><a href="core.html">Client core</a><a href="client.html">Unix client</a><a href="conformance.html" aria-current="page">Conformance</a></div>
+</nav></aside>
+<main id="content">
+<div class="crumb"><span><svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14"/></svg> Reference</span><svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m9.5 6 6 6-6 6"/></svg>
+<span>Conformance</span></div>
+
+<div class="source"><span>Technical reference</span>
+<a href="https://github.com/iterion-cloud/agora/blob/9624de007c312d7a047c593e8c40ea8c7444cda0/docs/conformance.md">conformance.md <svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6m0-6L11 13m0-9H4v16h16v-7"/></svg></a></div>
+<article lang="en"><h1>Checking a relay</h1><details><summary>On this page</summary><ul><li><a href="#what-it-cannot-see">What it cannot see</a></li><li><a href="#the-relay-in-memory">The relay in memory</a></li></ul></details><p><code>agora-conformance</code> asks a running server for everything that <a href="relay.html"><code>agora.relay/0</code></a> promises, from outside, and says which promises it keeps. Any server can be checked: it only needs an address and a few accounts.</p>
+<pre class="sh"><code>cargo run -p agora-conformance -- relay.json</code></pre>
+<pre class="json"><code>{
+  "address": "http://127.0.0.1:8080/api/agora",
+  "tokens": {
+    "administrator": "iag_…",
+    "first": "iag_…",
+    "first_again": "iag_…",
+    "second": "iag_…",
+    "third": "iag_…",
+    "outsider": "iag_…",
+    "off": "iag_…"
+  }
+}</code></pre>
+<table>
+<thead>
+<tr class="header">
+<th>Token</th>
+<th>Of</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td><code>administrator</code></td>
+<td>An administrator of the organisation</td>
+</tr>
+<tr class="even">
+<td><code>first</code>, <code>first_again</code></td>
+<td>Two devices of one ordinary account of this organisation</td>
+</tr>
+<tr class="odd">
+<td><code>second</code>, <code>third</code></td>
+<td>Two other ordinary accounts of this organisation</td>
+</tr>
+<tr class="even">
+<td><code>outsider</code></td>
+<td>An administrator of another organisation</td>
+</tr>
+<tr class="odd">
+<td><code>off</code></td>
+<td>Someone of an organisation where Agora is off. May be absent</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li><strong>Give it organisations made for this run</strong>, never one that people use. It creates logs, writes to the directory and publishes key packages, and nothing removes them.</li>
+<li><strong>Its devices are new at each run.</strong> A device that already published a key package cannot show what happens when none is left.</li>
+<li>It speaks HTTP without TLS, so it runs beside the relay.</li>
+<li>The report never shows a token, even one that the relay repeats in an answer.</li>
+<li>It ends with 0 when every check passes, 1 when one fails, 2 when it could not start.</li>
+</ul>
+<p>A run takes as long as the longest wait of the relay, and a few seconds more: most checks run at the same time. The last two run alone, because the others would disturb them.</p>
+<p>A relay stays free where its page leaves it free. One that answers <code>rate_exceeded</code> is asked again after its <code>Retry-After</code>, and neither that time nor the one it took to refuse is held against it. One that is slow to say what it did is not at fault either, and a wait is timed from when a reader could see it done.</p>
+<p><strong>The clock is the one of the program</strong>, and it also counts the network. So a wait is timed until two measures show the same, and one pause makes no fault. When the relay kept the reader waiting too, a measure shows nothing. After five of them the check fails with <code>not measured</code>: nobody could tell, which is not to say that the relay is late.</p>
+<p>A server that lags behind the one that took an entry is asked again for a second. Pages may be of any size, and lists in any order. But a wait with nothing to say lasts <code>wait_seconds</code>, and one with something to say answers within half of that, or two seconds. The reader that times it may be sent to a server that lags: a wait that is late by less than that second can pass.</p>
+<h2 id="what-it-cannot-see">What it cannot see</h2>
+<ul>
+<li>An entry emptied after its retention, and what a retry gets then.</li>
+<li>The ceilings on rate, on volume and on the waits of a device.</li>
+<li>What happens to a wait when the server stops.</li>
+<li>An accepted entry lost when the server is killed.</li>
+<li>A token of another kind, expired or revoked.</li>
+<li>What becomes of the places of an account that leaves the organisation and comes back.</li>
+<li>A body that never comes whole.</li>
+</ul>
+<p>The relay proves these with tests of its own.</p>
+<h2 id="the-relay-in-memory">The relay in memory</h2>
+<p><code>agora_conformance::reference</code> is a relay that follows the page and nothing more. The checks pass against it, and <code>scripts/mutants.py</code> breaks it one rule at a time: each time, the check that names the rule fails. A client can be tried against it without a server. It keeps nothing, empties nothing, and caps neither rate nor volume.</p>
+</article>
+<nav class="pager" aria-label="Pages"><a href="client.html"><svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m14.5 6-6 6 6 6"/></svg>Unix client</a><span></span></nav>
+<footer><span>Agora · <a href="https://github.com/iterion-cloud/agora/blob/9624de007c312d7a047c593e8c40ea8c7444cda0/LICENSE">MIT</a></span>
+<a href="https://github.com/iterion-cloud/agora/tree/9624de007c312d7a047c593e8c40ea8c7444cda0">Documented revision <code>9624de0</code></a></footer>
+</main></div>
+<dialog id="finder" aria-label="Search">
+<div class="input"><svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0Zm-2 5 6 6"/></svg><input type="search" aria-label="Search" placeholder="Search documentation" autocomplete="off"><button type="button" id="clear" title="Close" aria-label="Close"><svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m6 6 12 12M6 18 18 6"/></svg></button></div>
+<div id="results"></div><p hidden>No results</p></dialog>
+<dialog id="viewer" aria-label="Expanded diagram">
+<div class="controls"><button id="minus" aria-label="Zoom −">−</button><output></output><button id="plus" aria-label="Zoom +">+</button><button type="button" id="exit" title="Close" aria-label="Close"><svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m6 6 12 12M6 18 18 6"/></svg></button></div>
+<div class="canvas"></div></dialog>
+</body></html>

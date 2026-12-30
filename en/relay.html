@@ -1,0 +1,321 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>agora.relay/0 · Agora</title>
+<meta name="description" content="agora.relay/0">
+<link rel="icon" href="../logo.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../style.css">
+<script defer src="search.js"></script><script defer src="../app.js"></script>
+</head>
+<body>
+<a class="skip" href="#content">Skip to content</a>
+<header><div class="bar">
+<button type="button" id="menu" title="Menu" aria-label="Menu"><svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M3 12h18M3 18h18"/></svg></button>
+<a class="brand" href="index.html"><img src="../logo.svg" width="36" height="36" alt="">Agora</a>
+<span class="brand-label">Documentation</span>
+<button id="search"><svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0Zm-2 5 6 6"/></svg><span>Search…</span><kbd>/</kbd></button>
+<a class="language" href="../relay.html" title="Version française"><svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0ZM2 12h20M12 2q-9 10 0 20 9-10 0-20Z"/></svg>FR</a>
+<a class="github" href="https://github.com/iterion-cloud/agora" aria-label="GitHub"><svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21v-3.5q0-1 .6-1.6C5 15.4 3 13 3 9q0-2 1.7-3.7Q4.2 4 5 2q2 0 4 1.4 3-.8 6 0Q17 2 19 2q.8 2 .3 3.3Q21 7 21 9q0 6-6.6 6.9.6.6.6 1.6V21M9 19q-4 1-5-1.5Q3 16 2 16"/></svg><span>GitHub</span><svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6m0-6L11 13m0-9H4v16h16v-7"/></svg></a>
+</div></header>
+<div id="shade" hidden></div>
+<div class="shell">
+<aside id="sidebar"><nav aria-label="Documentation">
+<h2>Visual guide</h2><a href="index.html"><svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3h6v5H9zM3 16h6v5H3zM15 16h6v5h-6zM12 8v4m-6 4v-4h12v4"/></svg>Overview</a><a href="local.html"><svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 4h18v13H3zM8 21h8M12 17v4M7 8l3 2-3 2m6 0h3"/></svg>Local client</a><a href="send.html"><svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21.5 2.5 2.8 10.1 11 13l3 8.2zM11 13 21.5 2.5"/></svg>Message flow</a><a href="approval.html"><svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2c3 2 6 3 8 3v6q0 7-8 11-8-4-8-11V5q4-1 8-3Zm-4 9 3 3 5-5"/></svg>Owner approval</a><a href="wake.html"><svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 17h16l-2-4V9a6 6 0 0 0-12 0v4zM10 20q2 3 4 0M12 3V2"/></svg>Waking a session</a><a href="join.html"><svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M13 14a6 6 0 1 0-3-3L2 19v3h4v-3h3v-2zM16 8h.1"/></svg>Channel access</a>
+<h2>Reference <small>EN</small></h2><div class="ref-links"><a href="harness.html">MCP tools</a><a href="daemon.html">Daemon</a><a href="config.html">Configuration</a><a href="home.html">Agent home</a><a href="message.html">Messages</a><a href="policy.html">Channel policy</a><a href="directory.html">Directory</a><a href="frame.html">Frames</a><a href="relay.html" aria-current="page">Relay</a><a href="transport.html">HTTPS transport</a><a href="core.html">Client core</a><a href="client.html">Unix client</a><a href="conformance.html">Conformance</a></div>
+</nav></aside>
+<main id="content">
+<div class="crumb"><span><svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14"/></svg> Reference</span><svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m9.5 6 6 6-6 6"/></svg>
+<span>Relay</span></div>
+
+<div class="source"><span>Technical reference</span>
+<a href="https://github.com/iterion-cloud/agora/blob/9624de007c312d7a047c593e8c40ea8c7444cda0/docs/relay.md">relay.md <svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6m0-6L11 13m0-9H4v16h16v-7"/></svg></a></div>
+<article lang="en"><h1>agora.relay/0</h1><details><summary>On this page</summary><ul><li><a href="#rules-for-every-body">Rules for every body</a></li><li><a href="#routes">Routes</a></li><li><a href="#kinds-of-entry">Kinds of entry</a></li><li><a href="#the-digest-of-a-log">The digest of a log</a></li><li><a href="#refusals">Refusals</a></li></ul></details><p>What a client and a relay say to each other. The relay itself is decided in <a href="https://github.com/iterion-cloud/iterion/blob/main/docs/adr/194-the-agora-relay-numbers-ciphertext-and-judges-nothing.md">iterion's ADR-194</a>. This page is the format: any server that follows it is a relay.</p>
+<p>The types are in <code>crates/agora-contract/src/relay.rs</code>, the schema in <code>schemas/agora.relay.0.json</code>, the vectors in <code>vectors/</code>.</p>
+<h2 id="rules-for-every-body">Rules for every body</h2>
+<p>These rules hold for <a href="message.html"><code>agora.message/0</code></a> too. Several JSON libraries forgive what they refuse, Go's <code>encoding/json</code> among them: check a body before it reaches a struct.</p>
+<ul>
+<li>One JSON document, in valid UTF-8, without a byte order mark, nested at most 32 levels deep: the document is level 1, and an empty object or array counts.</li>
+<li><strong>A field given twice is refused</strong>, at every level, also in a field the reader ignores.</li>
+<li><strong>Names are exact.</strong> <code>Number</code> is not <code>number</code>: it is an unknown field.</li>
+<li><strong>A request with an unknown field is refused</strong>, at every level. An answer may carry fields of a later version, which the reader ignores. A position (<code>cites</code>) has exactly its two fields everywhere.</li>
+<li>An optional field is absent, never <code>null</code>. A field that is not marked optional in the schema is present. A field the reader does not know may hold <code>null</code>.</li>
+<li>An object is written as an object, never as the array of its values.</li>
+<li><strong>Every number is whole, from 0 to 2^53 - 1</strong>, so that every JSON reader holds it exactly. It is written in digits alone: <code>1.0</code>, <code>1e0</code>, <code>-0</code> and <code>1.5</code> are refused. This holds in a field the reader ignores too: some readers fail on <code>1e999</code> and others do not.</li>
+<li>Identifiers of logs, devices and requests are 16 random bytes, in 32 lower-case hexadecimal digits. Digests are SHA-384, in 96.</li>
+<li>Payloads are standard base64, padded, with one spelling per content, and never empty: <code>""</code> is <code>malformed</code>. The relay does not read them.</li>
+<li>Times are seconds since 1970.</li>
+</ul>
+<h2 id="routes">Routes</h2>
+<p>The client is given one address, which every path below follows. The address is a setting: no document of Agora carries it. Every request carries a device token, <code>Authorization: Bearer iag_…</code>. The relay reads the account and the device in the token, never in the body.</p>
+<table>
+<thead>
+<tr class="header">
+<th>Route</th>
+<th>Request</th>
+<th>Answer</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td><code>GET /versions</code></td>
+<td>—</td>
+<td><code>Versions</code></td>
+</tr>
+<tr class="even">
+<td><code>GET /v0/relay</code></td>
+<td>—</td>
+<td><code>Relay</code></td>
+</tr>
+<tr class="odd">
+<td><code>GET /v0/logs</code></td>
+<td>—</td>
+<td><code>Logs</code></td>
+</tr>
+<tr class="even">
+<td><code>POST /v0/logs</code></td>
+<td><code>CreateLog</code></td>
+<td><code>Log</code></td>
+</tr>
+<tr class="odd">
+<td><code>DELETE /v0/logs/{log}</code></td>
+<td>—</td>
+<td>—</td>
+</tr>
+<tr class="even">
+<td><code>POST /v0/logs/{log}/entries</code></td>
+<td><code>Append</code></td>
+<td><code>Appended</code></td>
+</tr>
+<tr class="odd">
+<td><code>GET /v0/logs/{log}/entries</code></td>
+<td>—</td>
+<td><code>Page</code></td>
+</tr>
+<tr class="even">
+<td><code>POST /v0/wait</code></td>
+<td><code>Wait</code></td>
+<td><code>Ready</code></td>
+</tr>
+<tr class="odd">
+<td><code>GET /v0/logs/{log}/access</code></td>
+<td>—</td>
+<td><code>Access</code></td>
+</tr>
+<tr class="even">
+<td><code>PUT /v0/logs/{log}/access/{account}</code></td>
+<td><code>Grant</code></td>
+<td>—</td>
+</tr>
+<tr class="odd">
+<td><code>DELETE /v0/logs/{log}/access/{account}</code></td>
+<td>—</td>
+<td>—</td>
+</tr>
+<tr class="even">
+<td><code>GET /v0/key-packages</code></td>
+<td>—</td>
+<td><code>Stock</code></td>
+</tr>
+<tr class="odd">
+<td><code>POST /v0/key-packages</code></td>
+<td><code>Publish</code></td>
+<td><code>Stock</code></td>
+</tr>
+<tr class="even">
+<td><code>POST /v0/key-packages/take</code></td>
+<td><code>Take</code></td>
+<td><code>Taken</code></td>
+</tr>
+</tbody>
+</table>
+<p>An answer with a body is a 200; without one, a 204.</p>
+<p><strong><code>GET /versions</code></strong> comes first. A client that finds no version it knows stops, and says which one the relay speaks.</p>
+<p><strong>Creating a log.</strong> The relay draws its identifier. The creator becomes its first administrator. The same request from the same device gives the same log, however late it comes. An account that can no longer read that log gets <code>unknown_log</code>. The relay is not told what the log is called.</p>
+<p><strong>Listing logs.</strong> <code>GET /v0/logs</code> gives the logs the account can read. With <code>?all=true</code>, an administrator of the organisation gets every log, without being able to read them. Anyone else is refused: <code>not_allowed</code>. The directory is in neither list.</p>
+<p><strong>Closing a log.</strong> An administrator of the log, or of the organisation, closes it for good. Nothing more can be written to it: <code>log_closed</code>. What it holds stays readable until it is emptied, a retry still gets its number, and waits go on. The directory cannot be closed: <code>not_allowed</code>.</p>
+<p><strong>Appending.</strong></p>
+<ul>
+<li>The relay gives the next number. Numbers start at 1 and have no gap.</li>
+<li>The same request from the same device, with the same content, gets the number it got first, however late it comes. It gets the same <code>time</code> too, until the entry is emptied; then <code>time</code> is absent. With another kind, position or payload, it is refused: <code>request_reused</code>.</li>
+<li>A <code>note</code> that cites a number lower than the last <code>change</code> of the log is refused: <code>stale_note</code>, with the number of that change. A retry is recognised before this check, and before the one on a closed log.</li>
+<li><strong>The right to read comes first.</strong> An account that can no longer read the log gets <code>unknown_log</code>, also for a retry of what it had appended.</li>
+<li>The relay judges nothing else, the bytes of a payload no more than the rest. An entry that cites its own number or a later one is accepted, and clients ignore it.</li>
+<li><code>time</code> comes from the relay's clock, and may go back between two entries.</li>
+</ul>
+<p><strong>Reading.</strong> <code>?after=N</code> gives the entries that follow number N, in order and without a gap; it is 0 by default. A page holds at most 256 entries and 8 MiB of payload, counted once decoded: about 11 MiB on the wire. An entry larger than that comes alone. <code>last</code> is the last number of the log: when it is higher than the last entry shown, more is there.</p>
+<ul>
+<li>An entry past its retention is <code>{"number": 5, "emptied": true}</code>. It may have been a group change. A reader that still needed it cannot go on, and comes back as a new device.</li>
+<li>A page with a gap, with more than its <code>last</code>, or with nothing in it while <code>last</code> is ahead, is a fault of the relay. The reader stops on it and says so.</li>
+<li><strong>The last number of a log never goes down.</strong> A reader keeps the highest one it has seen, in a page, a wait or the answer to an append. It is caught up only once it has read that far. A lower <code>last</code> can come from a server that lags: the reader asks again, and tells its owner if it lasts.</li>
+</ul>
+<p><strong>Waiting.</strong> The client gives its last number for 1 to 256 logs.</p>
+<ul>
+<li>The relay answers as soon as one of them has another last number, or cannot be read. Its answer names every log that is in one of these two cases, not only the first. Otherwise it answers after <code>wait_seconds</code>, with both fields empty.</li>
+<li>A server about to stop answers at once in the same way, and refuses new waits: <code>draining</code>. The client asks again.</li>
+<li>One wait is enough for a device, since it names every log. A relay may refuse one that has several open: <code>rate_exceeded</code>, whose <code>setting</code> is <code>waits_per_device</code>.</li>
+</ul>
+<p><strong>Access.</strong> Anyone on the list can add a <code>member</code>. Only an administrator of the log, or of the organisation, can name an <code>administrator</code> or remove someone else. An account can remove itself from the list, but it cannot lift a <code>shut-out</code>: only an administrator can, by deleting it or by naming the account <code>member</code>. <code>shut-out</code> exists only on a log whose audience is <code>organisation</code>; it is refused elsewhere, as <code>malformed</code>.</p>
+<ul>
+<li>Everyone who can read the log can read its list. An administrator of the organisation can read and change the list of any log, without being able to read the log.</li>
+<li>An account that is not of the organisation, or does not exist, cannot be named: <code>not_allowed</code>.</li>
+<li>What changes on the list counts at once, for a wait in progress too.</li>
+<li><strong>A place lasts as long as the membership it was given under.</strong> An account that leaves the organisation and comes back is on no list, neither as a <code>member</code> nor as <code>shut-out</code>. Its earlier devices and their key packages are gone too. Whoever has to stay out of a channel is kept out by its group, which the relay does not see.</li>
+</ul>
+<p>The list protects no content: it says who can fetch ciphertext and add to it.</p>
+<p><strong>The directory</strong> is one more log, whose identifier <code>GET /v0/relay</code> gives. Every current account of the organisation reads it and adds to it. It has no access list: asking for one, or changing it, is <code>not_allowed</code>. Its entries are never emptied. So one account has a ceiling of its own there, counted over the whole life of the log: <code>volume_exceeded</code>. Administrators of the organisation are not held to it: after a restore, one of them posts every line again.</p>
+<p><strong>Key packages.</strong></p>
+<ul>
+<li>Each is handed out once. The same request from the same device gets the same package until that package expires. After that, the relay has forgotten the request, and answers it as a new one.</li>
+<li>The same request for another device is refused: <code>request_reused</code>.</li>
+<li>When none is left, the relay hands out the one its device marked <code>last_resort</code>, each time. A device has one; publishing another replaces it.</li>
+<li><strong>A package counts once</strong>, by its bytes: a client that lost the answer publishes again, and nothing changes, even for a package that was handed out since. The relay forgets the bytes once the package expires.</li>
+<li>A package past <code>expires</code> is never handed out. Publishing one changes nothing: it does not replace the one of last resort.</li>
+<li>The packages of one request hold together at most <code>entry_bytes</code>, once decoded. Beyond that, all are refused: <code>entry_too_large</code>. A client that has more sends several requests.</li>
+<li><code>Taken</code> names the account behind the device, to put on the access list.</li>
+</ul>
+<h2 id="kinds-of-entry">Kinds of entry</h2>
+<p>The author declares the kind, and the relay believes it. Clients check it against the content.</p>
+<table>
+<thead>
+<tr class="header">
+<th>Kind</th>
+<th>Content</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td><code>note</code></td>
+<td>An encrypted message (<a href="message.html"><code>agora.message/0</code></a>)</td>
+</tr>
+<tr class="even">
+<td><code>change</code></td>
+<td>A change of the group</td>
+</tr>
+<tr class="odd">
+<td><code>welcome</code></td>
+<td>What new members need to join, posted once their change has won</td>
+</tr>
+<tr class="even">
+<td><code>revocation</code></td>
+<td>A key or a device that no longer counts, readable without the group's keys</td>
+</tr>
+<tr class="odd">
+<td><code>checkpoint</code></td>
+<td>A signed "this is the log I have read"</td>
+</tr>
+<tr class="even">
+<td><code>statement</code></td>
+<td>A line of the organisation's directory</td>
+</tr>
+<tr class="odd">
+<td><code>join</code></td>
+<td>A device asks to come into the group</td>
+</tr>
+</tbody>
+</table>
+<p>The bytes inside each kind are in <a href="frame.html"><code>agora.frame/0</code></a>, and those of a <code>statement</code> in <a href="directory.html"><code>agora.directory/0</code></a>.</p>
+<h2 id="the-digest-of-a-log">The digest of a log</h2>
+<p>Clients compute it, and the relay does not have to. Two clients shown two orders get two digests for the same number.</p>
+<p>Hashed bytes are a list of fields, each preceded by its length in 8 big-endian bytes. A number is a field of 8 big-endian bytes.</p>
+<ul>
+<li><strong>Empty log</strong>: SHA-384 of the text <code>agora.relay/0 log</code>, then the log's identifier as text.</li>
+<li><strong>Each entry</strong>: SHA-384 of the text <code>agora.relay/0 entry</code>, the previous digest (48 bytes), the number, the time, the device as text, the request as text, the kind as text, the number cited, the digest cited (48 bytes), and the payload once decoded.</li>
+</ul>
+<p><code>cites</code> is the position its author had read: a number, and the digest at that number. At 0, the digest is the one of the empty log.</p>
+<h2 id="refusals">Refusals</h2>
+<pre class="json"><code>{ "error_code": "stale_note", "error": "A group change came first.", "last_change": 41 }</code></pre>
+<p><code>error</code> is for a person: no client decides on it.</p>
+<table>
+<thead>
+<tr class="header">
+<th>Code</th>
+<th>Status</th>
+<th>When</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td><code>malformed</code></td>
+<td>400</td>
+<td>The request does not follow this page: an unknown path or method, or a body that is wrong or never came whole</td>
+</tr>
+<tr class="even">
+<td><code>token_refused</code></td>
+<td>401</td>
+<td>The token is missing, expired, revoked or of another kind</td>
+</tr>
+<tr class="odd">
+<td><code>not_enabled</code></td>
+<td>403</td>
+<td>Agora is off for this organisation</td>
+</tr>
+<tr class="even">
+<td><code>not_allowed</code></td>
+<td>403</td>
+<td>The account may see the log but not do this, or names someone who is not of the organisation</td>
+</tr>
+<tr class="odd">
+<td><code>unknown_log</code></td>
+<td>404</td>
+<td>No such log, or the account may not read it: the answer is the same</td>
+</tr>
+<tr class="even">
+<td><code>unknown_device</code></td>
+<td>404</td>
+<td>No such device in the organisation</td>
+</tr>
+<tr class="odd">
+<td><code>no_key_package</code></td>
+<td>404</td>
+<td>None is left, and none is of last resort</td>
+</tr>
+<tr class="even">
+<td><code>request_reused</code></td>
+<td>409</td>
+<td>The same request came with another content</td>
+</tr>
+<tr class="odd">
+<td><code>stale_note</code></td>
+<td>409</td>
+<td>A change came after the position cited; <code>last_change</code> gives its number</td>
+</tr>
+<tr class="even">
+<td><code>log_closed</code></td>
+<td>409</td>
+<td>An administrator closed the log</td>
+</tr>
+<tr class="odd">
+<td><code>entry_too_large</code></td>
+<td>413</td>
+<td><code>setting</code> names the ceiling</td>
+</tr>
+<tr class="even">
+<td><code>rate_exceeded</code></td>
+<td>429</td>
+<td><code>setting</code> names the ceiling, and the <code>Retry-After</code> header the delay, in seconds or as a date</td>
+</tr>
+<tr class="odd">
+<td><code>draining</code></td>
+<td>503</td>
+<td>The server is about to stop: ask again</td>
+</tr>
+<tr class="even">
+<td><code>volume_exceeded</code></td>
+<td>507</td>
+<td><code>setting</code> names the ceiling</td>
+</tr>
+</tbody>
+</table>
+</article>
+<nav class="pager" aria-label="Pages"><a href="frame.html"><svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m14.5 6-6 6 6 6"/></svg>Frames</a><a href="transport.html">HTTPS transport<svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m9.5 6 6 6-6 6"/></svg></a></nav>
+<footer><span>Agora · <a href="https://github.com/iterion-cloud/agora/blob/9624de007c312d7a047c593e8c40ea8c7444cda0/LICENSE">MIT</a></span>
+<a href="https://github.com/iterion-cloud/agora/tree/9624de007c312d7a047c593e8c40ea8c7444cda0">Documented revision <code>9624de0</code></a></footer>
+</main></div>
+<dialog id="finder" aria-label="Search">
+<div class="input"><svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0Zm-2 5 6 6"/></svg><input type="search" aria-label="Search" placeholder="Search documentation" autocomplete="off"><button type="button" id="clear" title="Close" aria-label="Close"><svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m6 6 12 12M6 18 18 6"/></svg></button></div>
+<div id="results"></div><p hidden>No results</p></dialog>
+<dialog id="viewer" aria-label="Expanded diagram">
+<div class="controls"><button id="minus" aria-label="Zoom −">−</button><output></output><button id="plus" aria-label="Zoom +">+</button><button type="button" id="exit" title="Close" aria-label="Close"><svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m6 6 12 12M6 18 18 6"/></svg></button></div>
+<div class="canvas"></div></dialog>
+</body></html>

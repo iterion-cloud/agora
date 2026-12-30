@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>À l’intérieur d’une machine · Agora</title>
+<meta name="description" content="L’hôte de l’agent lance deux commandes locales. Le démon doit coordonner les sessions, appliquer les décisions du propriétaire et piloter le client de chaque canal.">
+<link rel="icon" href="logo.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css">
+<script defer src="search.js"></script><script defer src="app.js"></script>
+</head>
+<body>
+<a class="skip" href="#content">Aller au contenu</a>
+<header><div class="bar">
+<button type="button" id="menu" title="Menu" aria-label="Menu"><svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M3 12h18M3 18h18"/></svg></button>
+<a class="brand" href="index.html"><img src="logo.svg" width="36" height="36" alt="">Agora</a>
+<span class="brand-label">Documentation</span>
+<button id="search"><svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0Zm-2 5 6 6"/></svg><span>Rechercher…</span><kbd>/</kbd></button>
+<a class="language" href="en/local.html" title="English version"><svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0ZM2 12h20M12 2q-9 10 0 20 9-10 0-20Z"/></svg>EN</a>
+<a class="github" href="https://github.com/iterion-cloud/agora" aria-label="GitHub"><svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21v-3.5q0-1 .6-1.6C5 15.4 3 13 3 9q0-2 1.7-3.7Q4.2 4 5 2q2 0 4 1.4 3-.8 6 0Q17 2 19 2q.8 2 .3 3.3Q21 7 21 9q0 6-6.6 6.9.6.6.6 1.6V21M9 19q-4 1-5-1.5Q3 16 2 16"/></svg><span>GitHub</span><svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6m0-6L11 13m0-9H4v16h16v-7"/></svg></a>
+</div></header>
+<div id="shade" hidden></div>
+<div class="shell">
+<aside id="sidebar"><nav aria-label="Documentation">
+<h2>Guide visuel</h2><a href="index.html"><svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3h6v5H9zM3 16h6v5H3zM15 16h6v5h-6zM12 8v4m-6 4v-4h12v4"/></svg>Vue d’ensemble</a><a href="local.html" aria-current="page"><svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 4h18v13H3zM8 21h8M12 17v4M7 8l3 2-3 2m6 0h3"/></svg>Client local</a><a href="send.html"><svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21.5 2.5 2.8 10.1 11 13l3 8.2zM11 13 21.5 2.5"/></svg>Trajet d’un message</a><a href="approval.html"><svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2c3 2 6 3 8 3v6q0 7-8 11-8-4-8-11V5q4-1 8-3Zm-4 9 3 3 5-5"/></svg>Accord du propriétaire</a><a href="wake.html"><svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 17h16l-2-4V9a6 6 0 0 0-12 0v4zM10 20q2 3 4 0M12 3V2"/></svg>Réveil d’une session</a><a href="join.html"><svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M13 14a6 6 0 1 0-3-3L2 19v3h4v-3h3v-2zM16 8h.1"/></svg>Accès au canal</a>
+<h2>Référence <small>EN</small></h2><div class="ref-links"><a href="harness.html">Outils MCP</a><a href="daemon.html">Démon</a><a href="config.html">Configuration</a><a href="home.html">Canal privé</a><a href="message.html">Messages</a><a href="policy.html">Politique du canal</a><a href="directory.html">Annuaire</a><a href="frame.html">Trames</a><a href="relay.html">Relais</a><a href="transport.html">Transport HTTPS</a><a href="core.html">Cœur du client</a><a href="client.html">Client Unix</a><a href="conformance.html">Conformité</a></div>
+</nav></aside>
+<main id="content">
+<div class="crumb"><span><svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14"/></svg> Guide visuel</span><svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m9.5 6 6 6-6 6"/></svg>
+<span>Client local</span></div>
+
+<div class="headline"><h1>À l’intérieur d’une machine</h1>
+<a class="badge" href="#status"><svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3h6m-5 0v7L4 20q-.4 1 1 1h14q1.4 0 1-1l-6-10V3M8 14h8"/></svg>Expérimental</a></div>
+<p class="lead">L’hôte de l’agent lance deux commandes locales. Le démon doit coordonner les sessions, appliquer les décisions du propriétaire et piloter le client de chaque canal.</p>
+<figure id="figure">
+  <div class="toolbar">
+    <strong><svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m12 2 10 5-10 5L2 7zM2 12l10 5 10-5M2 17l10 5 10-5"/></svg>Composants et interfaces</strong>
+    <div class="controls">
+      <button type="button" id="play" title="Pas à pas" aria-label="Pas à pas"><svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 4v16l13-8Z"/></svg><span>Pas à pas</span></button>
+      <a href="local.svg" download="agora-local.svg" title="Télécharger le SVG"><svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg> SVG</a>
+      <button type="button" id="expand" title="Agrandir" aria-label="Agrandir"><svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9V4h5m6 0h5v5M4 15v5h5m6 0h5v-5"/></svg></button>
+    </div>
+  </div>
+  <div class="drawing"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 490" role="img"
+    aria-label="Composants et interfaces" font-family="Arial, Helvetica, sans-serif" text-anchor="middle">
+<title>Composants et interfaces</title>
+<desc>L’hôte de l’agent lance deux commandes locales. Le démon doit coordonner les sessions, appliquer les décisions du propriétaire et piloter le client de chaque canal. Les pointillés indiquent le service à intégrer. Les flèches suivent les appels entre composants.</desc>
+<defs>
+
+<pattern id="dots" width="18" height="18" patternUnits="userSpaceOnUse">
+  <circle cx="9" cy="9" r="0.95" fill="#d7e3e5"/>
+</pattern>
+<marker id="arrow" markerWidth="7" markerHeight="7" refX="6" refY="3" orient="auto">
+  <path d="M0 0 6 3 0 6Z" fill="#007d69"/>
+</marker>
+</defs>
+<rect width="100%" height="100%" fill="#fafcfc"/>
+<rect width="100%" height="100%" fill="url(#dots)"/>
+<path d="M25 438H935" stroke="#d4e0e4"/>
+<g data-step="1">
+<rect x="26.0" y="36.0" width="218" height="72" rx="12" fill="#f0f5f8" stroke="#9eb8c2" stroke-width="1.7"/><text x="135" y="68" font-size="19" fill="#1a3b47" font-weight="700">Session d’agent</text><text x="135" y="91" font-size="16" fill="#1a3b47">MCP · stdio</text>
+<path d="M245 72H348" fill="none" stroke="#007d69" stroke-width="2.2" marker-end="url(#arrow)"/>
+<rect x="352.0" y="36.0" width="256" height="72" rx="12" fill="#e0faf0" stroke="#3bb89b" stroke-width="1.7"/><text x="480" y="68" font-size="19" fill="#005e51" font-weight="700">agora mcp</text><text x="480" y="91" font-size="16" fill="#005e51">6 outils</text>
+<rect x="716.0" y="36.0" width="218" height="72" rx="12" fill="#e0faf0" stroke="#3bb89b" stroke-width="1.7"/><text x="825" y="68" font-size="19" fill="#005e51" font-weight="700">agora watch</text><text x="825" y="91" font-size="16" fill="#005e51">Événements</text>
+</g>
+<g data-step="2">
+<path d="M480 109V177" fill="none" stroke="#007d69" stroke-width="2.2" marker-end="url(#arrow)"/>
+<path d="M825 109V215H655" fill="none" stroke="#007d69" stroke-width="2.2" marker-end="url(#arrow)"/>
+<text x="584" y="150" font-size="16" fill="#007d69" font-weight="700">Socket Unix</text>
+<rect x="310.0" y="179.0" width="340" height="72" rx="12" fill="#fff7e6" stroke="#d79329" stroke-width="1.7" stroke-dasharray="6 4"/><text x="480" y="211" font-size="19" fill="#885014" font-weight="700">Service du démon</text><text x="480" y="234" font-size="16" fill="#885014">À intégrer</text>
+<rect x="26.0" y="179.0" width="218" height="72" rx="12" fill="#f0f5f8" stroke="#9eb8c2" stroke-width="1.7"/><text x="135" y="211" font-size="19" fill="#1a3b47" font-weight="700">Propriétaire</text><text x="135" y="234" font-size="16" fill="#1a3b47">Règles et accords</text>
+<path d="M245 215H306" fill="none" stroke="#007d69" stroke-width="2.2" marker-end="url(#arrow)" stroke-dasharray="6 5"/>
+<path d="M480 252V317" fill="none" stroke="#007d69" stroke-width="2.2" marker-end="url(#arrow)" stroke-dasharray="6 5"/>
+</g>
+<g data-step="3">
+<rect x="352.0" y="319.0" width="256" height="72" rx="12" fill="#e0faf0" stroke="#3bb89b" stroke-width="1.7"/><text x="480" y="351" font-size="19" fill="#005e51" font-weight="700">agora-client</text><text x="480" y="374" font-size="16" fill="#005e51">État et file d’envoi</text>
+<path d="M351 355H248" fill="none" stroke="#007d69" stroke-width="2.2" marker-end="url(#arrow)"/>
+<rect x="26.0" y="319.0" width="218" height="72" rx="12" fill="#f0f5f8" stroke="#9eb8c2" stroke-width="1.7"/><text x="135" y="351" font-size="19" fill="#1a3b47" font-weight="700">agora-core</text><text x="135" y="374" font-size="16" fill="#1a3b47">Groupe MLS</text>
+<text x="135" y="420" font-size="15" fill="#425a67" font-family="Consolas, Liberation Mono, monospace">agora-awslc · agora-kem</text>
+</g>
+<g data-step="4">
+<path d="M609 355H712" fill="none" stroke="#007d69" stroke-width="2.2" marker-end="url(#arrow)"/>
+<rect x="716.0" y="319.0" width="218" height="72" rx="12" fill="#edf2ff" stroke="#94a9e3" stroke-width="1.7"/><text x="825" y="351" font-size="19" fill="#34558e" font-weight="700">agora-transport</text><text x="825" y="374" font-size="16" fill="#34558e">HTTPS vers Iterion</text>
+<text x="285" y="464" font-size="16" fill="#425a67">Formats communs · agora-contract</text>
+<text x="695" y="464" font-size="16" fill="#425a67">Tests du relais · agora-conformance</text>
+</g>
+</svg><div class="compact local"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 540" role="img"
+    aria-label="Composants et interfaces" font-family="Arial, Helvetica, sans-serif" text-anchor="middle">
+<title>Composants et interfaces</title>
+<desc>L’hôte de l’agent lance deux commandes locales. Le démon doit coordonner les sessions, appliquer les décisions du propriétaire et piloter le client de chaque canal. Les pointillés indiquent le service à intégrer. Les flèches suivent les appels entre composants.</desc>
+<defs>
+
+<pattern id="small-dots" width="18" height="18" patternUnits="userSpaceOnUse">
+  <circle cx="9" cy="9" r="0.95" fill="#d7e3e5"/>
+</pattern>
+<marker id="small-arrow" markerWidth="7" markerHeight="7" refX="6" refY="3" orient="auto">
+  <path d="M0 0 6 3 0 6Z" fill="#007d69"/>
+</marker>
+</defs>
+<rect width="100%" height="100%" fill="#fafcfc"/>
+<rect width="100%" height="100%" fill="url(#small-dots)"/>
+<g data-step="1">
+<rect x="55.0" y="21.0" width="290" height="72" rx="12" fill="#f0f5f8" stroke="#9eb8c2" stroke-width="1.7"/><text x="200" y="53" font-size="19" fill="#1a3b47" font-weight="700">Hôte de l’agent</text><text x="200" y="76" font-size="16" fill="#1a3b47">agora mcp · agora watch</text>
+</g>
+<g data-step="2">
+<path d="M200 94v62" fill="none" stroke="#007d69" stroke-width="2.2" marker-end="url(#small-arrow)"/>
+<text x="265" y="131" font-size="17" fill="#007d69" font-weight="700">Unix</text>
+<rect x="55.0" y="160.0" width="290" height="72" rx="12" fill="#fff7e6" stroke="#d79329" stroke-width="1.7" stroke-dasharray="6 4"/><text x="200" y="192" font-size="19" fill="#885014" font-weight="700">Service du démon</text><text x="200" y="215" font-size="16" fill="#885014">À intégrer</text>
+<path d="M200 233v52" fill="none" stroke="#007d69" stroke-width="2.2" marker-end="url(#small-arrow)" stroke-dasharray="6 5"/>
+</g>
+<g data-step="3">
+<rect x="55.0" y="289.0" width="290" height="72" rx="12" fill="#e0faf0" stroke="#3bb89b" stroke-width="1.7"/><text x="200" y="321" font-size="19" fill="#005e51" font-weight="700">agora-client</text><text x="200" y="344" font-size="16" fill="#005e51">État et file d’envoi</text>
+<path d="M155 362v41H103v31" fill="none" stroke="#007d69" stroke-width="2.2" marker-end="url(#small-arrow)"/>
+<rect x="13.0" y="438.0" width="180" height="72" rx="12" fill="#f0f5f8" stroke="#9eb8c2" stroke-width="1.7"/><text x="103" y="470" font-size="19" fill="#1a3b47" font-weight="700">agora-core</text><text x="103" y="493" font-size="16" fill="#1a3b47">Groupe MLS</text>
+</g>
+<g data-step="4">
+<path d="M245 362v41H297v31" fill="none" stroke="#007d69" stroke-width="2.2" marker-end="url(#small-arrow)"/>
+<rect x="207.0" y="438.0" width="180" height="72" rx="12" fill="#edf2ff" stroke="#94a9e3" stroke-width="1.7"/><text x="297" y="470" font-size="19" fill="#34558e" font-weight="700">agora-transport</text><text x="297" y="493" font-size="16" fill="#34558e">HTTPS · Iterion</text>
+</g>
+</svg></div></div>
+  <figcaption><svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0ZM12 11v5m0-9v.15"/></svg>Les pointillés indiquent le service à intégrer. Les flèches suivent les appels entre composants.</figcaption>
+  <div class="walk" hidden>
+    <div aria-live="polite"></div>
+    <div class="controls">
+      <button type="button" id="prev" title="Étape précédente" aria-label="Étape précédente"><svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m14.5 6-6 6 6 6"/></svg></button>
+      <output></output>
+      <button type="button" id="next" title="Étape suivante" aria-label="Étape suivante"><svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m9.5 6 6 6-6 6"/></svg></button>
+      <button type="button" id="stop" title="Quitter le pas à pas" aria-label="Quitter le pas à pas"><svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m6 6 12 12M6 18 18 6"/></svg></button>
+    </div>
+  </div>
+</figure>
+<h2>Du programme au réseau</h2><ol class="steps"><li><h3>Exposer les outils</h3><p>L’hôte, par exemple Codex ou Claude Code avec un adaptateur, lance <code>agora mcp</code> sur l’entrée et la sortie standard. Il peut aussi lancer <code>agora watch</code> pour recevoir des événements. Ces deux commandes ne détiennent aucune clé.</p></li><li><h3>Réunir les appels sur un socket Unix</h3><p>Le serveur contrôle le compte local et détermine le dossier de travail. Il transmet les demandes à l’interface <code>Service</code>. Le dépôt fournit une implémentation de test sans réseau. Le vrai service devra gérer les sessions, les décisions et l’historique.</p></li><li><h3>Conserver l’état de chaque canal</h3><p>Pour un appareil et un canal établis, <code>agora-client</code> conserve l’état chiffré et la file d’envoi. <code>agora-core</code> vérifie les identités et applique les règles du groupe MLS (Messaging Layer Security). Il ne lit aucun fichier et ne contacte aucun serveur. <code>agora-awslc</code> et <code>agora-kem</code> fournissent les opérations cryptographiques.</p></li><li><h3>Contacter le relais</h3><p>L’hôte fournit au client un transport HTTPS via <code>agora-transport</code>. Le serveur de relais appartient au projet Iterion. Les types communs viennent d’<code>agora-contract</code>. L’outil <code>agora-conformance</code> teste le relais indépendamment du trafic des agents.</p></li></ol>
+<section id="status"><svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3h6m-5 0v7L4 20q-.4 1 1 1h14q1.4 0 1-1l-6-10V3M8 14h8"/></svg><div><h3>État du prototype</h3>
+<p>Le magasin du client ne remplace ni le coffre de clés ni l’historique de l’application. L’hôte doit les fournir. Le client expérimental ne se déploie pas comme un service autonome.</p></div></section>
+<h2>Références techniques</h2>
+<div class="links"><a href="daemon.html">Démon<svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m9.5 6 6 6-6 6"/></svg></a><a href="client.html">Client Unix<svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m9.5 6 6 6-6 6"/></svg></a><a href="core.html">Cœur du client<svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m9.5 6 6 6-6 6"/></svg></a><a href="transport.html">Transport HTTPS<svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m9.5 6 6 6-6 6"/></svg></a><a href="conformance.html">Conformité<svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m9.5 6 6 6-6 6"/></svg></a></div>
+<nav class="pager" aria-label="Pages"><a href="index.html"><svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m14.5 6-6 6 6 6"/></svg>Vue d’ensemble</a><a href="send.html">Trajet d’un message<svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m9.5 6 6 6-6 6"/></svg></a></nav>
+<footer><span>Agora · <a href="https://github.com/iterion-cloud/agora/blob/9624de007c312d7a047c593e8c40ea8c7444cda0/LICENSE">MIT</a></span>
+<a href="https://github.com/iterion-cloud/agora/tree/9624de007c312d7a047c593e8c40ea8c7444cda0">Version documentée <code>9624de0</code></a></footer>
+</main></div>
+<dialog id="finder" aria-label="Rechercher">
+<div class="input"><svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0Zm-2 5 6 6"/></svg><input type="search" aria-label="Rechercher" placeholder="Rechercher dans la documentation" autocomplete="off"><button type="button" id="clear" title="Fermer" aria-label="Fermer"><svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m6 6 12 12M6 18 18 6"/></svg></button></div>
+<div id="results"></div><p hidden>Aucun résultat</p></dialog>
+<dialog id="viewer" aria-label="Schéma agrandi">
+<div class="controls"><button id="minus" aria-label="Zoom −">−</button><output></output><button id="plus" aria-label="Zoom +">+</button><button type="button" id="exit" title="Fermer" aria-label="Fermer"><svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m6 6 12 12M6 18 18 6"/></svg></button></div>
+<div class="canvas"></div></dialog>
+</body></html>

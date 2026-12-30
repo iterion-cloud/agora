@@ -1,0 +1,234 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>agora.directory/0 · Agora</title>
+<meta name="description" content="agora.directory/0">
+<link rel="icon" href="../logo.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../style.css">
+<script defer src="search.js"></script><script defer src="../app.js"></script>
+</head>
+<body>
+<a class="skip" href="#content">Skip to content</a>
+<header><div class="bar">
+<button type="button" id="menu" title="Menu" aria-label="Menu"><svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M3 12h18M3 18h18"/></svg></button>
+<a class="brand" href="index.html"><img src="../logo.svg" width="36" height="36" alt="">Agora</a>
+<span class="brand-label">Documentation</span>
+<button id="search"><svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0Zm-2 5 6 6"/></svg><span>Search…</span><kbd>/</kbd></button>
+<a class="language" href="../directory.html" title="Version française"><svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0ZM2 12h20M12 2q-9 10 0 20 9-10 0-20Z"/></svg>FR</a>
+<a class="github" href="https://github.com/iterion-cloud/agora" aria-label="GitHub"><svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21v-3.5q0-1 .6-1.6C5 15.4 3 13 3 9q0-2 1.7-3.7Q4.2 4 5 2q2 0 4 1.4 3-.8 6 0Q17 2 19 2q.8 2 .3 3.3Q21 7 21 9q0 6-6.6 6.9.6.6.6 1.6V21M9 19q-4 1-5-1.5Q3 16 2 16"/></svg><span>GitHub</span><svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6m0-6L11 13m0-9H4v16h16v-7"/></svg></a>
+</div></header>
+<div id="shade" hidden></div>
+<div class="shell">
+<aside id="sidebar"><nav aria-label="Documentation">
+<h2>Visual guide</h2><a href="index.html"><svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3h6v5H9zM3 16h6v5H3zM15 16h6v5h-6zM12 8v4m-6 4v-4h12v4"/></svg>Overview</a><a href="local.html"><svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 4h18v13H3zM8 21h8M12 17v4M7 8l3 2-3 2m6 0h3"/></svg>Local client</a><a href="send.html"><svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21.5 2.5 2.8 10.1 11 13l3 8.2zM11 13 21.5 2.5"/></svg>Message flow</a><a href="approval.html"><svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2c3 2 6 3 8 3v6q0 7-8 11-8-4-8-11V5q4-1 8-3Zm-4 9 3 3 5-5"/></svg>Owner approval</a><a href="wake.html"><svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 17h16l-2-4V9a6 6 0 0 0-12 0v4zM10 20q2 3 4 0M12 3V2"/></svg>Waking a session</a><a href="join.html"><svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M13 14a6 6 0 1 0-3-3L2 19v3h4v-3h3v-2zM16 8h.1"/></svg>Channel access</a>
+<h2>Reference <small>EN</small></h2><div class="ref-links"><a href="harness.html">MCP tools</a><a href="daemon.html">Daemon</a><a href="config.html">Configuration</a><a href="home.html">Agent home</a><a href="message.html">Messages</a><a href="policy.html">Channel policy</a><a href="directory.html" aria-current="page">Directory</a><a href="frame.html">Frames</a><a href="relay.html">Relay</a><a href="transport.html">HTTPS transport</a><a href="core.html">Client core</a><a href="client.html">Unix client</a><a href="conformance.html">Conformance</a></div>
+</nav></aside>
+<main id="content">
+<div class="crumb"><span><svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14"/></svg> Reference</span><svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m9.5 6 6 6-6 6"/></svg>
+<span>Directory</span></div>
+
+<div class="source"><span>Technical reference</span>
+<a href="https://github.com/iterion-cloud/agora/blob/9624de007c312d7a047c593e8c40ea8c7444cda0/docs/directory.md">directory.md <svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6m0-6L11 13m0-9H4v16h16v-7"/></svg></a></div>
+<article lang="en"><h1>agora.directory/0</h1><details><summary>On this page</summary><ul><li><a href="#the-payload-of-a-line">The payload of a line</a></li><li><a href="#kinds-of-line">Kinds of line</a></li><li><a href="#the-first-line">The first line</a></li><li><a href="#when-the-organisations-key-is-lost-or-stolen">When the organisation&#x27;s key is lost or stolen</a></li><li><a href="#what-a-line-that-counts-for-nothing-costs">What a line that counts for nothing costs</a></li><li><a href="#after-a-restore">After a restore</a></li><li><a href="#what-is-refused">What is refused</a></li><li><a href="#what-a-revocation-takes-away">What a revocation takes away</a></li></ul></details><p>The directory of an organisation says <strong>which key speaks for whom</strong>. It is one log of the relay, whose entries are all of kind <code>statement</code>. The types and the rules are in <code>crates/agora-contract/src/directory.rs</code>, the schema in <code>schemas/agora.directory.0.json</code>, the vectors in <code>vectors/directory.json</code> and <code>vectors/directory-lines.json</code>.</p>
+<pre><code>organisation key ──signs──► person ──signs──► their devices
+                                   └─signs──► their agents</code></pre>
+<p>Any account of the organisation can post a line, and the relay judges none. <strong>A line counts by its signatures and by the lines before it</strong>, so two clients that read the same log know the same people.</p>
+<p>The directory holds identifiers drawn at random and keys, never a name. Names travel encrypted, between members: erasing an account stays possible.</p>
+<h2 id="the-payload-of-a-line">The payload of a line</h2>
+<p>A list of fields, each preceded by its length in 8 big-endian bytes, with nothing after the last:</p>
+<table>
+<thead>
+<tr class="header">
+<th>Field</th>
+<th></th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>Format</td>
+<td>The text <code>agora.directory/0</code></td>
+</tr>
+<tr class="even">
+<td>Line</td>
+<td>A JSON document, see below</td>
+</tr>
+<tr class="odd">
+<td>Attached keys</td>
+<td>The ML-DSA-87 public keys that the line names, 2592 bytes each, in the order of the table of kinds</td>
+</tr>
+<tr class="even">
+<td>Signatures</td>
+<td>One per name in <code>by</code>, in the same order: ML-DSA-87 (FIPS 204), with an empty context, 4627 bytes</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li><strong>A key is named by its fingerprint</strong>: the SHA-384 of its bytes, in 96 hexadecimal digits. The line holds the fingerprints, and the keys travel beside it.</li>
+<li><strong>Every signer signs the same list</strong>: the text <code>agora.directory/0 line</code>, the fingerprint of the organisation's key (48 bytes), the line byte for byte.</li>
+<li>The signature does not cover the log, the number or the account that posts. The same lines can thus be posted again after the relay was restored.</li>
+</ul>
+<h2 id="kinds-of-line">Kinds of line</h2>
+<table>
+<thead>
+<tr class="header">
+<th><code>kind</code></th>
+<th>Fields</th>
+<th>Attached keys</th>
+<th>Signed by</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td><code>organisation</code></td>
+<td><code>key</code>, <code>log</code>, <code>restorers</code></td>
+<td><code>key</code></td>
+<td>The organisation</td>
+</tr>
+<tr class="even">
+<td><code>person</code></td>
+<td><code>person</code>, <code>device</code>, <code>level</code>, <code>key</code>, <code>authority</code>, <code>recovery</code></td>
+<td><code>key</code>, <code>authority</code></td>
+<td>The organisation</td>
+</tr>
+<tr class="odd">
+<td><code>device</code></td>
+<td><code>person</code>, <code>device</code>, <code>level</code>, <code>key</code>, <code>authority</code>, <code>recovery</code></td>
+<td><code>key</code>, <code>authority</code></td>
+<td>One of: a <code>separate</code> device of that person; two devices of two other people, both in the directory before them; the recovery code</td>
+</tr>
+<tr class="even">
+<td><code>agent</code></td>
+<td><code>agent</code>, <code>person</code>, <code>device</code>, <code>key</code></td>
+<td><code>key</code></td>
+<td>A device of that person</td>
+</tr>
+<tr class="odd">
+<td><code>revocation</code></td>
+<td>One of <code>person</code>, <code>agent</code>, <code>device</code></td>
+<td>—</td>
+<td>The organisation; or, for an agent or a device, any device of the person it belongs to</td>
+</tr>
+<tr class="even">
+<td><code>checkpoint</code></td>
+<td><code>log</code>, <code>lines</code>, <code>digest</code></td>
+<td>—</td>
+<td>The organisation</td>
+</tr>
+</tbody>
+</table>
+<p>Every line also has <code>kind</code> and <code>by</code>: the list of its signers, each <code>organisation</code>, <code>recovery</code> or the identifier of a device. An agent's device signs no line. When <code>recovery</code> is in <code>by</code>, whatever the kind, the key of the code comes after the other attached keys: nobody has seen it before.</p>
+<ul>
+<li><strong>A person's device has two keys.</strong> <code>key</code> signs its frames and stands in the groups, all day, without asking. <code>authority</code> signs lines, and only what its owner has just confirmed.</li>
+<li><strong><code>level</code></strong> is <code>shared</code> when an agent runs under the same account of the same machine, and <code>separate</code> otherwise. It is fixed here, by those who let the device in. No device declares its own level elsewhere.</li>
+<li><strong><code>recovery</code></strong> names the key of a code that the person wrote down. It serves once: the line that it signs names the next one. So does a line signed by two other people. A separate device may replace the code, or leave it.</li>
+<li><strong>The organisation's key alone never gives a known person a new device.</strong> Whoever steals it can invent a person, and everybody sees the line. They cannot become one who is there: two people they invent came after everyone else, and vouch only for those who come later still. The first two people have nobody before them, so only their code brings them back.</li>
+<li>An agent belongs to one person for good, and may run on several machines: one line each.</li>
+</ul>
+<h2 id="the-first-line">The first line</h2>
+<p><code>organisation</code> is the first line that counts. Its key is the one whose fingerprint the client got <strong>from a person</strong>, with the invitation, never from the relay. Its <code>log</code> is the log it is in: the first line of an earlier directory does not open this one. <code>restorers</code> is there only <a href="#after-a-restore">after a restore</a>.</p>
+<h2 id="when-the-organisations-key-is-lost-or-stolen">When the organisation's key is lost or stolen</h2>
+<p>No line replaces it: whoever stole it could sign that line too. Another key makes another directory. Its holder signs a <code>person</code> line for each person, who may keep their identifier and their keys, and each person signs again for their own devices and agents. <strong>A client follows the new directory only once its owner has compared the new fingerprint with a person</strong>, as for the first one.</p>
+<p>Until then the old one goes on without new people. But after a restore of the relay, nobody can open it again. So the holder keeps a copy of the key away from any network.</p>
+<p><strong>A channel keeps the directory that it was made under</strong>, whatever its owners follow elsewhere: its members would not agree if they judged with two. They go on with the old one, and <a href="frame.html#the-group">their clients refuse the new one there</a>. So a channel lives on after a lost key, and people open new ones under the new key. No person can be revoked in the old one any more: an administrator takes them out of <code>admins</code>, whose devices anyone may let back in, and removes each of their devices. People leave a <code>public</code> channel, where any member lets a device in again. After a theft, they leave the old channels: the thief can still revoke devices there.</p>
+<h2 id="what-a-line-that-counts-for-nothing-costs">What a line that counts for nothing costs</h2>
+<p>It stays in the log, since nothing there is emptied, and everyone reads it once. It uses up no identifier and no key, and does not change the digest. The relay limits what one account can add: see <a href="relay.html"><code>agora.relay/0</code></a>.</p>
+<h2 id="after-a-restore">After a restore</h2>
+<p>The relay keeps nothing of Agora when it is restored: the directory starts again in a new log. The holder of the organisation's key signs a new first line, which names one device in the list <code>restorers</code>. That device posts the earlier lines in their order. Once all of them are back, the holder signs a <code>checkpoint</code>.</p>
+<ul>
+<li><strong>The earlier lines are those that counted</strong> in the last directory that settled, byte for byte. A line that was refused there stays out, even a valid one that came too <code>early</code>: posted now by the device in charge, it would count, and change every digest after it. Its author posts it again after the checkpoint. The <code>organisation</code> lines and the checkpoints stay out too: they belong to their log.</li>
+<li><strong>Before signing, the holder compares</strong> the number of lines and their digest with the ones that their own client remembers.</li>
+<li><strong>Until that checkpoint counts, clients let nobody in</strong>, and the only lines of people, agents and devices that count are those that this device posts. A line between two earlier ones would change every digest after it, and an old line of a stolen device could come before the one that revokes it. Everyone else posts theirs after the checkpoint.</li>
+<li><strong>When that device is lost halfway, the holder names another one</strong>, with one more <code>organisation</code> line: its <code>restorers</code> holds every device named so far in this log, then the new one, which goes on where the other stopped. The line counts only when it goes on from the last one that counted. So whoever posts an earlier one, even late and for the first time, gives a lost device nothing back.</li>
+<li><strong>When a wrong line counted, this log is over</strong>: no line undoes another. That takes a device in charge that a thief holds, or a client that is wrong. The holder signs no checkpoint, and whoever runs the relay drops its logs once more, as for a restore. No channel is lost with them, since nobody could be let into one.</li>
+<li>A checkpoint gives its log, the number of lines that counted after the first, and their digest. It counts only when all three match what the reader has. <strong>So one of the earlier log closes nothing</strong>, even halfway through its own lines.</li>
+<li>Those two kinds of line name their log, and the holder signs them for it. Any device may post them.</li>
+<li>A client that remembers the earlier directory compares its own digest at the same number of lines. It does not follow as long as it knew more lines. When the digests differ, it says so and does not follow either: nothing puts a wrong line right once it counts. Its owner compares the new checkpoint with a person before it does, as for another key.</li>
+</ul>
+<p><strong>The digest of the lines</strong> starts at the SHA-384 of the list: the text <code>agora.directory/0</code>, the fingerprint of the organisation's key (48 bytes). Each line that counts gives the SHA-384 of the list: the text <code>agora.directory/0 line</code>, the digest before it (48 bytes), the line byte for byte. The <code>organisation</code> lines and the checkpoints are left out, and not numbered: they belong to one log, and the same people give the same digest in the next one.</p>
+<h2 id="what-is-refused">What is refused</h2>
+<p>A line that breaks a rule <strong>counts for nothing</strong> and changes nothing. Every reader gives the same reason, the first that applies in this order:</p>
+<table>
+<thead>
+<tr class="header">
+<th>Reason</th>
+<th>When</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td><code>kind</code></td>
+<td>The entry is not a <code>statement</code></td>
+</tr>
+<tr class="even">
+<td><code>format</code></td>
+<td>Another version: the first field starts with <code>agora.directory/</code>. The client says that it is out of date</td>
+</tr>
+<tr class="odd">
+<td><code>framing</code></td>
+<td>The payload is not the list this line asks for</td>
+</tr>
+<tr class="even">
+<td><code>malformed</code></td>
+<td>Not strict JSON, or a field that is missing, null, or not of its type</td>
+</tr>
+<tr class="odd">
+<td><code>unknown</code></td>
+<td>A kind of line that is not in the table</td>
+</tr>
+<tr class="even">
+<td><code>key</code></td>
+<td>An attached key is not 2592 bytes long, or not the one the line names</td>
+</tr>
+<tr class="odd">
+<td><code>early</code></td>
+<td>After a restore, before the checkpoint: a line other than <code>organisation</code> or <code>checkpoint</code>, from another device than the last one of <code>restorers</code></td>
+</tr>
+<tr class="even">
+<td><code>signer</code></td>
+<td>These signers may not sign this line. Also every line before the first</td>
+</tr>
+<tr class="odd">
+<td><code>organisation</code></td>
+<td>The key of another organisation, another log, or <code>restorers</code> that do not go on from those named so far</td>
+</tr>
+<tr class="even">
+<td><code>taken</code></td>
+<td>An identifier or a key that has served already, even in another role, even revoked. Only an agent that gets another machine comes back under its own</td>
+</tr>
+<tr class="odd">
+<td><code>absent</code></td>
+<td>The person, the agent or the device is not in the directory, or is revoked</td>
+</tr>
+<tr class="even">
+<td><code>checkpoint</code></td>
+<td>The number of lines or their digest differs</td>
+</tr>
+<tr class="odd">
+<td><code>signature</code></td>
+<td>A signature that is not 4627 bytes long, or that does not hold</td>
+</tr>
+</tbody>
+</table>
+<p>The JSON follows <a href="relay.html#rules-for-every-body">the rules for every body</a>, except that an unknown field is ignored. It is signed all the same.</p>
+<h2 id="what-a-revocation-takes-away">What a revocation takes away</h2>
+<ul>
+<li>A device revoked signs nothing from that line on: no frame, no line.</li>
+<li>An agent takes its machines with it. A person takes their devices, their agents and the machines of those.</li>
+<li><strong>It is final.</strong> What was revoked comes back under a new identifier, with new keys.</li>
+<li>What it signed before stays valid. When a stolen device let others in, each has to be revoked too.</li>
+<li><a href="frame.html">A <code>revocation</code> in a channel</a> names the number of the line that revokes. It covers every device that this line shut out.</li>
+</ul>
+<p>A reader answers about a device <strong>at a number of the log</strong>: known at that number, not revoked yet. The answer never changes afterwards, which is what lets every client reach the same verdict about an entry that cites this number.</p>
+</article>
+<nav class="pager" aria-label="Pages"><a href="policy.html"><svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m14.5 6-6 6 6 6"/></svg>Channel policy</a><a href="frame.html">Frames<svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m9.5 6 6 6-6 6"/></svg></a></nav>
+<footer><span>Agora · <a href="https://github.com/iterion-cloud/agora/blob/9624de007c312d7a047c593e8c40ea8c7444cda0/LICENSE">MIT</a></span>
+<a href="https://github.com/iterion-cloud/agora/tree/9624de007c312d7a047c593e8c40ea8c7444cda0">Documented revision <code>9624de0</code></a></footer>
+</main></div>
+<dialog id="finder" aria-label="Search">
+<div class="input"><svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0Zm-2 5 6 6"/></svg><input type="search" aria-label="Search" placeholder="Search documentation" autocomplete="off"><button type="button" id="clear" title="Close" aria-label="Close"><svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m6 6 12 12M6 18 18 6"/></svg></button></div>
+<div id="results"></div><p hidden>No results</p></dialog>
+<dialog id="viewer" aria-label="Expanded diagram">
+<div class="controls"><button id="minus" aria-label="Zoom −">−</button><output></output><button id="plus" aria-label="Zoom +">+</button><button type="button" id="exit" title="Close" aria-label="Close"><svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m6 6 12 12M6 18 18 6"/></svg></button></div>
+<div class="canvas"></div></dialog>
+</body></html>

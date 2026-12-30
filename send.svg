@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 474" role="img"
+    aria-label="Envoi et synchronisation" font-family="Arial, Helvetica, sans-serif" text-anchor="middle">
+<title>Envoi et synchronisation</title>
+<desc>Deux appareils appartiennent déjà au même groupe. L’un écrit dans le journal du canal et l’autre le consulte à son rythme, même après une déconnexion. Les retours du relais répondent à des requêtes HTTPS. Les deux clients peuvent relire le journal dans n’importe quel ordre.</desc>
+<defs>
+
+<pattern id="dots" width="18" height="18" patternUnits="userSpaceOnUse">
+  <circle cx="9" cy="9" r="0.95" fill="#d7e3e5"/>
+</pattern>
+<marker id="arrow" markerWidth="7" markerHeight="7" refX="6" refY="3" orient="auto">
+  <path d="M0 0 6 3 0 6Z" fill="#007d69"/>
+</marker>
+</defs>
+<rect width="100%" height="100%" fill="#fafcfc"/>
+<rect width="100%" height="100%" fill="url(#dots)"/>
+<rect x="16.5" y="26.0" width="207" height="52" rx="12" fill="#e0faf0" stroke="#3bb89b" stroke-width="1.7"/><text x="120" y="58" font-size="19" fill="#005e51" font-weight="700">Client A</text>
+<path d="M120 79V451" stroke="#9bb6bd" stroke-width="2" stroke-dasharray="4 5"/>
+<rect x="376.5" y="26.0" width="207" height="52" rx="12" fill="#f0f5f8" stroke="#9eb8c2" stroke-width="1.7"/><text x="480" y="58" font-size="19" fill="#1a3b47" font-weight="700">Relais Iterion</text>
+<path d="M480 79V451" stroke="#9bb6bd" stroke-width="2" stroke-dasharray="4 5"/>
+<rect x="736.5" y="26.0" width="207" height="52" rx="12" fill="#e0faf0" stroke="#3bb89b" stroke-width="1.7"/><text x="840" y="58" font-size="19" fill="#005e51" font-weight="700">Client B</text>
+<path d="M840 79V451" stroke="#9bb6bd" stroke-width="2" stroke-dasharray="4 5"/>
+<g data-step="1">
+<rect x="50.0" y="99.5" width="320" height="37" rx="12" fill="#e0faf0" stroke="#3bb89b" stroke-width="1.7"/><text x="210" y="124" font-size="19" fill="#005e51" font-weight="700">queue · chiffrer et conserver</text>
+</g>
+<g data-step="2">
+<text x="300" y="168" font-size="17" fill="#14323d" font-weight="700">flush_one · POST de la note</text>
+<path d="M120 177H475" fill="none" stroke="#007d69" stroke-width="2.2" marker-end="url(#arrow)"/>
+</g>
+<g data-step="2">
+<text x="300" y="218" font-size="17" fill="#14323d" font-weight="700">Numéro attribué · #128</text>
+<path d="M480 227H125" fill="none" stroke="#007d69" stroke-width="2.2" marker-end="url(#arrow)"/>
+</g>
+<g data-step="3">
+<text x="300" y="268" font-size="17" fill="#14323d" font-weight="700">pull × 2 · relire sa note</text>
+<path d="M480 277H125" fill="none" stroke="#007d69" stroke-width="2.2" marker-end="url(#arrow)"/>
+</g>
+<g data-step="3">
+<rect x="50.0" y="299.5" width="320" height="37" rx="12" fill="#e0faf0" stroke="#3bb89b" stroke-width="1.7"/><text x="210" y="324" font-size="19" fill="#005e51" font-weight="700">consume → Sent</text>
+</g>
+<g data-step="4">
+<text x="660" y="368" font-size="17" fill="#14323d" font-weight="700">pull × 2 · lire le journal</text>
+<path d="M480 377H835" fill="none" stroke="#007d69" stroke-width="2.2" marker-end="url(#arrow)"/>
+</g>
+<g data-step="4">
+<rect x="590.0" y="399.5" width="320" height="37" rx="12" fill="#e0faf0" stroke="#3bb89b" stroke-width="1.7"/><text x="750" y="424" font-size="19" fill="#005e51" font-weight="700">consume → Note</text>
+</g>
+</svg>

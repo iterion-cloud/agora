@@ -1,0 +1,210 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Reaching the relay · Agora</title>
+<meta name="description" content="Reaching the relay">
+<link rel="icon" href="logo.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css">
+<script defer src="search.js"></script><script defer src="app.js"></script>
+</head>
+<body>
+<a class="skip" href="#content">Aller au contenu</a>
+<header><div class="bar">
+<button type="button" id="menu" title="Menu" aria-label="Menu"><svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M3 12h18M3 18h18"/></svg></button>
+<a class="brand" href="index.html"><img src="logo.svg" width="36" height="36" alt="">Agora</a>
+<span class="brand-label">Documentation</span>
+<button id="search"><svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0Zm-2 5 6 6"/></svg><span>Rechercher…</span><kbd>/</kbd></button>
+<a class="language" href="en/transport.html" title="English version"><svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0ZM2 12h20M12 2q-9 10 0 20 9-10 0-20Z"/></svg>EN</a>
+<a class="github" href="https://github.com/iterion-cloud/agora" aria-label="GitHub"><svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21v-3.5q0-1 .6-1.6C5 15.4 3 13 3 9q0-2 1.7-3.7Q4.2 4 5 2q2 0 4 1.4 3-.8 6 0Q17 2 19 2q.8 2 .3 3.3Q21 7 21 9q0 6-6.6 6.9.6.6.6 1.6V21M9 19q-4 1-5-1.5Q3 16 2 16"/></svg><span>GitHub</span><svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6m0-6L11 13m0-9H4v16h16v-7"/></svg></a>
+</div></header>
+<div id="shade" hidden></div>
+<div class="shell">
+<aside id="sidebar"><nav aria-label="Documentation">
+<h2>Guide visuel</h2><a href="index.html"><svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3h6v5H9zM3 16h6v5H3zM15 16h6v5h-6zM12 8v4m-6 4v-4h12v4"/></svg>Vue d’ensemble</a><a href="local.html"><svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 4h18v13H3zM8 21h8M12 17v4M7 8l3 2-3 2m6 0h3"/></svg>Client local</a><a href="send.html"><svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21.5 2.5 2.8 10.1 11 13l3 8.2zM11 13 21.5 2.5"/></svg>Trajet d’un message</a><a href="approval.html"><svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2c3 2 6 3 8 3v6q0 7-8 11-8-4-8-11V5q4-1 8-3Zm-4 9 3 3 5-5"/></svg>Accord du propriétaire</a><a href="wake.html"><svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 17h16l-2-4V9a6 6 0 0 0-12 0v4zM10 20q2 3 4 0M12 3V2"/></svg>Réveil d’une session</a><a href="join.html"><svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M13 14a6 6 0 1 0-3-3L2 19v3h4v-3h3v-2zM16 8h.1"/></svg>Accès au canal</a>
+<h2>Référence <small>EN</small></h2><div class="ref-links"><a href="harness.html">Outils MCP</a><a href="daemon.html">Démon</a><a href="config.html">Configuration</a><a href="home.html">Canal privé</a><a href="message.html">Messages</a><a href="policy.html">Politique du canal</a><a href="directory.html">Annuaire</a><a href="frame.html">Trames</a><a href="relay.html">Relais</a><a href="transport.html" aria-current="page">Transport HTTPS</a><a href="core.html">Cœur du client</a><a href="client.html">Client Unix</a><a href="conformance.html">Conformité</a></div>
+</nav></aside>
+<main id="content">
+<div class="crumb"><span><svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14"/></svg> Référence</span><svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m9.5 6 6 6-6 6"/></svg>
+<span>Transport HTTPS</span></div>
+
+<div class="source"><span>Référence en anglais</span>
+<a href="https://github.com/iterion-cloud/agora/blob/9624de007c312d7a047c593e8c40ea8c7444cda0/docs/transport.md">transport.md <svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6m0-6L11 13m0-9H4v16h16v-7"/></svg></a></div>
+<article lang="en"><h1>Reaching the relay</h1><details><summary>Sur cette page</summary><ul><li><a href="#what-the-host-sets">What the host sets</a></li><li><a href="#the-connection">The connection</a></li><li><a href="#what-an-error-means">What an error means</a></li><li><a href="#waiting">Waiting</a></li><li><a href="#the-token">The token</a></li><li><a href="#what-it-does-not-do">What it does not do</a></li></ul></details><p><code>agora-transport</code> carries the requests of <a href="client.html"><code>agora-client</code></a> to a <a href="relay.html">relay</a> over HTTPS, waits for something new, and gets the token of a device from iterion. It blocks the thread that calls it, and several threads may share one <code>Https</code>. It keeps nothing on disk.</p>
+<pre class="rust"><code>let sign_in = SignIn::new("https://iterion.example.org", &amp;settings)?;
+let door = Door::open()?;
+let approval = sign_in.ask(&amp;Device::New("laptop"), Some(&amp;door))?;
+// Show approval.page() to the owner, or open it in their browser.
+let code = door.wait(Instant::now() + Duration::from_secs(600), "You can close this page.")?;
+let granted = approval.redeem(&amp;code)?;
+
+let relay = Https::new("https://iterion.example.org/api/agora", &amp;granted.token, &amp;settings)?;
+client.pull(&amp;relay)?;</code></pre>
+<h2 id="what-the-host-sets">What the host sets</h2>
+<table>
+<thead>
+<tr class="header">
+<th><code>Settings</code></th>
+<th>Default</th>
+<th></th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td><code>authorities</code></td>
+<td>none</td>
+<td>Private authorities, trusted beside the public ones</td>
+</tr>
+<tr class="even">
+<td><code>accept_classical_key_exchange</code></td>
+<td>no</td>
+<td>Also accept a server without a hybrid group, by P-384 alone. Who records the traffic today can read it with a quantum computer later</td>
+</tr>
+<tr class="odd">
+<td><code>accept_p256_certificates</code></td>
+<td>no</td>
+<td>Also accept signatures of P-256. Who breaks that curve can pass for the relay and take the token</td>
+</tr>
+<tr class="even">
+<td><code>connect</code></td>
+<td>10 s</td>
+<td>To find the address, then to connect and agree on keys: each has this limit</td>
+</tr>
+<tr class="odd">
+<td><code>answer</code></td>
+<td>30 s</td>
+<td>Until an answer starts</td>
+</tr>
+<tr class="even">
+<td><code>wait</code></td>
+<td>75 s</td>
+<td>The same for a wait. <strong>Keep it above the <code>wait_seconds</code> of the relay</strong>, or no wait ever ends well</td>
+</tr>
+<tr class="odd">
+<td><code>transfer</code></td>
+<td>120 s</td>
+<td>To send a whole body, and to receive one</td>
+</tr>
+<tr class="even">
+<td><code>answer_bytes</code></td>
+<td>16 MiB</td>
+<td>The largest answer. A full page is about 11 MiB, and an entry larger than a page comes alone</td>
+</tr>
+</tbody>
+</table>
+<h2 id="the-connection">The connection</h2>
+<ul>
+<li><strong>TLS 1.3 only.</strong> The key exchange is <code>SecP384r1MLKEM1024</code>, or <code>X25519MLKEM768</code> with a server that does not have it. The client sends a key share for the first one alone, so a server that takes what it is given takes the strongest. The second one costs a round trip.</li>
+<li><strong><code>key_exchange</code> gives the group of the connection that carried the last request.</strong> Show it.</li>
+<li>The ciphers are AES-256-GCM and ChaCha20-Poly1305. A server that has AES-128 alone is refused.</li>
+<li><strong>The certificate is checked for each connection</strong>, since no session is resumed, against the public authorities built into the program and those of the host. Signatures are RSA, P-384, P-521 or ML-DSA. Many public servers have a P-256 certificate: give the relay a P-384 one rather than changing the setting. RSA keys of 2048 bits are accepted, since public authorities still use them. Whether a certificate was revoked is not looked up.</li>
+<li>No redirection is followed, and the proxy settings of the environment are not read.</li>
+<li><strong>No answer comes from a cache</strong>: each request forbids it, and an answer whose <code>Age</code> is not zero is refused. A cache that hides itself cannot be seen.</li>
+<li>A body of more than 256 KiB waits for the server to accept it first, so that a refusal is read.</li>
+</ul>
+<h2 id="what-an-error-means">What an error means</h2>
+<p><code>agora-client</code> gets the errors that <a href="client.html">its page</a> expects, and <code>last_failure</code> gives the reason:</p>
+<table>
+<thead>
+<tr class="header">
+<th><code>Failure</code></th>
+<th><code>agora-client</code> says</th>
+<th></th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td><code>Network</code></td>
+<td><code>Transport</code></td>
+<td>Nothing came, or not all of it. The relay may have the request</td>
+</tr>
+<tr class="even">
+<td><code>Tls</code></td>
+<td><code>Transport</code></td>
+<td>No connection that the settings accept, or one that was damaged on the way: the relay may then have the request. Tell the owner if it lasts</td>
+</tr>
+<tr class="odd">
+<td><code>Paused</code></td>
+<td><code>Transport</code></td>
+<td>Nothing was sent: the relay asked to stay away for that long</td>
+</tr>
+<tr class="even">
+<td><code>Foreign</code></td>
+<td><code>Protocol</code></td>
+<td>Too long, from a cache, or not HTTP. A refusal that is too long comes with an empty body</td>
+</tr>
+<tr class="odd">
+<td><code>Unsendable</code></td>
+<td><code>Protocol</code></td>
+<td>Nothing was sent: the method or the path is not one</td>
+</tr>
+</tbody>
+</table>
+<p>A page of an intermediary goes to <code>agora-client</code>, which answers <code>Transport</code> for a status of 500 or more, and <code>Protocol</code> otherwise.</p>
+<p><strong>After a 429, even one that breaks off, nothing leaves before the delay of <code>Retry-After</code></strong>, one hour at most, or ten seconds when the answer gives none. <code>waits_per_device</code> holds back waits only.</p>
+<h2 id="waiting">Waiting</h2>
+<p><code>wait</code> takes the last number of each log and a moment to stop at. It returns as soon as a log moves or can no longer be read. An empty answer means that the time is up.</p>
+<ul>
+<li>It asks again after a failure, a relay that stops or a refusal for the rate: after 1 s, then up to 60 s, less a random part of up to one half. An error of this sort returns only once the time is up.</li>
+<li>Any other refusal, and an answer that is not one of the relay, return at once. <strong>Do not call it again at once.</strong></li>
+<li>A log that ends lower than the client says is watched from there, and returned if it lasts: tell the owner.</li>
+<li><strong>Take a log out of the next wait once it is <code>unavailable</code></strong>, or every wait returns at once.</li>
+<li>A request under way is not cut, since the relay would go on counting it. <code>wait</code> can return late, by the <code>wait</code> of the settings at most and the time to connect.</li>
+</ul>
+<h2 id="the-token">The token</h2>
+<p>The owner approves in a browser, signed in to iterion. The client draws a secret and shows only its digest in the address of the page (RFC 7636). <strong>Show that address to the owner alone, and keep it out of a journal and of a command line</strong>: while a <code>Door</code> waits, whoever reads it can answer in their place, with an account of their own. When you know the account of the owner, compare it with <code>Granted::account</code> before you store the token. The browser gets a code, which is worth nothing without the secret, never the token.</p>
+<ul>
+<li><strong>With a <code>Door</code></strong>, the browser brings the code to a port that only this machine reaches. Whoever does not know the random <code>state</code> of the last <code>ask</code> is ignored.</li>
+<li><strong>Without one</strong>, the page shows the code, and the owner pastes it: <code>Code::new</code>. The server does not say that the owner refused.</li>
+</ul>
+<table>
+<thead>
+<tr class="header">
+<th><code>NoToken</code></th>
+<th>What to do</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td><code>Denied</code>, <code>TooLate</code></td>
+<td>The owner said no, or nothing. Ask again only if they want it</td>
+</tr>
+<tr class="even">
+<td><code>CodeRefused</code></td>
+<td>A code lives five minutes and serves once. Start again with <code>ask</code></td>
+</tr>
+<tr class="odd">
+<td><code>NotEnabled</code></td>
+<td>Agora is off for this organisation</td>
+</tr>
+<tr class="even">
+<td><code>Failed(Paused)</code></td>
+<td>Call <code>redeem</code> again with the same code after that time</td>
+</tr>
+<tr class="odd">
+<td><code>Failed(Network)</code></td>
+<td>Call <code>redeem</code> again with the same code. <code>CodeRefused</code> then means that the answer was lost: start again. If the device was new, have the owner revoke the one that nobody holds</td>
+</tr>
+</tbody>
+</table>
+<p><code>Device::Known</code> renews the token of a device, which keeps its identifier. Do it before <code>expires_at</code>. The former token stops working.</p>
+<p><strong>The token never shows</strong> in an error, a debug output, the journal or an address. <code>ureq</code> writes every byte it carries at the level <code>trace</code> of the <code>log</code> crate, so this one takes that level out of the whole program that uses it. <code>expose</code> gives it to the vault of the host, which has to store it.</p>
+<h2 id="what-it-does-not-do">What it does not do</h2>
+<ul>
+<li><strong>It erases its own copies of the token, not all of them.</strong> The TLS library may keep the answer that brought it in freed memory. Allow neither core dumps nor unencrypted swap.</li>
+<li>It cannot cut a request under way from another thread.</li>
+<li>It neither stores nor renews a token by itself.</li>
+<li>It does not hide from the network which server it talks to, nor when, nor how much.</li>
+</ul>
+</article>
+<nav class="pager" aria-label="Pages"><a href="relay.html"><svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m14.5 6-6 6 6 6"/></svg>Relais</a><a href="core.html">Cœur du client<svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m9.5 6 6 6-6 6"/></svg></a></nav>
+<footer><span>Agora · <a href="https://github.com/iterion-cloud/agora/blob/9624de007c312d7a047c593e8c40ea8c7444cda0/LICENSE">MIT</a></span>
+<a href="https://github.com/iterion-cloud/agora/tree/9624de007c312d7a047c593e8c40ea8c7444cda0">Version documentée <code>9624de0</code></a></footer>
+</main></div>
+<dialog id="finder" aria-label="Rechercher">
+<div class="input"><svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0Zm-2 5 6 6"/></svg><input type="search" aria-label="Rechercher" placeholder="Rechercher dans la documentation" autocomplete="off"><button type="button" id="clear" title="Fermer" aria-label="Fermer"><svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m6 6 12 12M6 18 18 6"/></svg></button></div>
+<div id="results"></div><p hidden>Aucun résultat</p></dialog>
+<dialog id="viewer" aria-label="Schéma agrandi">
+<div class="controls"><button id="minus" aria-label="Zoom −">−</button><output></output><button id="plus" aria-label="Zoom +">+</button><button type="button" id="exit" title="Fermer" aria-label="Fermer"><svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m6 6 12 12M6 18 18 6"/></svg></button></div>
+<div class="canvas"></div></dialog>
+</body></html>

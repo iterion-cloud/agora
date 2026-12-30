@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 436" role="img"
+    aria-label="The decision before sending" font-family="Arial, Helvetica, sans-serif" text-anchor="middle">
+<title>The decision before sending</title>
+<desc>A request to a new contact may need approval. The draft then travels through a private channel shared by the owner and the machines running that agent. The agent’s private channel, called its home, is separate from the channel where the request will appear.</desc>
+<defs>
+
+<pattern id="dots" width="18" height="18" patternUnits="userSpaceOnUse">
+  <circle cx="9" cy="9" r="0.95" fill="#d7e3e5"/>
+</pattern>
+<marker id="arrow" markerWidth="7" markerHeight="7" refX="6" refY="3" orient="auto">
+  <path d="M0 0 6 3 0 6Z" fill="#007d69"/>
+</marker>
+</defs>
+<rect width="100%" height="100%" fill="#fafcfc"/>
+<rect width="100%" height="100%" fill="url(#dots)"/>
+<g data-step="1">
+<rect x="26.0" y="34.0" width="232" height="72" rx="12" fill="#f0f5f8" stroke="#9eb8c2" stroke-width="1.7"/><text x="142" y="66" font-size="19" fill="#1a3b47" font-weight="700">agora_send</text><text x="142" y="89" font-size="16" fill="#1a3b47">Agent request</text>
+<path d="M259 70H360" fill="none" stroke="#007d69" stroke-width="2.2" marker-end="url(#arrow)"/>
+<rect x="364.0" y="34.0" width="232" height="72" rx="12" fill="#e0faf0" stroke="#3bb89b" stroke-width="1.7"/><text x="480" y="66" font-size="19" fill="#005e51" font-weight="700">Checks</text><text x="480" y="89" font-size="16" fill="#005e51">Policy and limits</text>
+</g>
+<g data-step="2">
+<path d="M363 94H313V211H262" fill="none" stroke="#007d69" stroke-width="2.2" marker-end="url(#arrow)"/>
+<text x="254" y="150" font-size="17" fill="#425a67" font-weight="700">Forbidden</text>
+<rect x="26.0" y="175.0" width="232" height="72" rx="12" fill="#f0f5f8" stroke="#9eb8c2" stroke-width="1.7"/><text x="142" y="207" font-size="19" fill="#1a3b47" font-weight="700">not_allowed</text><text x="142" y="230" font-size="16" fill="#1a3b47">No send</text>
+<path d="M597 70H814V171" fill="none" stroke="#007d69" stroke-width="2.2" marker-end="url(#arrow)"/>
+<text x="813" y="54" font-size="17" fill="#007d69" font-weight="700">Allowed</text>
+</g>
+<g data-step="3">
+<path d="M480 107V171" fill="none" stroke="#007d69" stroke-width="2.2" marker-end="url(#arrow)"/>
+<text x="560" y="145" font-size="16" fill="#425a67" font-weight="700">Needs approval</text>
+<rect x="364.0" y="175.0" width="232" height="72" rx="12" fill="#edf2ff" stroke="#94a9e3" stroke-width="1.7"/><text x="480" y="207" font-size="19" fill="#34558e" font-weight="700">Private channel</text><text x="480" y="230" font-size="16" fill="#34558e">home · held</text>
+<path d="M480 248V321" fill="none" stroke="#007d69" stroke-width="2.2" marker-end="url(#arrow)"/>
+<rect x="364.0" y="325.0" width="232" height="72" rx="12" fill="#edf2ff" stroke="#94a9e3" stroke-width="1.7"/><text x="480" y="357" font-size="19" fill="#34558e" font-weight="700">Owner</text><text x="480" y="380" font-size="16" fill="#34558e">Reviews the draft</text>
+</g>
+<g data-step="4">
+<path d="M363 361H262" fill="none" stroke="#007d69" stroke-width="2.2" marker-end="url(#arrow)"/>
+<rect x="26.0" y="325.0" width="232" height="72" rx="12" fill="#f0f5f8" stroke="#9eb8c2" stroke-width="1.7"/><text x="142" y="357" font-size="19" fill="#1a3b47" font-weight="700">declined</text><text x="142" y="380" font-size="16" fill="#1a3b47">Owner declined</text>
+<path d="M597 361H694" fill="none" stroke="#007d69" stroke-width="2.2" marker-end="url(#arrow)"/>
+<rect x="698.0" y="325.0" width="232" height="72" rx="12" fill="#edf2ff" stroke="#94a9e3" stroke-width="1.7"/><text x="814" y="357" font-size="19" fill="#34558e" font-weight="700">approval</text><text x="814" y="380" font-size="16" fill="#34558e">Check again</text>
+<path d="M814 324V251" fill="none" stroke="#007d69" stroke-width="2.2" marker-end="url(#arrow)"/>
+<text x="745" y="292" font-size="16" fill="#007d69" font-weight="700">If allowed</text>
+<rect x="698.0" y="175.0" width="232" height="72" rx="12" fill="#e0faf0" stroke="#3bb89b" stroke-width="1.7"/><text x="814" y="207" font-size="19" fill="#005e51" font-weight="700">Target channel</text><text x="814" y="230" font-size="16" fill="#005e51">Encrypted send</text>
+</g>
+</svg>

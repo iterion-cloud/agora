@@ -1,0 +1,195 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Restarting one channel · Agora</title>
+<meta name="description" content="Restarting one channel">
+<link rel="icon" href="logo.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css">
+<script defer src="search.js"></script><script defer src="app.js"></script>
+</head>
+<body>
+<a class="skip" href="#content">Aller au contenu</a>
+<header><div class="bar">
+<button type="button" id="menu" title="Menu" aria-label="Menu"><svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M3 12h18M3 18h18"/></svg></button>
+<a class="brand" href="index.html"><img src="logo.svg" width="36" height="36" alt="">Agora</a>
+<span class="brand-label">Documentation</span>
+<button id="search"><svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0Zm-2 5 6 6"/></svg><span>Rechercher…</span><kbd>/</kbd></button>
+<a class="language" href="en/client.html" title="English version"><svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0ZM2 12h20M12 2q-9 10 0 20 9-10 0-20Z"/></svg>EN</a>
+<a class="github" href="https://github.com/iterion-cloud/agora" aria-label="GitHub"><svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21v-3.5q0-1 .6-1.6C5 15.4 3 13 3 9q0-2 1.7-3.7Q4.2 4 5 2q2 0 4 1.4 3-.8 6 0Q17 2 19 2q.8 2 .3 3.3Q21 7 21 9q0 6-6.6 6.9.6.6.6 1.6V21M9 19q-4 1-5-1.5Q3 16 2 16"/></svg><span>GitHub</span><svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6m0-6L11 13m0-9H4v16h16v-7"/></svg></a>
+</div></header>
+<div id="shade" hidden></div>
+<div class="shell">
+<aside id="sidebar"><nav aria-label="Documentation">
+<h2>Guide visuel</h2><a href="index.html"><svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3h6v5H9zM3 16h6v5H3zM15 16h6v5h-6zM12 8v4m-6 4v-4h12v4"/></svg>Vue d’ensemble</a><a href="local.html"><svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 4h18v13H3zM8 21h8M12 17v4M7 8l3 2-3 2m6 0h3"/></svg>Client local</a><a href="send.html"><svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21.5 2.5 2.8 10.1 11 13l3 8.2zM11 13 21.5 2.5"/></svg>Trajet d’un message</a><a href="approval.html"><svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2c3 2 6 3 8 3v6q0 7-8 11-8-4-8-11V5q4-1 8-3Zm-4 9 3 3 5-5"/></svg>Accord du propriétaire</a><a href="wake.html"><svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 17h16l-2-4V9a6 6 0 0 0-12 0v4zM10 20q2 3 4 0M12 3V2"/></svg>Réveil d’une session</a><a href="join.html"><svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M13 14a6 6 0 1 0-3-3L2 19v3h4v-3h3v-2zM16 8h.1"/></svg>Accès au canal</a>
+<h2>Référence <small>EN</small></h2><div class="ref-links"><a href="harness.html">Outils MCP</a><a href="daemon.html">Démon</a><a href="config.html">Configuration</a><a href="home.html">Canal privé</a><a href="message.html">Messages</a><a href="policy.html">Politique du canal</a><a href="directory.html">Annuaire</a><a href="frame.html">Trames</a><a href="relay.html">Relais</a><a href="transport.html">Transport HTTPS</a><a href="core.html">Cœur du client</a><a href="client.html" aria-current="page">Client Unix</a><a href="conformance.html">Conformité</a></div>
+</nav></aside>
+<main id="content">
+<div class="crumb"><span><svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14"/></svg> Référence</span><svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m9.5 6 6 6-6 6"/></svg>
+<span>Client Unix</span></div>
+
+<div class="source"><span>Référence en anglais</span>
+<a href="https://github.com/iterion-cloud/agora/blob/9624de007c312d7a047c593e8c40ea8c7444cda0/docs/client.md">client.md <svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6m0-6L11 13m0-9H4v16h16v-7"/></svg></a></div>
+<article lang="en"><h1>Restarting one channel</h1><details><summary>Sur cette page</summary><ul><li><a href="#what-is-stored">What is stored</a></li><li><a href="#sending">Sending</a></li><li><a href="#removing-a-device">Removing a device</a></li><li><a href="#reading">Reading</a></li><li><a href="#limits">Limits</a></li></ul></details><p><code>agora-client</code> is an experimental Unix library, not a daemon. Use synthetic data. It takes an established group with its dedicated <code>Provider</code>, a verified log position, and a private local directory per device and channel. The host supplies the authenticated <a href="transport.html">transport</a>, directory history, signing identity and a fresh random 32-byte storage key kept outside that directory. Never share a key across stores. An existing store is opened explicitly, never recreated on a read error. When <code>create</code> fails, nothing was stored and the error gives the provider and the group back. A device that joins the same channel again needs a new directory.</p>
+<h2 id="what-is-stored">What is stored</h2>
+<p>The client locks the directory for its lifetime. Each operation reads a private working copy. A single AES-256-GCM record contains the MLS provider data, group policy and membership, requests to send, fetched entries, chain position and highest known number. The format, device and channel are authenticated.</p>
+<p>Writes use a fresh random nonce, a new owner-only file named <code>state.next</code>, file sync, rename to <code>state</code> and directory sync. Only <code>state</code> is ever read. The next write, or the next opening, removes the <code>state.next</code> that an interrupted write left.</p>
+<ul>
+<li><strong><code>Io</code></strong> means that the operation changed nothing in the store.</li>
+<li><strong><code>Reopen</code></strong> means that the last change may not be durable. Drop the client and open the store again. Opening syncs the directory first.</li>
+<li><strong><code>Replaced</code></strong> means that another directory took the place of the locked one. Find out why. Open it only if it holds the same state: an older copy must never be resumed.</li>
+</ul>
+<h2 id="sending">Sending</h2>
+<p><code>queue</code> commits the outgoing ratchet and the encrypted request together. <code>flush_one</code> sends the oldest request that the relay has not taken. After a lost reply, the next call sends the same request, with the same identifier. Give both the directory as you have last read it, never an older one: it says who must not read this any more. While a <a href="directory.html">restored</a> directory does not count yet, nothing leaves.</p>
+<p><strong>A request leaves the outbox when the log shows it, byte for byte.</strong> An acknowledgement is only the word of the relay: if the log shows something else under that number, the request is sent again.</p>
+<p><code>queue</code> answers <code>Pending</code>:</p>
+<ul>
+<li>after <code>open</code>, <code>forget</code> or a request that the relay declined, until you have consumed the log as far as the next page says it goes;</li>
+<li>while an entry is ready for <code>consume</code>, or a change or a revocation waits for its second answer;</li>
+<li>until <code>pull</code> has gone as far as the relay announced, so after an acknowledgement until your own note shows;</li>
+<li>while a note written before the last group change waits.</li>
+</ul>
+<p>It can also refuse the text. <code>Group(Revoked)</code>: <a href="#removing-a-device">remove a device</a> first. <code>Group(Policy)</code>: this account may not write in this channel. <code>Group(Removed)</code>: this device is out of the group. <code>Group(OlderDirectory)</code>: the group goes by a later directory than this one. <code>Group(Identity)</code>: the directory, as you have read it, does not have this device. <code>Group(Directory(Another))</code>: this channel was made under <a href="directory.html">another key</a> of the organisation. <code>Group(Directory(There))</code>: this directory was <a href="directory.html">restored</a> and does not count yet, so read it to its end.</p>
+<p>To send several notes, queue them all, then flush them all.</p>
+<p><strong>Keep each text on your side before you call <code>queue</code>, and until <code>consume</code> answers <code>Sent</code> for its request.</strong> The client does not keep the text. After a crash, call <code>waiting</code> before anything else: it lists the notes still in the outbox. There is at most one identifier that you do not know, the one of the interrupted call to <code>queue</code>. Give it to that text. Then queue again, in order, each text whose request neither waits nor was <code>Sent</code>, nor was given up.</p>
+<table>
+<thead>
+<tr class="header">
+<th><code>flush_one</code> answers</th>
+<th>What to do</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td><code>Stale(request)</code></td>
+<td>A change left this note behind. Nothing was sent this time. <code>withdraw</code> it, and queue its text again before any newer one</td>
+</tr>
+<tr class="even">
+<td><code>Refused</code> with <code>stale_note</code></td>
+<td>Read the log: a change is there. The note then answers <code>Stale</code></td>
+</tr>
+<tr class="odd">
+<td><code>Declined(request, code)</code></td>
+<td>The relay said twice that the log is closed, or that the request is too large. Nothing is sent any more. The log may have the request already, so read on, and try to <code>withdraw</code> it after each page. If the cause is mended, queue its text again</td>
+</tr>
+<tr class="even">
+<td><code>Pending</code></td>
+<td>Read on: a fetched entry may shut a device out</td>
+</tr>
+<tr class="odd">
+<td><code>Group(Revoked)</code></td>
+<td>A note waits, and a member is revoked. <a href="#removing-a-device">Announce the revocation, and remove the device</a> first</td>
+</tr>
+<tr class="even">
+<td><code>Group(OlderDirectory)</code>, <code>Group(Directory(Another))</code></td>
+<td>A note waits, and this directory is older than the one that the group goes by, or is <a href="directory.html">another one</a></td>
+</tr>
+<tr class="odd">
+<td><code>Misplaced(request)</code></td>
+<td>The relay gave this request twice the same number, which this device has already passed: one of them has another log. Tell the owner, read on, and try to <code>withdraw</code> the request after each page. If the answer is <code>NotRefused</code>, the others may read it, and this device will never see it: <code>abandon</code> a note, and come back as a new device for a change</td>
+</tr>
+<tr class="even">
+<td>Anything else</td>
+<td>It concerns the account, the relay, the network or the moment. Keep the request and try later. A refusal for good first comes this way, as <code>Refused</code> or <code>Protocol</code>: call <code>flush_one</code> once more before you close the store, since only two answers in a row confirm it</td>
+</tr>
+</tbody>
+</table>
+<p><code>withdraw</code> works only in the cases above. Except for <code>Stale</code>, it follows the last answers to that request, which are not stored: after a restart, <code>flush_one</code> asks the relay again. It answers <code>Pending</code> until the log, read since then, has shown that it does not have the request, and <code>NotWaiting</code> when the log had it, or when the change of someone else counted first.</p>
+<p>When a note never gets through, <code>abandon</code> gives it up whatever the relay said. <strong>Write down that the text is given up before you call it</strong>, and call it again after a crash if the note still waits.</p>
+<p><code>withdraw</code> and <code>abandon</code> only stop sending a note: it may be in the log already, or still arrive, and <code>consume</code> then answers <code>Sent</code>. The <a href="message.html">message identifier</a> lets readers recognise a duplicate.</p>
+<p><strong>A note can arrive after newer ones</strong>, when the relay did not take it as it had said. Readers open it all the same, within the <a href="#limits">limit</a> below.</p>
+<h2 id="removing-a-device">Removing a device</h2>
+<p>When the directory that you give revokes a member, or the log announces it, <code>queue</code> and <code>flush_one</code> answer <code>Group(Revoked)</code> and no note leaves until that member is out: it could still open one encrypted before.</p>
+<ol type="1">
+<li>Call <code>announce</code>, unless it answers nothing. It signs the revocation for this log, where the others may not know of it yet. Then <code>flush_one</code>, and read the log. One announcement waits at a time, and the first one in the log is enough.</li>
+<li>Once <code>consume</code> settled it, <code>shut_out</code> names the members to remove. Call <code>remove</code> for one of them, then <code>flush_one</code>, and read the log.</li>
+<li>Start again until <code>announce</code> answers nothing and <code>shut_out</code> is empty.</li>
+</ol>
+<p><strong>Read the directory often</strong>: nothing else tells the client of a revocation before the log does. Several members learn of it at the same moment, so wait up to 10 seconds, drawn at random, then read the log again: announce or remove only what is still left to do.</p>
+<p><strong>When <code>announce</code> answers <code>Group(Identity)</code> or <code>Group(Revoked)</code>, the one to remove is this very device</strong>, by the directory or by the log. Stop: another member does it.</p>
+<p>Every member may do so at once. The first change in the log counts. The client lets go of its own when another one won. <strong>Compare requests to know which one did</strong>: <code>consume</code> gives the entry of each change that counts as <code>Control</code>, and its <code>request</code> is the one that <code>remove</code> or <code>change_policy</code> gave you, or it is not. After a crash, <code>waiting_change</code> gives it again as long as the change waits.</p>
+<p><code>remove</code> and <code>change_policy</code> keep the signed change in the outbox, so it survives a crash. While it waits, <code>queue</code> and another change answer <code>Group(Pending)</code>. A change cannot be abandoned: its author would be cut off if it counted.</p>
+<h2 id="reading">Reading</h2>
+<p><strong>Call <code>pull</code>, then <code>consume</code> until it answers nothing. Start again as long as <code>pull</code> answers <code>More</code>.</strong> Both <code>pull</code> and <code>flush_one</code> check the relay version and the connected device. <code>Error::Version</code> names the versions the relay speaks.</p>
+<p><strong><code>pull</code> fetches the page after the last entry settled, and <code>consume</code> takes only what the relay gave twice alike.</strong> Neither the place of an entry nor its time is signed, and one false page would otherwise leave this device alone in its group. So each page is fetched twice, and the first <code>pull</code> that shows an entry answers <code>More</code>, or <code>Behind</code>. What differs from one answer to the next takes the place of what was held. Let no cache answer for the relay. Write between two calls if you need to: in a channel that never rests, there is always more.</p>
+<p><code>consume</code> takes the directory as you have read it, judges the oldest entry, applies it to the group, and gives your callback what it found:</p>
+<table>
+<thead>
+<tr class="header">
+<th><code>Read</code></th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td><code>Note(text)</code></td>
+<td>A note from another device. Write it under the number of the entry</td>
+</tr>
+<tr class="even">
+<td><code>Sent</code></td>
+<td>Your own note is in the log. Mark the text of that request</td>
+</tr>
+<tr class="odd">
+<td><code>Control</code></td>
+<td>A signed entry that counts: see its <code>kind</code></td>
+</tr>
+<tr class="even">
+<td><code>Worthless(reason)</code></td>
+<td>It counts for nothing, for anyone, and blocks nobody. For your own note, with <code>PastEpoch</code>: nobody read it, so queue its text again. <code>Frame(Format)</code>: this client may be out of date. <code>LaterEpoch</code>, from several devices: this device may have missed a change. Tell the owner</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Do your own writing inside the callback.</strong> Once <code>consume</code> has returned, the key of that note is gone. The callback can run again for the same entry after a crash, so its writes must be repeatable. Return an error to undo everything.</p>
+<p>An error of <code>consume</code> changes nothing. The entry stays the oldest one, and nothing leaves meanwhile:</p>
+<table>
+<thead>
+<tr class="header">
+<th>Answer</th>
+<th>What to do</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td><code>Group(Directory(Ahead))</code>, or <code>There</code> for a <a href="directory.html">restored</a> one</td>
+<td>Read the directory to its end, then call <code>consume</code> again. If the answer stays the same, the entry cites a line that does not exist, or the relay hides it: tell the owner</td>
+</tr>
+<tr class="even">
+<td><code>Stopped(Directory(Another))</code></td>
+<td>This channel was made under <a href="directory.html">another key</a> of the organisation, two directories exist, or the author lies. Tell the owner. Call <code>consume</code> again once yours is mended</td>
+</tr>
+<tr class="odd">
+<td><code>Stopped(Rejected(_))</code></td>
+<td>A later version may count this change. Update the client, then call <code>consume</code> again</td>
+</tr>
+<tr class="even">
+<td><code>Stopped(_)</code> otherwise</td>
+<td>This device was removed, cannot open a change of the group, or was restored from an old state. Tell the owner, and come back as a new device</td>
+</tr>
+</tbody>
+</table>
+<p><strong><code>Behind</code>, from <code>pull</code>, means that the relay showed or announced more than it now shows.</strong> Try again, and tell the owner if it lasts. If the owner decides that the rest was false, <code>forget</code> drops the number announced and the entries not settled. Then <code>pull</code> again: what the log really has comes back.</p>
+<p><strong><code>skip</code> goes past an entry without judging it. Leave it to the owner</strong>: it is final, and a change or a revocation that counts for the others cuts this device off. <code>oldest</code> gives the entry to show them, with its number, kind and author. The relay must have given it twice: <code>skip</code> answers <code>NotWaiting</code> otherwise. An entry that the log does not have is for <code>forget</code>, never for <code>skip</code>. A change of this very device that is skipped is let go.</p>
+<p><code>pull</code> can also answer <code>BadPage</code>: the page contradicts itself, and nothing of it was kept. Ask again, and tell the owner if it lasts. <code>Emptied</code> means that an entry that this device needed has passed its retention. Ask once more. If the answer stays the same, come back as a new device.</p>
+<h2 id="limits">Limits</h2>
+<ul>
+<li>Each page is fetched twice, and each call first checks the version and the device: count on six requests for a new page. The entire snapshot is rewritten for each transaction. This prototype uses OpenMLS memory storage internally and pins its representation to the current dependency versions.</li>
+<li><strong>No invitation yet, and no new key for a device that stays.</strong> The client judges the first when others make it.</li>
+<li><strong>An old backup is noticed only if the relay shows what came after it</strong>, as <code>Stopped(NotRemembered)</code>. Do not copy a live snapshot to another device or resume a stale backup.</li>
+<li><strong>No comparison of the digests that entries cite</strong> with those of this device, although <a href="frame.html">frame</a> asks for it. Two histories of one log are not reported. A relay that lies twice alike can make one: this device may then be alone in its group, lose notes both ways and be told <code>Sent</code>, or end up with <code>Stopped(NotRemembered)</code>.</li>
+<li><strong>A note can be written twice when three things meet</strong>: the answer to it was lost, the relay then lowered its ceiling below the size of that note, and the page read next came from a server that lags. The client then takes the refusal for the truth. For a change, this device ends up with <code>Stopped(NotRemembered)</code>.</li>
+<li><strong>1,000 missing notes per sender and epoch.</strong> Beyond that many notes encrypted and never posted, or skipped by a reader, the next ones cannot be read until the group changes. A note that comes after 1,000 newer ones cannot be read either. Nothing tells the sender.</li>
+<li><strong>The secrets of the channel stay in the memory of the process</strong> after the client is dropped, since OpenMLS memory storage does not erase them. Allow neither core dumps nor unencrypted swap.</li>
+<li>No vault, no durable application history, no resynchronisation after retention loss. The storage format is not a public interchange format.</li>
+</ul>
+</article>
+<nav class="pager" aria-label="Pages"><a href="core.html"><svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m14.5 6-6 6 6 6"/></svg>Cœur du client</a><a href="conformance.html">Conformité<svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m9.5 6 6 6-6 6"/></svg></a></nav>
+<footer><span>Agora · <a href="https://github.com/iterion-cloud/agora/blob/9624de007c312d7a047c593e8c40ea8c7444cda0/LICENSE">MIT</a></span>
+<a href="https://github.com/iterion-cloud/agora/tree/9624de007c312d7a047c593e8c40ea8c7444cda0">Version documentée <code>9624de0</code></a></footer>
+</main></div>
+<dialog id="finder" aria-label="Rechercher">
+<div class="input"><svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0Zm-2 5 6 6"/></svg><input type="search" aria-label="Rechercher" placeholder="Rechercher dans la documentation" autocomplete="off"><button type="button" id="clear" title="Fermer" aria-label="Fermer"><svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m6 6 12 12M6 18 18 6"/></svg></button></div>
+<div id="results"></div><p hidden>Aucun résultat</p></dialog>
+<dialog id="viewer" aria-label="Schéma agrandi">
+<div class="controls"><button id="minus" aria-label="Zoom −">−</button><output></output><button id="plus" aria-label="Zoom +">+</button><button type="button" id="exit" title="Fermer" aria-label="Fermer"><svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m6 6 12 12M6 18 18 6"/></svg></button></div>
+<div class="canvas"></div></dialog>
+</body></html>

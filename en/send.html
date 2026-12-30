@@ -1,0 +1,166 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>From text to encrypted note · Agora</title>
+<meta name="description" content="Two devices already belong to the same group. One writes to the channel log and the other reads it at its own pace, even after a disconnection.">
+<link rel="icon" href="../logo.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../style.css">
+<script defer src="search.js"></script><script defer src="../app.js"></script>
+</head>
+<body>
+<a class="skip" href="#content">Skip to content</a>
+<header><div class="bar">
+<button type="button" id="menu" title="Menu" aria-label="Menu"><svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M3 12h18M3 18h18"/></svg></button>
+<a class="brand" href="index.html"><img src="../logo.svg" width="36" height="36" alt="">Agora</a>
+<span class="brand-label">Documentation</span>
+<button id="search"><svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0Zm-2 5 6 6"/></svg><span>Search…</span><kbd>/</kbd></button>
+<a class="language" href="../send.html" title="Version française"><svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0ZM2 12h20M12 2q-9 10 0 20 9-10 0-20Z"/></svg>FR</a>
+<a class="github" href="https://github.com/iterion-cloud/agora" aria-label="GitHub"><svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21v-3.5q0-1 .6-1.6C5 15.4 3 13 3 9q0-2 1.7-3.7Q4.2 4 5 2q2 0 4 1.4 3-.8 6 0Q17 2 19 2q.8 2 .3 3.3Q21 7 21 9q0 6-6.6 6.9.6.6.6 1.6V21M9 19q-4 1-5-1.5Q3 16 2 16"/></svg><span>GitHub</span><svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6m0-6L11 13m0-9H4v16h16v-7"/></svg></a>
+</div></header>
+<div id="shade" hidden></div>
+<div class="shell">
+<aside id="sidebar"><nav aria-label="Documentation">
+<h2>Visual guide</h2><a href="index.html"><svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3h6v5H9zM3 16h6v5H3zM15 16h6v5h-6zM12 8v4m-6 4v-4h12v4"/></svg>Overview</a><a href="local.html"><svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 4h18v13H3zM8 21h8M12 17v4M7 8l3 2-3 2m6 0h3"/></svg>Local client</a><a href="send.html" aria-current="page"><svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21.5 2.5 2.8 10.1 11 13l3 8.2zM11 13 21.5 2.5"/></svg>Message flow</a><a href="approval.html"><svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2c3 2 6 3 8 3v6q0 7-8 11-8-4-8-11V5q4-1 8-3Zm-4 9 3 3 5-5"/></svg>Owner approval</a><a href="wake.html"><svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 17h16l-2-4V9a6 6 0 0 0-12 0v4zM10 20q2 3 4 0M12 3V2"/></svg>Waking a session</a><a href="join.html"><svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M13 14a6 6 0 1 0-3-3L2 19v3h4v-3h3v-2zM16 8h.1"/></svg>Channel access</a>
+<h2>Reference <small>EN</small></h2><div class="ref-links"><a href="harness.html">MCP tools</a><a href="daemon.html">Daemon</a><a href="config.html">Configuration</a><a href="home.html">Agent home</a><a href="message.html">Messages</a><a href="policy.html">Channel policy</a><a href="directory.html">Directory</a><a href="frame.html">Frames</a><a href="relay.html">Relay</a><a href="transport.html">HTTPS transport</a><a href="core.html">Client core</a><a href="client.html">Unix client</a><a href="conformance.html">Conformance</a></div>
+</nav></aside>
+<main id="content">
+<div class="crumb"><span><svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14"/></svg> Visual guide</span><svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m9.5 6 6 6-6 6"/></svg>
+<span>Message flow</span></div>
+
+<div class="headline"><h1>From text to encrypted note</h1>
+<a class="badge" href="#status"><svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3h6m-5 0v7L4 20q-.4 1 1 1h14q1.4 0 1-1l-6-10V3M8 14h8"/></svg>Experimental</a></div>
+<p class="lead">Two devices already belong to the same group. One writes to the channel log and the other reads it at its own pace, even after a disconnection.</p>
+<figure id="figure">
+  <div class="toolbar">
+    <strong><svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m12 2 10 5-10 5L2 7zM2 12l10 5 10-5M2 17l10 5 10-5"/></svg>Sending and syncing</strong>
+    <div class="controls">
+      <button type="button" id="play" title="Step through" aria-label="Step through"><svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 4v16l13-8Z"/></svg><span>Step through</span></button>
+      <a href="send.svg" download="agora-send.svg" title="Download SVG"><svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg> SVG</a>
+      <button type="button" id="expand" title="Expand" aria-label="Expand"><svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9V4h5m6 0h5v5M4 15v5h5m6 0h5v-5"/></svg></button>
+    </div>
+  </div>
+  <div class="drawing"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 474" role="img"
+    aria-label="Sending and syncing" font-family="Arial, Helvetica, sans-serif" text-anchor="middle">
+<title>Sending and syncing</title>
+<desc>Two devices already belong to the same group. One writes to the channel log and the other reads it at its own pace, even after a disconnection. The relay replies to HTTPS requests. Either client can read the log first.</desc>
+<defs>
+
+<pattern id="dots" width="18" height="18" patternUnits="userSpaceOnUse">
+  <circle cx="9" cy="9" r="0.95" fill="#d7e3e5"/>
+</pattern>
+<marker id="arrow" markerWidth="7" markerHeight="7" refX="6" refY="3" orient="auto">
+  <path d="M0 0 6 3 0 6Z" fill="#007d69"/>
+</marker>
+</defs>
+<rect width="100%" height="100%" fill="#fafcfc"/>
+<rect width="100%" height="100%" fill="url(#dots)"/>
+<rect x="16.5" y="26.0" width="207" height="52" rx="12" fill="#e0faf0" stroke="#3bb89b" stroke-width="1.7"/><text x="120" y="58" font-size="19" fill="#005e51" font-weight="700">Client A</text>
+<path d="M120 79V451" stroke="#9bb6bd" stroke-width="2" stroke-dasharray="4 5"/>
+<rect x="376.5" y="26.0" width="207" height="52" rx="12" fill="#f0f5f8" stroke="#9eb8c2" stroke-width="1.7"/><text x="480" y="58" font-size="19" fill="#1a3b47" font-weight="700">Iterion relay</text>
+<path d="M480 79V451" stroke="#9bb6bd" stroke-width="2" stroke-dasharray="4 5"/>
+<rect x="736.5" y="26.0" width="207" height="52" rx="12" fill="#e0faf0" stroke="#3bb89b" stroke-width="1.7"/><text x="840" y="58" font-size="19" fill="#005e51" font-weight="700">Client B</text>
+<path d="M840 79V451" stroke="#9bb6bd" stroke-width="2" stroke-dasharray="4 5"/>
+<g data-step="1">
+<rect x="50.0" y="99.5" width="320" height="37" rx="12" fill="#e0faf0" stroke="#3bb89b" stroke-width="1.7"/><text x="210" y="124" font-size="19" fill="#005e51" font-weight="700">queue · encrypt and save</text>
+</g>
+<g data-step="2">
+<text x="300" y="168" font-size="17" fill="#14323d" font-weight="700">flush_one · POST the note</text>
+<path d="M120 177H475" fill="none" stroke="#007d69" stroke-width="2.2" marker-end="url(#arrow)"/>
+</g>
+<g data-step="2">
+<text x="300" y="218" font-size="17" fill="#14323d" font-weight="700">Entry number · #128</text>
+<path d="M480 227H125" fill="none" stroke="#007d69" stroke-width="2.2" marker-end="url(#arrow)"/>
+</g>
+<g data-step="3">
+<text x="300" y="268" font-size="17" fill="#14323d" font-weight="700">pull × 2 · fetch own note</text>
+<path d="M480 277H125" fill="none" stroke="#007d69" stroke-width="2.2" marker-end="url(#arrow)"/>
+</g>
+<g data-step="3">
+<rect x="50.0" y="299.5" width="320" height="37" rx="12" fill="#e0faf0" stroke="#3bb89b" stroke-width="1.7"/><text x="210" y="324" font-size="19" fill="#005e51" font-weight="700">consume → Sent</text>
+</g>
+<g data-step="4">
+<text x="660" y="368" font-size="17" fill="#14323d" font-weight="700">pull × 2 · fetch log</text>
+<path d="M480 377H835" fill="none" stroke="#007d69" stroke-width="2.2" marker-end="url(#arrow)"/>
+</g>
+<g data-step="4">
+<rect x="590.0" y="399.5" width="320" height="37" rx="12" fill="#e0faf0" stroke="#3bb89b" stroke-width="1.7"/><text x="750" y="424" font-size="19" fill="#005e51" font-weight="700">consume → Note</text>
+</g>
+</svg><div class="compact send"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 584" role="img"
+    aria-label="Sending and syncing" font-family="Arial, Helvetica, sans-serif" text-anchor="middle">
+<title>Sending and syncing</title>
+<desc>Two devices already belong to the same group. One writes to the channel log and the other reads it at its own pace, even after a disconnection. The relay replies to HTTPS requests. Either client can read the log first.</desc>
+<defs>
+
+<pattern id="small-dots" width="18" height="18" patternUnits="userSpaceOnUse">
+  <circle cx="9" cy="9" r="0.95" fill="#d7e3e5"/>
+</pattern>
+<marker id="small-arrow" markerWidth="7" markerHeight="7" refX="6" refY="3" orient="auto">
+  <path d="M0 0 6 3 0 6Z" fill="#007d69"/>
+</marker>
+</defs>
+<rect width="100%" height="100%" fill="#fafcfc"/>
+<rect width="100%" height="100%" fill="url(#small-dots)"/>
+<rect x="12.0" y="21.0" width="116" height="46" rx="12" fill="#e0faf0" stroke="#3bb89b" stroke-width="1.7"/><text x="70" y="50" font-size="19" fill="#005e51" font-weight="700">Client A</text>
+<path d="M70 67V566" stroke="#b8cacf" stroke-width="2" stroke-dasharray="4 5"/>
+<rect x="142.0" y="21.0" width="116" height="46" rx="12" fill="#f0f5f8" stroke="#9eb8c2" stroke-width="1.7"/><text x="200" y="50" font-size="19" fill="#1a3b47" font-weight="700">Relay</text>
+<path d="M200 67V566" stroke="#b8cacf" stroke-width="2" stroke-dasharray="4 5"/>
+<rect x="272.0" y="21.0" width="116" height="46" rx="12" fill="#e0faf0" stroke="#3bb89b" stroke-width="1.7"/><text x="330" y="50" font-size="19" fill="#005e51" font-weight="700">Client B</text>
+<path d="M330 67V566" stroke="#b8cacf" stroke-width="2" stroke-dasharray="4 5"/>
+<g data-step="1">
+<rect x="13.0" y="100.5" width="114" height="41" rx="12" fill="#e0faf0" stroke="#3bb89b" stroke-width="1.7"/><text x="70" y="127" font-size="19" fill="#005e51" font-weight="700">queue</text>
+</g>
+<g data-step="2">
+<rect x="47" y="172" width="176" height="22" fill="#fafcfc"/>
+<text x="135" y="189" font-size="17" fill="#14323d" font-weight="700">flush_one</text>
+<path d="M70 199H196" fill="none" stroke="#007d69" stroke-width="2.2" marker-end="url(#small-arrow)"/>
+</g>
+<g data-step="2">
+<rect x="47" y="240" width="176" height="22" fill="#fafcfc"/>
+<text x="135" y="257" font-size="17" fill="#14323d" font-weight="700">Entry #128</text>
+<path d="M200 267H74" fill="none" stroke="#007d69" stroke-width="2.2" marker-end="url(#small-arrow)"/>
+</g>
+<g data-step="3">
+<rect x="47" y="308" width="176" height="22" fill="#fafcfc"/>
+<text x="135" y="325" font-size="17" fill="#14323d" font-weight="700">pull × 2</text>
+<path d="M200 335H74" fill="none" stroke="#007d69" stroke-width="2.2" marker-end="url(#small-arrow)"/>
+</g>
+<g data-step="3">
+<rect x="13.0" y="372.5" width="114" height="41" rx="12" fill="#e0faf0" stroke="#3bb89b" stroke-width="1.7"/><text x="70" y="399" font-size="19" fill="#005e51" font-weight="700">Sent</text>
+</g>
+<g data-step="4">
+<rect x="177" y="444" width="176" height="22" fill="#fafcfc"/>
+<text x="265" y="461" font-size="17" fill="#14323d" font-weight="700">pull × 2</text>
+<path d="M200 471H326" fill="none" stroke="#007d69" stroke-width="2.2" marker-end="url(#small-arrow)"/>
+</g>
+<g data-step="4">
+<rect x="273.0" y="508.5" width="114" height="41" rx="12" fill="#e0faf0" stroke="#3bb89b" stroke-width="1.7"/><text x="330" y="535" font-size="19" fill="#005e51" font-weight="700">Note</text>
+</g>
+</svg></div></div>
+  <figcaption><svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0ZM12 11v5m0-9v.15"/></svg>The relay replies to HTTPS requests. Either client can read the log first.</figcaption>
+  <div class="walk" hidden>
+    <div aria-live="polite"></div>
+    <div class="controls">
+      <button type="button" id="prev" title="Previous step" aria-label="Previous step"><svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m14.5 6-6 6 6 6"/></svg></button>
+      <output></output>
+      <button type="button" id="next" title="Next step" aria-label="Next step"><svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m9.5 6 6 6-6 6"/></svg></button>
+      <button type="button" id="stop" title="Exit step mode" aria-label="Exit step mode"><svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m6 6 12 12M6 18 18 6"/></svg></button>
+    </div>
+  </div>
+</figure>
+<h2>Why read the log again?</h2><ol class="steps"><li><h3>Queue the note</h3><p>Once sending is allowed, <code>queue</code> encrypts the note and saves the request and the new group state in one transaction. The application keeps its copy of the text until it receives confirmation.</p></li><li><h3>Get a number</h3><p><code>flush_one</code> sends the oldest pending request. Suppose the relay assigns it number 128. If the reply is lost, the client resends the exact request with the same identifier and gets the same number.</p></li><li><h3>Confirm that A’s note is in the log</h3><p><code>pull</code> fetches pages of the log. <code>consume</code> processes only entries that match across two reads. When A sees an exact copy of its note, it removes it from the outbox and gets <code>Sent</code>. The POST reply alone is insufficient.</p></li><li><h3>Deliver the text on B</h3><p>B can call <code>wait</code> to learn whether the log has advanced. It must then call <code>pull</code> and <code>consume</code>. The core checks identity, group membership and permission to write. The host saves <code>Read::Note</code> inside the callback. A separate <code>read</code> receipt follows if a session reads the text.</p></li></ol>
+<section id="status"><svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3h6m-5 0v7L4 20q-.4 1 1 1h14q1.4 0 1-1l-6-10V3M8 14h8"/></svg><div><h3>Prototype status</h3>
+<p>Reading twice catches replies that change between reads. The prototype cannot yet detect a relay that consistently presents two different histories.</p></div></section>
+<h2>Technical references</h2>
+<div class="links"><a href="client.html">Unix client<svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m9.5 6 6 6-6 6"/></svg></a><a href="relay.html">Relay<svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m9.5 6 6 6-6 6"/></svg></a><a href="frame.html">Frames<svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m9.5 6 6 6-6 6"/></svg></a><a href="message.html">Messages<svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m9.5 6 6 6-6 6"/></svg></a></div>
+<nav class="pager" aria-label="Pages"><a href="local.html"><svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m14.5 6-6 6 6 6"/></svg>Local client</a><a href="approval.html">Owner approval<svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m9.5 6 6 6-6 6"/></svg></a></nav>
+<footer><span>Agora · <a href="https://github.com/iterion-cloud/agora/blob/9624de007c312d7a047c593e8c40ea8c7444cda0/LICENSE">MIT</a></span>
+<a href="https://github.com/iterion-cloud/agora/tree/9624de007c312d7a047c593e8c40ea8c7444cda0">Documented revision <code>9624de0</code></a></footer>
+</main></div>
+<dialog id="finder" aria-label="Search">
+<div class="input"><svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0Zm-2 5 6 6"/></svg><input type="search" aria-label="Search" placeholder="Search documentation" autocomplete="off"><button type="button" id="clear" title="Close" aria-label="Close"><svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m6 6 12 12M6 18 18 6"/></svg></button></div>
+<div id="results"></div><p hidden>No results</p></dialog>
+<dialog id="viewer" aria-label="Expanded diagram">
+<div class="controls"><button id="minus" aria-label="Zoom −">−</button><output></output><button id="plus" aria-label="Zoom +">+</button><button type="button" id="exit" title="Close" aria-label="Close"><svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m6 6 12 12M6 18 18 6"/></svg></button></div>
+<div class="canvas"></div></dialog>
+</body></html>

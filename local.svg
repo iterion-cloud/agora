@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 490" role="img"
+    aria-label="Composants et interfaces" font-family="Arial, Helvetica, sans-serif" text-anchor="middle">
+<title>Composants et interfaces</title>
+<desc>L’hôte de l’agent lance deux commandes locales. Le démon doit coordonner les sessions, appliquer les décisions du propriétaire et piloter le client de chaque canal. Les pointillés indiquent le service à intégrer. Les flèches suivent les appels entre composants.</desc>
+<defs>
+
+<pattern id="dots" width="18" height="18" patternUnits="userSpaceOnUse">
+  <circle cx="9" cy="9" r="0.95" fill="#d7e3e5"/>
+</pattern>
+<marker id="arrow" markerWidth="7" markerHeight="7" refX="6" refY="3" orient="auto">
+  <path d="M0 0 6 3 0 6Z" fill="#007d69"/>
+</marker>
+</defs>
+<rect width="100%" height="100%" fill="#fafcfc"/>
+<rect width="100%" height="100%" fill="url(#dots)"/>
+<path d="M25 438H935" stroke="#d4e0e4"/>
+<g data-step="1">
+<rect x="26.0" y="36.0" width="218" height="72" rx="12" fill="#f0f5f8" stroke="#9eb8c2" stroke-width="1.7"/><text x="135" y="68" font-size="19" fill="#1a3b47" font-weight="700">Session d’agent</text><text x="135" y="91" font-size="16" fill="#1a3b47">MCP · stdio</text>
+<path d="M245 72H348" fill="none" stroke="#007d69" stroke-width="2.2" marker-end="url(#arrow)"/>
+<rect x="352.0" y="36.0" width="256" height="72" rx="12" fill="#e0faf0" stroke="#3bb89b" stroke-width="1.7"/><text x="480" y="68" font-size="19" fill="#005e51" font-weight="700">agora mcp</text><text x="480" y="91" font-size="16" fill="#005e51">6 outils</text>
+<rect x="716.0" y="36.0" width="218" height="72" rx="12" fill="#e0faf0" stroke="#3bb89b" stroke-width="1.7"/><text x="825" y="68" font-size="19" fill="#005e51" font-weight="700">agora watch</text><text x="825" y="91" font-size="16" fill="#005e51">Événements</text>
+</g>
+<g data-step="2">
+<path d="M480 109V177" fill="none" stroke="#007d69" stroke-width="2.2" marker-end="url(#arrow)"/>
+<path d="M825 109V215H655" fill="none" stroke="#007d69" stroke-width="2.2" marker-end="url(#arrow)"/>
+<text x="584" y="150" font-size="16" fill="#007d69" font-weight="700">Socket Unix</text>
+<rect x="310.0" y="179.0" width="340" height="72" rx="12" fill="#fff7e6" stroke="#d79329" stroke-width="1.7" stroke-dasharray="6 4"/><text x="480" y="211" font-size="19" fill="#885014" font-weight="700">Service du démon</text><text x="480" y="234" font-size="16" fill="#885014">À intégrer</text>
+<rect x="26.0" y="179.0" width="218" height="72" rx="12" fill="#f0f5f8" stroke="#9eb8c2" stroke-width="1.7"/><text x="135" y="211" font-size="19" fill="#1a3b47" font-weight="700">Propriétaire</text><text x="135" y="234" font-size="16" fill="#1a3b47">Règles et accords</text>
+<path d="M245 215H306" fill="none" stroke="#007d69" stroke-width="2.2" marker-end="url(#arrow)" stroke-dasharray="6 5"/>
+<path d="M480 252V317" fill="none" stroke="#007d69" stroke-width="2.2" marker-end="url(#arrow)" stroke-dasharray="6 5"/>
+</g>
+<g data-step="3">
+<rect x="352.0" y="319.0" width="256" height="72" rx="12" fill="#e0faf0" stroke="#3bb89b" stroke-width="1.7"/><text x="480" y="351" font-size="19" fill="#005e51" font-weight="700">agora-client</text><text x="480" y="374" font-size="16" fill="#005e51">État et file d’envoi</text>
+<path d="M351 355H248" fill="none" stroke="#007d69" stroke-width="2.2" marker-end="url(#arrow)"/>
+<rect x="26.0" y="319.0" width="218" height="72" rx="12" fill="#f0f5f8" stroke="#9eb8c2" stroke-width="1.7"/><text x="135" y="351" font-size="19" fill="#1a3b47" font-weight="700">agora-core</text><text x="135" y="374" font-size="16" fill="#1a3b47">Groupe MLS</text>
+<text x="135" y="420" font-size="15" fill="#425a67" font-family="Consolas, Liberation Mono, monospace">agora-awslc · agora-kem</text>
+</g>
+<g data-step="4">
+<path d="M609 355H712" fill="none" stroke="#007d69" stroke-width="2.2" marker-end="url(#arrow)"/>
+<rect x="716.0" y="319.0" width="218" height="72" rx="12" fill="#edf2ff" stroke="#94a9e3" stroke-width="1.7"/><text x="825" y="351" font-size="19" fill="#34558e" font-weight="700">agora-transport</text><text x="825" y="374" font-size="16" fill="#34558e">HTTPS vers Iterion</text>
+<text x="285" y="464" font-size="16" fill="#425a67">Formats communs · agora-contract</text>
+<text x="695" y="464" font-size="16" fill="#425a67">Tests du relais · agora-conformance</text>
+</g>
+</svg>
