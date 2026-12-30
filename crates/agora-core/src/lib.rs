@@ -12,7 +12,9 @@ pub mod frame;
 pub mod group;
 pub mod ids;
 pub mod keys;
+pub mod outgoing;
 pub mod seal;
+pub mod secrets;
 
 pub use keys::{Code, Machine, Organisation, PersonDevice};
 

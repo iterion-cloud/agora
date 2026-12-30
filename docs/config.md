@@ -98,7 +98,7 @@ When no such session is open, the message stays in the inbox, for the next one t
 
 | Setting | | Two levels together |
 |---|---|---|
-| `send` | `freely`, `ask` (the owner sees each message first) or `never` | The strictest |
+| `send` | `freely`, `ask` (the owner sees each message first, but for a claim, which holds no word of the agent) or `never` | The strictest |
 | `ask` | [What makes the client ask first](#when-the-client-asks) | All of them |
 | `deliver_to` | The programs that a message may reach | Those in both |
 | `channels` | The only channels that exist here | Those in both |
@@ -108,7 +108,8 @@ When no such session is open, the message stays in the inbox, for the next one t
 - `default` takes the place of the preset, one setting at a time. It can loosen it.
 - **Every other level only tightens**: the channel, each folder that holds the working
   directory of the session, then the project. Their order does not matter.
-- **A setting that is absent has no opinion. An empty list allows nothing.**
+- **A setting that is absent has no opinion. An empty list allows nothing**, except `ask`: it asks
+  nothing.
 - A rule of `wake` never passes a limit. When no program is left, the message is kept.
 - The owner can approve a message that was held. Nothing approves one that `never` stops.
 - A folder is a path that starts with `/` or `~/`, without a `/` at its end, `.` or `..`. The
@@ -131,7 +132,8 @@ When no such session is open, the message stays in the inbox, for the next one t
   keeps, for each channel read here, the people who had access to all that was read of it.
 - **An agreement about a wider audience holds for one message, or for a day**, as the owner
   chooses: for these sources, to this channel. Another source or a new member makes the client
-  ask again, and so does any other reason. See [the home of the agent](home.md#a-draft).
+  ask again, and so does any other reason. A channel that was read after a draft is no source of
+  that draft. See [the home of the agent](home.md#a-draft).
 - A text copied through a file, or into another project, escapes this. `secret` does not
   recognise everything.
 
@@ -146,7 +148,8 @@ limits: { channels: [release-room], send: ask }
 
 **It holds limits, and nothing else.** A branch that someone else wrote can stop messages. It
 wakes nobody, widens nothing and sends nothing elsewhere. When it stops a message, the client
-says which file did.
+tells the agent that the `.agora.yaml` of this project did, without its path: someone else may
+have chosen the name of the folder.
 
 It names channels as the client of this owner calls them. A name that means nothing here
 matches no channel.
