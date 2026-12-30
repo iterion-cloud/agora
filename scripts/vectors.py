@@ -1261,7 +1261,7 @@ def harness_cases():
     yield "tool, Done, blank text", "Done", {**flat["Done"], "text": " "}, bad
     yield "tool, Done, text cleaned", "Done", {**flat["Done"], "text": "Shipped\u200b."}, ok, None, {**flat["Done"], "text": "Shipped."}
 
-    room = {"channel": "release-room", "class": "internal", "can_write": True, "members": ["camille", "robin/helper"]}
+    room = {"channel": "release-room", "class": "internal", "can_write": True, "members": ["camille", "robin/helper"], "more": False}
     head = {"message": name, "kind": "action", "from": helper, "standing": "information"}
     letter = {**head, "to": ["robin/helper:release-7k3q"], "answers": "release-room#120", "text": "Review it, please.", "taken": {"by": helper, "until": 1798300800}}
     held = {"state": "held", "draft": 3, "why": ["wider_audience"]}
@@ -1284,6 +1284,7 @@ def harness_cases():
     yield "answer, Letter, taken until after 2^53 - 1", "Letter", {**letter, "taken": {**letter["taken"], "until": SAFE + 1}}, bad
     yield "answer, Joined, short session", "Joined", {"session": "7k3q", "channels": []}, bad
     for c in ("public", "restricted"): yield f"answer, Joined, a {c} channel", "Joined", {"session": me, "channels": [{**room, "class": c, "can_write": False}]}, ok
+    for n, verdict in ((0, ok), (100, ok), (101, bad)): yield f"answer, Joined, a channel that shows {n} members", "Joined", {"session": me, "channels": [{**room, "members": [f"person-{i}" for i in range(n)], "more": True}]}, verdict
     yield "answer, Joined, a member with capitals", "Joined", {"session": me, "channels": [{**room, "members": ["Camille"]}]}, bad
     yield "answer, Waiting, a question from the owner", "Waiting", {"messages": [{**head, "kind": "question", "standing": "owner", "from": "camille"}], "more": True, "drafts": []}, ok
     yield "answer, Waiting, a message without a number", "Waiting", {"messages": [{**head, "message": "release-room"}], "more": False, "drafts": []}, bad

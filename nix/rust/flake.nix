@@ -4,8 +4,8 @@
 # own rustc carries the standard library of the build machine only, and a
 # standard library built by the Rust project is refused by it (E0514,
 # "compiled by an incompatible version of rustc"). This toolchain carries
-# the standard library of the two phone targets that `task contract:cross`
-# builds for. Each archive is fetched by its SHA-256, which rust-overlay
+# the standard library of the two phone targets and of macOS, which `task cross`
+# checks. Each archive is fetched by its SHA-256, which rust-overlay
 # holds for each release; `flake.lock` pins both inputs by revision and
 # hash, and nixpkgs is the revision devbox resolves for the other packages.
 {
@@ -41,6 +41,7 @@
           targets = [
             "aarch64-linux-android"
             "aarch64-apple-ios"
+            "aarch64-apple-darwin"
           ];
         };
     in

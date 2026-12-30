@@ -499,6 +499,8 @@ MUTANTS = [
     *[(HARNESS, 'deserialize_with = "present", skip_serializing_if = "Option::is_none")]\n' + f, 'skip_serializing_if = "Option::is_none")]\n' + f, v) for f, v in (
         ("    pub answers: Option<MessageName>,\n    pub text", "answer, Letter, answers null"), ("    pub taken: Option<Holder>", "answer, Letter, taken null"), ("        draft: Option<EntryNumber>", "answer, Outcome, sent, draft null"))],
     (HARNESS, '#[serde(default, skip_serializing_if = "Option::is_none")]\n    pub model: Option<Model>,\n}\n\n#[derive', '#[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]\n    pub model: Option<Model>,\n}\n\n#[derive', "tool, Join with a topic, and null for all the rest"),
+    (HARNESS, "members.len() > MEMBERS", "members.len() >= MEMBERS", "answer, Joined, a channel that shows 100 members"),
+    (HARNESS, "members.len() > MEMBERS", "false", "answer, Joined, a channel that shows 101 members"),
     (HARNESS, "(60..=86_400)", "(1..=86_400)", "tool, Claim, 59 seconds, refused"),
     (HARNESS, "(60..=86_400)", "(60..=90_000)", "tool, Claim, 86401 seconds, refused"),
     (HARNESS, "self.topic.is_some() != self.session.is_some()", "self.topic.is_some() || self.session.is_some()", "tool, Join with a topic and an identifier"),
