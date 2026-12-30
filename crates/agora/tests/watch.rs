@@ -12,9 +12,11 @@ use fake::{Home, Program, question, until};
 use serde_json::{Value, json};
 use std::{
     fs,
-    io::{Read, Write},
+    io::{BufRead, BufReader, Read, Write},
     path::Path,
     process::{Command, Stdio},
+    sync::mpsc::{Receiver, channel},
+    thread,
     time::{Duration, Instant},
 };
 
@@ -199,13 +201,112 @@ fn it_can_end_once_it_printed_what_waits() {
     let mut watch = watch(&home, &["--json", "--once"]);
     until("the question", || !daemon.asked.lock().unwrap().is_empty());
     assert!(watch.child.try_wait().unwrap().is_none());
-    (1..=3).for_each(|n| home.event(&note(n)));
+    let all: String = (1..=3).map(|n| format!("{}\n", note(n))).collect();
+    fs::write(home.path().join("events"), all).unwrap();
+    let start = Instant::now();
     let (code, said) = watch.end();
     assert_eq!((code, said.as_str()), (Some(0), ""));
-    let lines: Vec<_> = watch.rest().iter().map(|line| number(line)).collect();
-    assert_eq!(lines, [1, 2, 3]);
+    assert!(start.elapsed() < Duration::from_secs(3), "{:?}", start.elapsed());
+    assert_eq!(numbers(&watch), [1, 2, 3]);
     let heard: Vec<_> = daemon.heard.lock().unwrap().iter().map(|(.., at)| *at).collect();
     assert_eq!(heard, [1, 2, 3]);
+}
+
+/// A daemon that takes this long for each question, and answers them in turn. Unless it holds
+/// them, it ends each connection once the watch has said that it printed the event.
+fn script(
+    home: &Home,
+    pace: Duration,
+    holds: bool,
+    reply: impl Fn(u32) -> Value + Send + 'static,
+) -> Receiver<Instant> {
+    let daemon = home.listen();
+    let (tell, asked) = channel();
+    thread::spawn(move || {
+        let mut held = vec![];
+        for turn in 1.. {
+            let mut stream = daemon.accept().unwrap().0;
+            question(&stream);
+            if tell.send(Instant::now()).is_err() {
+                return;
+            }
+            thread::sleep(pace);
+            // The watch may be gone.
+            _ = stream.write_all(format!("{}\n", reply(turn)).as_bytes());
+            if holds {
+                held.push(stream);
+            } else {
+                // One line: the watch goes on once this end is closed.
+                _ = BufReader::new(stream).read_line(&mut String::new());
+            }
+        }
+    });
+    asked
+}
+fn gives(number: u32) -> Value {
+    json!({"done": {"position": number, "event": note(number)}})
+}
+fn numbers(watch: &Program) -> Vec<u64> {
+    watch.rest().iter().map(|line| number(line)).collect()
+}
+
+#[test]
+fn it_gives_a_slow_daemon_its_time() {
+    let home = Home::new();
+    let last = |turn| if turn > 3 { json!({"done": {"position": 3}}) } else { gives(turn) };
+    let _asked = script(&home, Duration::from_millis(500), false, last);
+    let mut watch = watch(&home, &["--json", "--once"]);
+    assert_eq!(watch.end().0, Some(0));
+    assert_eq!(numbers(&watch), [1, 2, 3]);
+}
+
+/// The program sleeps until it ends, and a stop of its owner may be among them.
+#[test]
+fn it_ends_although_events_never_stop() {
+    let home = Home::new();
+    let _asked = script(&home, Duration::from_millis(100), false, gives);
+    let mut watch = watch(&home, &["--json", "--once"]);
+    let start = Instant::now();
+    assert_eq!(watch.end().0, Some(0));
+    assert!(start.elapsed() < Duration::from_secs(5), "{:?}", start.elapsed());
+    assert!(numbers(&watch).len() > 5);
+}
+
+/// What it printed counts as heard. A program may read the output of a success only.
+#[test]
+fn a_refusal_after_a_line_is_no_failure() {
+    let home = Home::new();
+    let refusal = json!({"refused": {"error": "unknown_session", "hint": "Call agora_join."}});
+    let then = move |turn| if turn > 1 { refusal.clone() } else { gives(turn) };
+    let _asked = script(&home, Duration::ZERO, false, then);
+    let mut watch = watch(&home, &["--json", "--once"]);
+    let (code, said) = watch.end();
+    assert_eq!((code, said.as_str()), (Some(0), ""));
+    assert_eq!(numbers(&watch), [1]);
+}
+
+#[test]
+fn it_waits_for_a_daemon_that_is_not_there_yet() {
+    let home = Home::new();
+    let mut watch = watch(&home, &["--json", "--once"]);
+    let mut said = [0];
+    watch.child.stderr.as_mut().unwrap().read_exact(&mut said).unwrap();
+    home.event(&note(1));
+    home.serve();
+    assert_eq!(watch.end().0, Some(0));
+    assert_eq!(numbers(&watch), [1]);
+}
+
+/// The daemon has the word of the watch, and never ends the connection.
+#[test]
+fn it_goes_on_when_the_daemon_never_notes_what_it_printed() {
+    let home = Home::new();
+    let asked = script(&home, Duration::ZERO, true, gives);
+    let watch = watch(&home, &["--json"]);
+    let wait = Duration::from_secs(9);
+    let [first, second] = [(); 2].map(|()| asked.recv_timeout(wait).expect("a question"));
+    assert!(second - first < Duration::from_secs(8), "{:?}", second - first);
+    assert_eq!(number(&watch.line()), 1);
 }
 
 /// The error output is closed, or nobody reads it.
