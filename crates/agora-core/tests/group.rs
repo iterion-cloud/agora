@@ -316,6 +316,12 @@ fn a_newcomer_accepts_a_historical_signer_without_restoring_signing_rights() {
     let current = Grown::point(&g.ledger);
     let now = Snapshot::new(&g.ledger, current).unwrap();
     assert!(g.ledger.key(alice.device, current.number).is_none());
+    // She still reads what is written there, until she is out.
+    let owners = second.owners(&g.ledger).unwrap();
+    assert_eq!(owners.len(), 2);
+    for person in [&g.admin_person, &g.member_person] {
+        assert!(owners.iter().any(|owner| owner.person() == person));
+    }
     // The one who signed the policy goes out before anyone else comes in.
     let statement = current.number;
     let (entry, _) = post(&bob, current, Detail::Revocation { statement }, vec![]);

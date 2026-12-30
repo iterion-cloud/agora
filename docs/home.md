@@ -91,7 +91,7 @@ of the message to send. The body says the rest:
 | `channel` | The identifier of the channel it would go to |
 | `kind` | `note`, `question` or `action` |
 | `why` | Every reason to ask, each once, at least one: `wider_audience`, `first_contact`, `secret`, and `always` when the owner asks to see everything |
-| `sources` | With `wider_audience`, and never without it: from 1 to 64 channels, each once, that were read and that someone in `channel` had no access to |
+| `sources` | With `wider_audience`, and never without it: from 1 to 256 channels, each once, that were read and that someone in `channel` had no access to. When `channel` is `public`, all that were read, since anyone can come in |
 
 - **An approval is signed.** The signature is the one of the key named `authority` in
   [the directory](directory.md), which signs only what its owner has just confirmed. The key
@@ -105,8 +105,9 @@ of the message to send. The body says the rest:
   nothing else. `day` is offered when `wider_audience` is among the reasons.
 - **A day answers one question: the wider audience.** For 24 hours from the time of the entry,
   that reason holds no other message while all of this is true: it goes to the same channel, what
-  it draws on is among the `sources` of this draft, nobody is in the channel who was not there
-  when the draft was written, and no stop and no other configuration came since. **Any other
+  it draws on is among the `sources` of this draft and none of them became `restricted` since, nobody
+  is in the channel who was not there when the draft was written, or who left since, and no stop, no
+  other configuration and no new device in the home came since. **Any other
   reason is looked at for each message, and makes a new draft**: what looks like a secret, a first
   contact, or a `send: ask`, such as the one that the file of a project asked for in the meantime.
 - Only the machine that wrote the draft applies a day: the others do not know who was there. For
@@ -118,5 +119,7 @@ of the message to send. The body says the rest:
   draft stays, and the owner sees that nothing left.
 - **An approval lifts an "ask", never a "never".** Before it sends, the machine looks at the
   limits and at the members of the channel again. When it finds a reason to ask that the draft did
-  not give, or someone who came in since, it writes a new draft.
+  not give, one of its `sources` that became `restricted`, or a reason that still stands with someone
+  who came in or came back since, it writes a new draft.
+  **The new draft takes the place of the first one**, whose approval counts for nothing from then on.
 - A stop holds the drafts back, those that were approved too. They go on with the agent.

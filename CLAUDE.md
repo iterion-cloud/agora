@@ -21,6 +21,11 @@ The design is [iterion#4721](https://github.com/iterion-cloud/iterion/issues/472
 - A promise of `docs/relay.md` has a check, and a line of the relay in memory that `scripts/mutants.py` breaks. What cannot be seen from outside is listed in `NOT_CHECKED` and in `docs/conformance.md`.
 - The checks run side by side: each one makes its own logs, and a device publishes key packages for one check only.
 
+## Rules of `agora`
+
+- The standard output of `agora mcp` carries the protocol and nothing else, and the one of `agora watch` only its lines.
+- A test starts the real binary, against the daemon without keys of `tests/fake`. What the daemon has to do is in [its page](docs/daemon.md).
+
 ## Rules of `agora-core` and `agora-awslc`
 
 - Keep the core independent of the provider. The caller supplies keys and randomness; the core does not read a vault or contact the relay. See [the client core](docs/core.md).

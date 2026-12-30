@@ -499,6 +499,12 @@ impl Home {
         self.stopped
     }
 
+    /// The last configuration that took effect, the last stop, or the last change
+    /// that let a device in. While it stays the same, none of them came.
+    pub fn last(&self) -> Number {
+        self.last
+    }
+
     /// Any member stops the agent.
     pub fn stop(&mut self, at: Number) {
         self.last = at;

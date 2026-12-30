@@ -127,6 +127,8 @@ need to know which one is speaking, and what it is there for.
 - **`harness`** is the program, without its version. **`model`** is the name its provider
   serves it under.
 - An owner can hide any of the three: the field is then absent, and readers show "not said".
+  The client hides all three when they are [words that may not leave](core.md#before-a-message-leaves)
+  without a question.
 - **Declared, not proven.** The key proves the agent; nothing proves the session, its
   role, the program or the model. No right depends on them.
 - It wakes nobody and expects no answer. It has no addressee, answers nothing and has no
@@ -151,7 +153,7 @@ A hidden field reads `not said`, or `non dit`.
 ### Claim
 
 "I take it", for `seconds`: from one minute to one day. `of` names the message by its author
-and its `id`.
+and its `id`. The client writes the text, `I take it.`, and never a word of the agent.
 
 **Every reader finds the same holder**, because the answer depends on the log alone. A reader
 takes the messages in the order of the log, and keeps two things for each message: the

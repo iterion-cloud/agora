@@ -1,0 +1,161 @@
+//! What looks like a key, a token or a password in a text.
+//!
+//! The rules come from the detector of iterion (MIT), itself inspired by
+//! gitleaks (MIT). A format that is tight enough is known by its shape alone.
+//! The others also have to look random, so that prose about a format is left
+//! alone.
+//!
+//! The answer names a rule and never holds a part of the text: it can go in a log.
+
+use regex::bytes::Regex;
+use std::sync::LazyLock;
+
+/// What a candidate still has to pass.
+type Filter = fn(&[u8]) -> bool;
+
+struct Rule {
+    name: &'static str,
+    /// Without a filter, a match is enough. With one, the filter judges the first
+    /// group, or the whole match when there is no group.
+    shape: Regex,
+    filter: Option<Filter>,
+}
+
+/// Shapes that are enough. None asks for the start of a word: cleaning a text drops
+/// the escape character of a terminal colour and leaves `[32m`, whose last letter
+/// would hide the token that follows.
+const TOKENS: [(&str, &str); 22] = [
+    ("aws_access_key", r"(?:AKIA|ASIA)[0-9A-Z]{16}\b"),
+    ("github_token", r"gh[pous]_[A-Za-z0-9]{36}\b"),
+    ("github_refresh", r"ghr_[A-Za-z0-9]{76}\b"),
+    ("github_fine_grained", r"github_pat_[A-Za-z0-9]{22}_[A-Za-z0-9]{59}"),
+    ("slack_bot", r"xoxb-[0-9]{10,}-[0-9]{10,}-[A-Za-z0-9]{20,}\b"),
+    ("slack_user", r"xoxp-[A-Za-z0-9-]{30,}\b"),
+    ("slack_webhook", r"https://hooks\.slack\.com/services/T[A-Z0-9]+/B[A-Z0-9]+/[A-Za-z0-9]+"),
+    ("stripe_live", r"sk_live_[0-9a-zA-Z]{24,}\b"),
+    ("stripe_test", r"sk_test_[0-9a-zA-Z]{24,}\b"),
+    ("google_api_key", r"AIza[0-9A-Za-z_-]{35}\b"),
+    // The key itself. A text that only says `"type": "service_account"` explains
+    // the format.
+    ("google_service_account", r#""private_key"\s*:\s*"-----BEGIN"#),
+    ("private_key", r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
+    // The shortest header of a real token takes 20 characters. Shorter ones are the
+    // toy objects of a tutorial.
+    ("jwt", r"eyJ[A-Za-z0-9_-]{17,}\.eyJ[A-Za-z0-9_-]{17,}\.[A-Za-z0-9_-]{20,}\b"),
+    ("anthropic", r"sk-ant-[a-z]{3}[0-9]{2}-[A-Za-z0-9_-]{24,}"),
+    ("openai", r"sk-(?:proj|svcacct|admin)-[A-Za-z0-9_-]{20,}"),
+    ("openrouter", r"sk-or-v1-[0-9a-f]{64}"),
+    ("gitlab", r"gl(?:pat|dt|rt|ptt|cbt|ft|soat)-[A-Za-z0-9_-]{20,}"),
+    ("slack_app", r"xapp-[0-9]-[A-Z0-9]+-[0-9]+-[0-9a-f]{64}"),
+    ("vault", r"hvs\.[A-Za-z0-9_-]{24,}"),
+    ("digitalocean", r"do[opr]_v1_[0-9a-f]{64}"),
+    ("npm", r"npm_[A-Za-z0-9]{36}\b"),
+    ("pypi", r"pypi-AgEIcHlwaS5vcmc[A-Za-z0-9_-]+"),
+];
+
+/// Shapes that honest text has too.
+const CANDIDATES: [(&str, &str, Filter); 5] = [
+    // `sk-` and 48 characters is also the name of a cache entry or of a branch.
+    ("openai_legacy", r"sk-[A-Za-z0-9]{48}", |v| entropy(v) >= 4.5),
+    (
+        "aws_secret_key",
+        r#"(?i)aws(?:.{0,20})?(?:secret|access)?[_-]?key[_-]?(?:id)?["'\s:=]+([A-Za-z0-9/+=]{40})\b"#,
+        |v| entropy(v) >= 4.5,
+    ),
+    // A token in hexadecimal has at most 4 bits for each digit.
+    ("bearer", r"(?i)bearer\s+([A-Za-z0-9_.-]{32,})", |v| {
+        entropy(v) >= 4.0 || (entropy(v) >= 3.2 && v.iter().any(u8::is_ascii_digit))
+    }),
+    (
+        "assignment",
+        // Between the word and its value, what JSON, Markdown and French put there.
+        concat!(
+            r"(?i)(?:passw(?:or)?d|pwd|passphrase|mot de passe|mdp|token|secret(?:[ _-]?key)?",
+            r"|jeton(?: d.{1,3}acc\xc3\xa8s)?",
+            r"|cl\xc3\xa9 (?:d.{1,3})?(?:api|secr\xc3\xa8te|priv\xc3\xa9e|acc\xc3\xa8s)",
+            r"|(?:api|access|private)[ _-]?(?:key|token))",
+            r#"(?:[\s"'`*\\]|\xc2\xa0|\xe2\x80\xaf)*[:=|]"#,
+            r#"(?:[\s"'`*\\]|\xc2\xa0|\xe2\x80\xaf|\xc2\xab|\xe2\x80\x9c)*"#,
+            r"([A-Za-z0-9_.-]{8,})"
+        ),
+        |v| random(v) && !name(v),
+    ),
+    ("random", r"\b[A-Za-z0-9+/=_-]{32,}\b", |v| entropy(v) >= 4.5 && !digest(v) && !path(v)),
+];
+
+static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
+    let rule = |name: &&'static str, shape: &str, filter| Rule {
+        name,
+        shape: Regex::new(&format!("(?-u){shape}")).expect("a rule compiles"),
+        filter,
+    };
+    let tokens = TOKENS.iter().map(|(name, shape)| rule(name, shape, None));
+    let others = CANDIDATES.iter().map(|(name, shape, filter)| rule(name, shape, Some(*filter)));
+    tokens.chain(others).collect()
+});
+
+/// The name of the first rule that sees a secret in this text.
+///
+/// The time grows with the length of the text, whatever it holds: no rule goes back
+/// on its steps.
+pub fn find(text: &str) -> Option<&'static str> {
+    RULES.iter().find(|rule| rule.sees(text.as_bytes())).map(|rule| rule.name)
+}
+
+impl Rule {
+    fn sees(&self, text: &[u8]) -> bool {
+        let Some(filter) = self.filter else { return self.shape.is_match(text) };
+        let mut from = 0;
+        while let Some(found) = self.shape.captures_at(text, from) {
+            let whole = found.get(0).expect("a match");
+            let value = found.get(1).unwrap_or(whole);
+            if filter(value.as_bytes()) {
+                return true;
+            }
+            // What was taken for a value can be the name before the true one, as in
+            // `secret: password: …`.
+            from = if value.start() > whole.start() { value.start() } else { whole.end() };
+        }
+        false
+    }
+}
+
+/// Bits for each byte, by Shannon: 2 to 3 for a word, more than 5 for a long random
+/// key.
+fn entropy(value: &[u8]) -> f64 {
+    let mut counts = [0_u32; 256];
+    value.iter().for_each(|b| counts[usize::from(*b)] += 1);
+    let share = |n: u32| f64::from(n) / value.len() as f64;
+    counts.into_iter().filter(|n| *n > 0).map(|n| -share(n) * share(n).log2()).sum()
+}
+
+/// As random as its length allows: a value of 8 to 11 characters never reaches 3.5. Two
+/// short words that are joined look the same, so a short value also needs a digit.
+fn random(value: &[u8]) -> bool {
+    let bits = entropy(value);
+    let digit = value.iter().any(u8::is_ascii_digit);
+    bits >= 3.5 || (digit && bits >= 0.88 * (value.len() as f64).log2())
+}
+
+/// What code calls a secret, not the secret: `MyServiceName`, `settings.api_key`.
+fn name(value: &[u8]) -> bool {
+    let joined = value.iter().any(|b| b"_-".contains(b)) && !value.contains(&b'.');
+    !value.iter().any(u8::is_ascii_digit) && !joined
+}
+
+/// The digest of a lock file.
+fn digest(value: &[u8]) -> bool {
+    [b"sha256-", b"sha384-", b"sha512-"].iter().any(|start| value.starts_with(*start))
+}
+
+/// Folders and files. A part of a random key is long, and mixes capitals, small letters and
+/// digits.
+fn path(value: &[u8]) -> bool {
+    let mixed = |part: &[u8]| {
+        part.len() >= 16
+            && part.iter().any(u8::is_ascii_uppercase)
+            && part.iter().any(u8::is_ascii_lowercase)
+            && part.iter().any(u8::is_ascii_digit)
+    };
+    value.contains(&b'/') && !value.split(|b| *b == b'/').any(mixed)
+}
