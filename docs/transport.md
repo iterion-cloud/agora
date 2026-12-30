@@ -45,7 +45,7 @@ client.pull(&relay)?;
 |---|---|---|
 | `Network` | `Transport` | Nothing came, or not all of it. The relay may have the request |
 | `Tls` | `Transport` | No connection that the settings accept, or one that was damaged on the way: the relay may then have the request. Tell the owner if it lasts |
-| `Paused` | `Transport` | Nothing was sent: the relay asked to stay away for that long |
+| `Paused` | `Transport` | The relay asked to stay away for that long. Nothing was sent, or something on the way refused it (`417`) |
 | `Foreign` | `Protocol` | Too long, from a cache, or not HTTP. A refusal that is too long comes with an empty body |
 | `Unsendable` | `Protocol` | Nothing was sent: the method or the path is not one |
 
