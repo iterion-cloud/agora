@@ -121,15 +121,11 @@ fn escape(c: char) -> String {
     }
 }
 
-/// They choose between a text and an emoji. Without them, a name is another one that looks the same.
-const VARIATION_15: char = '\u{fe0e}';
-const VARIATION_16: char = '\u{fe0f}';
-
 /// Whether a person who reads the file takes it for a space, or does not see it. The contract takes
 /// these in a folder, and refuses the others that do not show.
 fn hidden(c: char) -> bool {
     c.is_whitespace() && c != ' '
-        || matches!(c, '\u{61c}' | '\u{200c}'..='\u{200f}' | VARIATION_15 | VARIATION_16)
+        || matches!(c, '\u{61c}' | '\u{200c}'..='\u{200f}' | '\u{fe0e}' | '\u{fe0f}')
         || matches!(c, '\u{2800}' | '\u{13441}' | '\u{13442}' | '\u{1d159}')
 }
 
@@ -200,12 +196,8 @@ fn document(text: &str) -> Result<Node, Refused> {
             }
             // For the parser, the spaces and the comment after a quote belong to the name.
             if let Some(c) = within(&hidden, span).filter(|c| text.contains(*c)) {
-                let instead = match c {
-                    VARIATION_15 | VARIATION_16 => "",
-                    _ => "put a usual space or nothing there, or ",
-                };
                 let why = format!(
-                    "{} does not show in this name: {instead}write `{}` between double quotes if the folder has it",
+                    "{} does not show in this name: if the folder has it, write `{}` between double quotes. If not, put a usual space or nothing there",
                     code(c),
                     escape(c)
                 );

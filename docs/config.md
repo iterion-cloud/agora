@@ -148,12 +148,14 @@ When no such session is open, the message stays in the inbox, for the next one t
   and without [the characters that no text needs](message.md#text). A folder whose real name has
   one cannot be written: limit the folder above it. The client follows the links of that path and
   of the working directory before it compares them. `~` alone is refused: for the whole home, write
-  its path, such as `/home/camille`. For every folder of the machine, write the limit in `default`.
+  its path, such as `/home/camille`. That limits only the machines where the home has this path, and
+  all the machines of an agent follow the same file: for all their folders, write the limit in
+  `default`.
 - A folder can hold characters that do not show and that some names need: a space other than the
   usual one, a joiner (U+200C, U+200D), a direction mark (U+200E, U+200F, U+061C), a variation
   (U+FE0E, U+FE0F) or a sign that is blank (U+2800, U+13441, U+13442, U+1D159). **The screen where
   the owner confirms shows each of them as its escape**, a `\` as `\\`, and a space at the end of a
-  name as `\u0020`, since a person confirms what they see.
+  name, or after another space, as `\u0020`, since a person confirms what they see.
 
 ### When the client asks
 
@@ -230,9 +232,10 @@ they see what changes:
 | `after` | How far this device had read [the home of the agent](home.md) when its owner confirmed: a number of its log, from 0, and [the digest](relay.md#the-digest-of-a-log) there |
 
 **The program that asks the owner, `agora desk` or `agora up`, has to list the folders of `limits`
-that are not on the machine of the agent**, before the owner confirms. The reader of the file does not
-look for them: a mistake in the name of a folder gives no error, and the limit written there applies
-to nothing. It is no reason to refuse, since a folder can come later.
+that are not on each machine of the agent**, before the owner confirms, and has to say which machine it
+could not look at. The reader of the file does not look for them: a mistake in the name of a folder
+gives no error, and the limit written there applies to nothing. It is no reason to refuse, since a
+folder can come later.
 
 A configuration is a list of fields, each preceded by its length in 8 big-endian bytes, with
 nothing after the last:

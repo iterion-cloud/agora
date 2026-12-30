@@ -426,13 +426,9 @@ fn a_name_shows_all_that_it_holds() {
         let code = u32::from(c);
         let escape =
             if code > 0xffff { format!("\\U{code:08x}") } else { format!("\\u{code:04x}") };
-        // Without its variation, a name is another one that looks the same.
-        let instead = match c {
-            '\u{fe0e}' | '\u{fe0f}' => "",
-            _ => "put a usual space or nothing there, or ",
-        };
+        // The folder first: without its variation, the name of an emoji is another one that looks the same.
         let why = format!(
-            "U+{code:04X} does not show in this name: {instead}write `{escape}` between double quotes if the folder has it"
+            "U+{code:04X} does not show in this name: if the folder has it, write `{escape}` between double quotes. If not, put a usual space or nothing there"
         );
         let quoted = [format!("\"~/a{c}\""), format!("'{c}~/a'"), format!("~/a{c}b")];
         assert!(quoted.iter().all(|name| on_line_8(name) == why), "{why}");
