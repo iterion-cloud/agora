@@ -185,6 +185,16 @@ impl Ledger {
         self.directory.device(id, at).map(|device| device.key.as_slice())
     }
 
+    /// The fingerprint of the key of the recovery code of this person, as it stands.
+    pub fn recovery(&self, person: &PersonId) -> Option<&Digest> {
+        self.directory.recovery(person)
+    }
+
+    /// The line that brought this person, with their first device.
+    pub fn joined(&self, person: &PersonId) -> Option<EntryNumber> {
+        self.directory.joined(person)
+    }
+
     /// The devices that stopped counting with this line of the directory.
     pub fn revoked_by(&self, line: EntryNumber) -> impl Iterator<Item = &DeviceId> {
         self.directory.revoked_by(line)

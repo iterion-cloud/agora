@@ -2,20 +2,24 @@
 
 use crate::relay;
 use agora_awslc::AwsLc;
-use agora_client::Transport;
+use agora_client::{Error as Client, Transport};
 use agora_contract::{
-    ids::DeviceId,
-    relay::{Append, Appended},
+    frame::Point,
+    ids::{DeviceId, Digest, EntryNumber, LogId},
+    relay::{Append, Appended, Chain, Code, Position},
 };
-use agora_core::directory::{self, Ledger};
-use std::fmt;
+use agora_core::directory::{self, Ledger, Sight};
+use serde::{Deserialize, Serialize};
+use std::{fmt, ops::ControlFlow};
 
-/// Why a step of an enrolment did not end. After `Relay` or `Unsteady`, do it again: nothing is
-/// written twice.
+/// How many times `post` reads the directory after the relay took a line.
+const REREAD: usize = 3;
+
+/// Why a step of an enrolment did not end. `docs/setup.md` says what to do after each.
 #[derive(Debug)]
 pub enum Error {
     /// The relay, or the way to it.
-    Relay(agora_client::Error),
+    Relay(Client),
     /// The relay never says twice the same.
     Unsteady,
     /// The relay lost what an entry held.
@@ -24,36 +28,71 @@ pub enum Error {
     Less,
     /// The relay shows another directory than the one this device has read.
     Another,
-    /// The relay says that it took the line, and does not show it.
+    /// The relay keeps its directory in another log.
+    Moved,
+    /// The line was signed for another directory. It was not sent.
+    Elsewhere,
+    /// The relay took the line, and does not show the directory that far yet.
+    Late,
+    /// The relay took the line, and shows something else in its place.
     Hidden,
-    /// The line is in the directory and counts for nothing. Sign another one, if it is still
-    /// wanted.
+    /// The line is in the directory and counts for nothing.
     Worthless(directory::Error),
     /// The line was not signed: it would count for nothing.
     Unsigned(directory::Error),
+    /// The directory is not open: it has no first line, or it is being restored.
+    Unsettled,
+    /// The key is not the one of this organisation.
+    OtherPaper,
+    /// Nothing is deposited yet.
+    Empty,
     /// The keys at the relay are not those of the line that a person sent.
     Swapped,
+    /// A line of the directory names this device, and is not the one that was asked for.
+    Misnamed,
     /// What was deposited is not the keys of a device.
     Deposit,
+    /// The deposit names another device than the one that sends it.
+    OtherDevice,
     /// A machine asks where a person is awaited.
     Machine,
     /// A person asks where a machine is awaited.
     Person,
 }
 
+/// A few words of this program. What the relay writes for a person is not shown: it could tell
+/// them to accept someone.
+fn words(why: &Client) -> String {
+    match why {
+        Client::Refused(refusal) => format!("{:?}", refusal.error_code),
+        Client::Version(_) => "Version".into(),
+        why => format!("{why:?}"),
+    }
+}
+
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
-            Self::Relay(why) => return write!(f, "the relay does not do what is asked: {why:?}"),
+            Self::Relay(why) => {
+                return write!(f, "the relay does not do what is asked: {}", words(why));
+            }
             Self::Worthless(why) => return write!(f, "the line was sent, but {why}"),
             Self::Unsigned(why) => return write!(f, "nothing was signed: {why}"),
             Self::Unsteady => "the relay never says twice the same: try again",
             Self::Emptied => "the relay has lost a part of what it kept",
             Self::Less => "the relay shows less of the directory than before",
             Self::Another => "the relay shows another directory than before",
-            Self::Hidden => "the relay took the line and does not show it",
+            Self::Moved => "the directory of this relay is not the one that this device follows",
+            Self::Elsewhere => "this line was signed for another directory: it was not sent",
+            Self::Late => "the relay took the line and does not show it yet: try again",
+            Self::Hidden => "the relay took the line and shows something else in its place",
+            Self::Unsettled => "the directory is not open: nobody comes in for now",
+            Self::OtherPaper => "this is the paper of another organisation",
+            Self::Empty => "nothing is deposited yet: try again",
             Self::Swapped => "the keys at the relay are not those of this line: accept nobody",
+            Self::Misnamed => "someone else had this device written in the directory: stop here",
             Self::Deposit => "what was deposited is not the keys of a device",
+            Self::OtherDevice => "these are the keys of another device than this one",
             Self::Machine => "this line comes from the machine of an agent, not from a person",
             Self::Person => "this line comes from a person, not from the machine of an agent",
         })
@@ -63,21 +102,51 @@ impl fmt::Display for Error {
 impl std::error::Error for Error {}
 
 impl Error {
+    /// Whether the same call may pass later as it is. The others need someone to do something
+    /// first.
+    pub fn may_pass(&self) -> bool {
+        match self {
+            Self::Relay(Client::Transport) => true,
+            Self::Relay(Client::Refused(why)) => {
+                matches!(why.error_code, Code::RateExceeded | Code::Draining)
+            }
+            Self::Unsteady | Self::Less | Self::Late | Self::Empty => true,
+            _ => false,
+        }
+    }
+
     /// The same words, in French. The reasons of a program stay in English.
     pub fn french(&self) -> String {
         match self {
-            Self::Relay(why) => format!("le relais ne fait pas ce qui est demandé : {why:?}"),
+            Self::Relay(why) => {
+                format!("le relais ne fait pas ce qui est demandé : {}", words(why))
+            }
             Self::Worthless(why) => format!("la ligne est partie, mais ne compte pas : {why}"),
             Self::Unsigned(why) => format!("rien n'a été signé : {why}"),
             Self::Unsteady => "le relais ne dit jamais deux fois la même chose : réessaie".into(),
             Self::Emptied => "le relais a perdu une partie de ce qu'il gardait".into(),
             Self::Less => "le relais montre moins de l'annuaire qu'avant".into(),
             Self::Another => "le relais montre un autre annuaire qu'avant".into(),
-            Self::Hidden => "le relais a pris la ligne et ne la montre pas".into(),
+            Self::Moved => "l'annuaire de ce relais n'est pas celui que suit cet appareil".into(),
+            Self::Elsewhere => {
+                "cette ligne a été signée pour un autre annuaire : elle n'est pas partie".into()
+            }
+            Self::Late => "le relais a pris la ligne et ne la montre pas encore : réessaie".into(),
+            Self::Hidden => "le relais a pris la ligne et montre autre chose à sa place".into(),
+            Self::Unsettled => {
+                "l'annuaire n'est pas ouvert : personne n'entre pour l'instant".into()
+            }
+            Self::OtherPaper => "ceci est la feuille d'une autre organisation".into(),
+            Self::Empty => "rien n'est encore déposé : réessaie".into(),
             Self::Swapped => {
                 "les clés déposées ne sont pas celles de cette ligne : n'accepte personne".into()
             }
+            Self::Misnamed => {
+                "quelqu'un d'autre a fait inscrire cet appareil dans l'annuaire : arrête-toi là"
+                    .into()
+            }
             Self::Deposit => "ce qui a été déposé n'est pas les clés d'un appareil".into(),
+            Self::OtherDevice => "ces clés sont celles d'un autre appareil que celui-ci".into(),
             Self::Machine => {
                 "cette ligne vient de la machine d'un agent, pas d'une personne".into()
             }
@@ -86,45 +155,100 @@ impl Error {
     }
 }
 
-impl From<agora_client::Error> for Error {
-    fn from(e: agora_client::Error) -> Self {
+impl From<Client> for Error {
+    fn from(e: Client) -> Self {
         Self::Relay(e)
     }
 }
 
-/// Sends a line that was signed, and answers the directory once the line counts there. `known`
-/// is the directory as this device has read it.
+/// How far this device has read the directory, and which one it is. Keep it on the disk: without
+/// it, a new program believes a relay that hides the last lines.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Mark {
+    /// The fingerprint of the key of the organisation.
+    organisation: Digest,
+    log: LogId,
+    position: Position,
+}
+
+impl Mark {
+    /// For a device that has read nothing yet. Both come from a person.
+    pub fn new(organisation: Digest, log: LogId) -> Self {
+        let position = Chain::start(&log).position();
+        Self { organisation, log, position }
+    }
+
+    fn of(ledger: &Ledger) -> Self {
+        let (organisation, log) = (*ledger.organisation(), ledger.log().clone());
+        Self { organisation, log, position: ledger.position() }
+    }
+}
+
+/// Sends a line that was signed. Answers once the line counts: the directory, and the mark to keep
+/// in the place of the one that was given.
 ///
 /// Keep `line` on the disk before the first call. Whatever stops this, call it again with the
 /// same one: it reads the directory before it sends.
 pub fn post(
     t: &impl Transport,
     device: &DeviceId,
-    known: &Ledger,
+    mark: &Mark,
     line: &Append,
-) -> Result<Ledger, Error> {
-    relay::connect(t, device)?;
-    let mut sent = false;
-    loop {
-        let (ledger, fate) = read(t, known, Some((device, line)))?;
+) -> Result<(Ledger, Mark), Error> {
+    same_log(t, device, mark)?;
+    let mut taken: Option<EntryNumber> = None;
+    for _ in 0..=REREAD {
+        let (ledger, fate) = read(t, mark, Some((device, line)))?;
         match fate {
-            Some(Ok(())) => return Ok(ledger),
+            Some(Ok(())) => {
+                let mark = Mark::of(&ledger);
+                return Ok((ledger, mark));
+            }
             Some(Err(why)) => return Err(Error::Worthless(why)),
-            None if sent => return Err(Error::Hidden),
+            None => {}
+        }
+        match taken {
+            Some(number) if ledger.position().number >= number.into() => {
+                return Err(Error::Hidden);
+            }
+            // This server of the relay is behind the one that took the line.
+            Some(_) => {}
             None => {
-                let path = format!("/v0/logs/{}/entries", known.log());
-                relay::post::<Appended>(t, &path, line)?;
-                sent = true;
+                if !signed_for(&ledger, line.cites) {
+                    return Err(Error::Elsewhere);
+                }
+                let path = format!("/v0/logs/{}/entries", mark.log);
+                taken = Some(relay::post::<Appended>(t, &path, line)?.number);
             }
         }
     }
+    Err(Error::Late)
 }
 
-/// Reads the directory to its end, from its first line. A new device starts from
-/// `Ledger::new`.
-pub fn follow(t: &impl Transport, device: &DeviceId, known: &Ledger) -> Result<Ledger, Error> {
-    relay::connect(t, device)?;
-    Ok(read(t, known, None)?.0)
+/// Reads the directory to its end, from its first line. Answers it, and the mark to keep in the
+/// place of the one that was given.
+pub fn follow(t: &impl Transport, device: &DeviceId, mark: &Mark) -> Result<(Ledger, Mark), Error> {
+    same_log(t, device, mark)?;
+    let (ledger, _) = read(t, mark, None)?;
+    let mark = Mark::of(&ledger);
+    Ok((ledger, mark))
+}
+
+/// Anyone can fill a log of their own, and name it in an invitation. After a restore, the
+/// directory has another log too.
+fn same_log(t: &impl Transport, device: &DeviceId, mark: &Mark) -> Result<(), Error> {
+    let relay = relay::connect(t, device)?;
+    if relay.directory == mark.log { Ok(()) } else { Err(Error::Moved) }
+}
+
+/// Whether the position that a line cites is one of this directory. The signature of a line from
+/// before a restore still holds, and it would spoil the lines that are posted again.
+fn signed_for(ledger: &Ledger, cites: Position) -> bool {
+    match EntryNumber::try_from(cites.number.get()) {
+        Ok(number) => ledger.sight(Point { number, digest: cites.digest }) == Sight::There,
+        Err(_) => cites == Chain::start(ledger.log()).position(),
+    }
 }
 
 type Fate = Option<Result<(), directory::Error>>;
@@ -132,29 +256,33 @@ type Fate = Option<Result<(), directory::Error>>;
 /// With what became of this line of this device, once it is there.
 fn read(
     t: &impl Transport,
-    known: &Ledger,
+    mark: &Mark,
     line: Option<(&DeviceId, &Append)>,
 ) -> Result<(Ledger, Fate), Error> {
-    let mut ledger = Ledger::new(*known.organisation(), known.log().clone());
+    let mut ledger = Ledger::new(mark.organisation, mark.log.clone());
     let mut fate: Fate = None;
-    for entry in relay::entries(t, known.log())? {
+    relay::walk(t, &mark.log, |entry| {
         let read = ledger.read(&entry, &AwsLc).map(|_| ());
-        if ledger.position().number == known.position().number
-            && ledger.position() != known.position()
-        {
+        let position = ledger.position();
+        if position.number == mark.position.number && position != mark.position {
             return Err(Error::Another);
         }
-        let ours = line.is_some_and(|(device, line)| {
-            entry.device == *device
+        if let Some((device, line)) = line {
+            // After a restore, another device posts the lines that counted.
+            let counts = read.is_ok() && entry.payload == line.payload;
+            let ours = entry.device == *device
                 && entry.request == line.request
-                && entry.payload == line.payload
-        });
-        // A relay that forgot the request may hold the line twice: only the first one counts.
-        if ours && fate.is_none() {
-            fate = Some(read);
+                && entry.kind == line.kind
+                && entry.cites == line.cites
+                && entry.payload == line.payload;
+            // A relay that forgot the request may hold the line twice: only one counts.
+            if counts || (ours && fate.is_none()) {
+                fate = Some(read);
+            }
         }
-    }
-    if ledger.position().number < known.position().number {
+        Ok(ControlFlow::Continue(()))
+    })?;
+    if ledger.position().number < mark.position.number {
         return Err(Error::Less);
     }
     Ok((ledger, fate))

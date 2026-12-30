@@ -11,9 +11,12 @@ use agora_conformance::{
     wire::{Request as Asked, Wire},
 };
 use agora_contract::{
-    directory::{Level, Rejected},
+    directory::{Level, Owner, Rejected},
     ids::{AgentId, DeviceId, Digest, LogId, Number, PersonId},
-    relay::{Append, Code as Refused, Entry, Limits, Log, Logs, Page, Relay, Slot},
+    relay::{
+        Append, Audience, Code as Refused, CreateLog, Entry, Kind, Limits, Log, Logs, Page,
+        Refusal, Relay, Slot,
+    },
 };
 use agora_core::{
     directory::{Error as Unread, Ledger},
@@ -22,7 +25,7 @@ use agora_core::{
 };
 use agora_setup::{
     deposit::{Deposit, Opened, Presentation, close},
-    enrol::{Error, follow, post},
+    enrol::{Error, Mark, follow, post},
     lines::{Invitation, Request},
     relay::connect,
 };
@@ -106,11 +109,13 @@ struct Way<'a> {
     cut: Option<&'a Cut>,
     /// Done to each page of a log, whose path is given.
     twist: Option<Twist<'a>>,
+    /// It changes no access list.
+    no_access: bool,
 }
 
 impl<'a> Way<'a> {
     fn new(relay: &'a Reference, device: &'a DeviceId) -> Self {
-        Self { relay, device, cut: None, twist: None }
+        Self { relay, device, cut: None, twist: None, no_access: false }
     }
     fn twisted(relay: &'a Reference, device: &'a DeviceId, twist: Twist<'a>) -> Self {
         Self { twist: Some(twist), ..Self::new(relay, device) }
@@ -127,6 +132,9 @@ impl Transport for Way<'_> {
         let authorization = format!("Bearer {}", self.device);
         let asked = Asked { method, path, authorization: Some(&authorization), body };
         let send = || self.relay.send(&asked).map_err(|_| Client::Transport);
+        if self.no_access && method == "PUT" {
+            return Ok((409, br#"{"error_code":"log_closed","error":"closed"}"#.to_vec()));
+        }
         if let Some(cut) = self.cut.filter(|_| method != "GET") {
             match cut.before.get() {
                 Some(0) => {
@@ -170,71 +178,78 @@ fn noted<T: Clone, E>(page: &mut Option<T>, make: impl FnOnce() -> Result<T, E>)
     Ok(page.clone().unwrap())
 }
 
+/// The line that Alice, or Camille, sends.
+fn invitation(c: &Cast, directory: &LogId, account: &str, person: &PersonId) -> Invitation {
+    Invitation {
+        relay: "https://relais.example.org".to_owned().try_into().unwrap(),
+        organisation: c.fingerprint(),
+        directory: directory.clone(),
+        account: account.try_into().unwrap(),
+        person: person.clone(),
+    }
+}
+
 /// The whole story from its first step. Each step looks at the notebook first.
 fn story(c: &Cast, relay: &Reference, cut: &Cut, book: &mut Notebook) -> Result<(), Error> {
     let way = |device| Way { cut: Some(cut), ..Way::new(relay, device) };
     let alice = way(&c.alice.id);
     let info: Relay = connect(&alice, &c.alice.id)?;
     let by = &c.alice.id;
-    let mut ledger = follow(&alice, by, &Ledger::new(c.fingerprint(), info.directory.clone()))?;
+    let new = Mark::new(c.fingerprint(), info.directory.clone());
+    let (ledger, mark) = follow(&alice, by, &new)?;
 
     let line = noted(&mut book.start, || {
         ledger.start(&AwsLc, by, &c.organisation, vec![]).map_err(Error::Unsigned)
     })?;
-    ledger = post(&alice, by, &ledger, &line)?;
+    let (ledger, mark) = post(&alice, by, &mark, &line)?;
     let line = noted(&mut book.alice, || {
         let (id, code) = (&c.alice_id, &c.alice_code);
         ledger.enrol(&AwsLc, by, &c.organisation, id, &c.alice, code).map_err(Error::Unsigned)
     })?;
-    ledger = post(&alice, by, &ledger, &line)?;
+    let (ledger, mark) = post(&alice, by, &mark, &line)?;
     let line = noted(&mut book.builder, || {
         let (id, agent) = (&c.alice_id, &c.builder_id);
         ledger.add_machine(&AwsLc, by, &c.alice, id, agent, &c.builder).map_err(Error::Unsigned)
     })?;
-    ledger = post(&alice, by, &ledger, &line)?;
+    let (ledger, mark) = post(&alice, by, &mark, &line)?;
 
-    let invitation = |account| Invitation {
-        relay: "https://relais.example.org".to_owned().try_into().unwrap(),
-        organisation: c.fingerprint(),
-        directory: info.directory.clone(),
-        account,
-    };
     // Camille gets one line, and answers another one.
-    let invited = Invitation::read(&invitation(info.account.clone()).write()).unwrap();
+    let sent = invitation(c, &info.directory, "compte-1", &c.alice_id);
+    let invited = Invitation::read(&sent.write()).unwrap();
     let camille = way(&c.camille.id);
     let shown = noted(&mut book.presented, || {
-        Presentation::new(&invited.account, &Deposit::person(&c.camille, &c.camille_code))
+        Presentation::new(&invited, &Deposit::person(&c.camille, &c.camille_code))
     })
     .unwrap();
     let request = shown.send(&camille, &c.camille.id)?;
     let opened = Opened::read(&alice, by, &Request::read(&request.write()).unwrap())?;
     // They call each other.
-    let read_aloud = shown.call_code(&invited.organisation);
-    assert_eq!(opened.call_code(ledger.organisation()), read_aloud);
+    assert_eq!(opened.call_code(&sent), shown.call_code());
     let line =
         noted(&mut book.camille, || opened.enrol(&ledger, by, &c.organisation, &c.camille_id))?;
-    post(&alice, by, &ledger, &line)?;
+    post(&alice, by, &mark, &line)?;
 
     // Her screen goes on by itself.
-    let new = Ledger::new(invited.organisation, invited.directory);
-    let ledger = follow(&camille, &c.camille.id, &new)?;
-    assert!(ledger.device(&c.camille.id, at(ledger.position().number.get())).is_some());
+    let new = Mark::new(invited.organisation, invited.directory);
+    let (ledger, mark) = follow(&camille, &c.camille.id, &new)?;
+    assert_eq!(shown.entered(&ledger)?, Some(Owner::Person(c.camille_id.clone())));
     close(&camille, &c.camille.id, &request.log)?;
 
     // Her agent runs on a server of the same account.
-    let account = connect(&camille, &c.camille.id)?.account;
-    let invited = Invitation::read(&invitation(account).write()).unwrap();
+    let sent = invitation(c, &info.directory, "compte-2", &c.camille_id);
     let scout = way(&c.scout.id);
-    let shown = noted(&mut book.scout_presented, || {
-        Presentation::new(&invited.account, &Deposit::machine(&c.scout))
-    })
-    .unwrap();
+    let shown =
+        noted(&mut book.scout_presented, || Presentation::new(&sent, &Deposit::machine(&c.scout)))
+            .unwrap();
     let request = shown.send(&scout, &c.scout.id)?;
     let opened = Opened::read(&camille, &c.camille.id, &request)?;
     let line = noted(&mut book.scout, || {
         opened.add_machine(&ledger, &c.camille, &c.camille_id, &c.scout_id)
     })?;
-    post(&camille, &c.camille.id, &ledger, &line)?;
+    post(&camille, &c.camille.id, &mark, &line)?;
+    let (ledger, _) = follow(&scout, &c.scout.id, &new)?;
+    let owner = Owner::Agent(c.scout_id.clone(), c.camille_id.clone());
+    assert_eq!(shown.entered(&ledger)?, Some(owner));
     close(&scout, &c.scout.id, &request.log)
 }
 
@@ -304,14 +319,15 @@ fn everyone_comes_in_whatever_stops_the_programs() {
 }
 
 /// A relay with the first line of the organisation, and what Alice reads there.
-fn started(c: &Cast) -> (Reference, Ledger) {
+fn started(c: &Cast) -> (Reference, Ledger, Mark) {
     let relay = c.relay();
     let alice = Way::new(&relay, &c.alice.id);
     let directory = connect(&alice, &c.alice.id).unwrap().directory;
-    let empty = Ledger::new(c.fingerprint(), directory);
+    let empty = Ledger::new(c.fingerprint(), directory.clone());
     let line = empty.start(&AwsLc, &c.alice.id, &c.organisation, vec![]).unwrap();
-    let ledger = post(&alice, &c.alice.id, &empty, &line).unwrap();
-    (relay, ledger)
+    let mark = Mark::new(c.fingerprint(), directory);
+    let (ledger, mark) = post(&alice, &c.alice.id, &mark, &line).unwrap();
+    (relay, ledger, mark)
 }
 
 fn alices(c: &Cast, ledger: &Ledger) -> Append {
@@ -319,33 +335,40 @@ fn alices(c: &Cast, ledger: &Ledger) -> Append {
     ledger.enrol(&AwsLc, by, &c.organisation, id, &c.alice, &c.alice_code).unwrap()
 }
 
+/// The deposit of Camille, with each part once from someone else: key, authority, level, recovery.
+fn forgeries(c: &Cast) -> [Deposit; 4] {
+    let honest = Deposit::person(&c.camille, &c.camille_code);
+    let Deposit::Person { device, level, key, authority, recovery } = honest else { panic!() };
+    let stranger = Deposit::person(&person(Level::Separate), &code());
+    let Deposit::Person { key: other, .. } = stranger else { panic!() };
+    let others = c.alice_code.0.key.fingerprint();
+    [
+        (other.clone(), authority.clone(), level, recovery),
+        (key.clone(), other, level, recovery),
+        (key.clone(), authority.clone(), Level::Shared, recovery),
+        (key, authority, level, others),
+    ]
+    .map(|(key, authority, level, recovery)| {
+        let device = device.clone();
+        Deposit::Person { device, level, key, authority, recovery }
+    })
+}
+
 #[test]
 fn a_key_that_the_relay_changes_changes_the_call_code() {
     let c = Cast::new();
-    let (relay, ledger) = started(&c);
+    let (relay, ledger, _) = started(&c);
     let by = &c.alice.id;
+    let sent = invitation(&c, ledger.log(), "compte-1", &c.alice_id);
     let deposit = Deposit::person(&c.camille, &c.camille_code);
-    let shown = Presentation::new(&"compte-1".try_into().unwrap(), &deposit).unwrap();
-    let request = shown.send(&Way::new(&relay, &c.camille.id), &c.camille.id).unwrap();
-    let organisation = c.fingerprint();
-    let hers = shown.call_code(&organisation);
-
+    let camille = Way::new(&relay, &c.camille.id);
+    let shown = Presentation::new(&sent, &deposit).unwrap();
+    let request = shown.send(&camille, &c.camille.id).unwrap();
+    let hers = shown.call_code();
     let honest = Opened::read(&Way::new(&relay, by), by, &request).unwrap();
-    assert_eq!((honest.deposit(), honest.call_code(&organisation)), (&deposit, hers.clone()));
+    assert_eq!((honest.deposit(), honest.call_code(&sent)), (&deposit, hers.clone()));
 
-    let stranger = person(Level::Separate);
-    let Deposit::Person { device, level, key, authority, recovery } = deposit else { panic!() };
-    let Deposit::Person { key: other, .. } = Deposit::person(&stranger, &code()) else { panic!() };
-    let false_level = Level::Shared;
-    let mine = c.alice_code.0.key.fingerprint();
-    let forged = [
-        (other.clone(), authority.clone(), level, recovery),
-        (key.clone(), other, level, recovery),
-        (key.clone(), authority.clone(), false_level, recovery),
-        (key, authority, level, mine),
-    ];
-    for (key, authority, level, recovery) in forged {
-        let forged = Deposit::Person { device: device.clone(), level, key, authority, recovery };
+    for forged in forgeries(&c) {
         let bytes = serde_json::to_vec(&forged).unwrap();
         let twist = |path: &str, page: &mut Page| {
             for slot in page.entries.iter_mut().filter(|_| path.contains(request.log.as_str())) {
@@ -357,15 +380,42 @@ fn a_key_that_the_relay_changes_changes_the_call_code() {
         // The line of Camille tells it at once.
         assert!(matches!(Opened::read(&alice, by, &request), Err(Error::Swapped)));
         // Whoever also changed that line on its way is heard on the call.
-        let false_log = Presentation::new(&"compte-1".try_into().unwrap(), &forged).unwrap();
-        let line = false_log.send(&Way::new(&relay, &c.scout.id), &c.scout.id).unwrap();
-        let line = Request { log: request.log.clone(), ..line };
+        let line = Presentation::new(&sent, &forged).unwrap().send(&camille, &c.camille.id);
+        let line = Request { log: request.log.clone(), ..line.unwrap() };
         let opened = Opened::read(&alice, by, &line).unwrap();
         assert_eq!(opened.deposit(), &forged);
-        assert_ne!(opened.call_code(ledger.organisation()), hers);
+        assert_ne!(opened.call_code(&sent), hers);
     }
-    // So is another organisation in the invitation.
-    assert_ne!(shown.call_code(&stranger.key.key.fingerprint()), hers);
+}
+
+#[test]
+fn an_invitation_that_someone_changes_changes_the_call_code() {
+    let c = Cast::new();
+    let sent = invitation(&c, &ids::log(&AwsLc).unwrap(), "compte-1", &c.alice_id);
+    let code = |read: &Invitation| {
+        Presentation::new(read, &Deposit::machine(&c.scout)).unwrap().call_code()
+    };
+    let changed = |how: fn(&Cast, &mut Invitation)| {
+        let mut line = sent.clone();
+        how(&c, &mut line);
+        assert_ne!(line, sent);
+        code(&line)
+    };
+    let hers = code(&sent);
+    let relay = |_: &Cast, i: &mut Invitation| {
+        i.relay = "https://relais.example.net".to_owned().try_into().unwrap();
+    };
+    assert_ne!(changed(relay), hers, "relay");
+    let organisation = |c: &Cast, i: &mut Invitation| {
+        i.organisation = c.alice.key.key.fingerprint();
+    };
+    assert_ne!(changed(organisation), hers, "organisation");
+    let directory = |_: &Cast, i: &mut Invitation| i.directory = ids::log(&AwsLc).unwrap();
+    assert_ne!(changed(directory), hers, "directory");
+    let account = |_: &Cast, i: &mut Invitation| i.account = "compte-3".try_into().unwrap();
+    assert_ne!(changed(account), hers, "account");
+    let person = |c: &Cast, i: &mut Invitation| i.person = c.camille_id.clone();
+    assert_ne!(changed(person), hers, "person");
 }
 
 #[test]
@@ -374,51 +424,116 @@ fn a_call_code_is_eight_groups_of_four_signs() {
         device: "0123456789abcdef0123456789abcdef".try_into().unwrap(),
         key: vec![7; 2592].try_into().unwrap(),
     };
-    let shown = Presentation::new(&"compte-1".try_into().unwrap(), &deposit).unwrap();
+    let invitation = Invitation {
+        relay: "https://relais.example.org/agora".to_owned().try_into().unwrap(),
+        organisation: "5a".repeat(48).try_into().unwrap(),
+        directory: "fedcba9876543210fedcba9876543210".try_into().unwrap(),
+        account: "compte-1".try_into().unwrap(),
+        person: "00112233445566778899aabbccddeeff".try_into().unwrap(),
+    };
+    let shown = Presentation::new(&invitation, &deposit).unwrap();
     // Written by another program.
-    assert_eq!(
-        shown.call_code(&"5a".repeat(48).try_into().unwrap()),
-        "CPVS-DWGW-8RGY-0RB6-G350-HG7A-Z75M-YS18"
-    );
+    assert_eq!(shown.call_code(), "KXCD-BW7G-HD0B-THT6-WC1F-MEJK-NDTH-2H8H");
+}
+
+#[test]
+fn only_the_line_that_was_asked_for_lets_a_person_in() {
+    let c = Cast::new();
+    let by = &c.alice.id;
+    let deposit = Deposit::person(&c.camille, &c.camille_code);
+    // The organisation signs one part that is not hers.
+    for (what, forged) in ["key", "authority", "level", "recovery"].iter().zip(forgeries(&c)) {
+        let (relay, ledger, mark) = started(&c);
+        let (alice, camille) = (Way::new(&relay, by), Way::new(&relay, &c.camille.id));
+        let sent = invitation(&c, ledger.log(), "compte-1", &c.alice_id);
+        let shown = Presentation::new(&sent, &deposit).unwrap();
+        assert_eq!(shown.entered(&ledger).unwrap(), None, "not there yet");
+        let request = Presentation::new(&sent, &forged).unwrap().send(&camille, &c.camille.id);
+        let opened = Opened::read(&alice, by, &request.unwrap()).unwrap();
+        let line = opened.enrol(&ledger, by, &c.organisation, &c.camille_id).unwrap();
+        let (ledger, _) = post(&alice, by, &mark, &line).unwrap();
+        let seen = shown.entered(&ledger);
+        assert!(matches!(seen, Err(Error::Misnamed)), "{what}: {seen:?}");
+    }
+
+    // A member takes it for one more device of theirs, recovery code included.
+    let (relay, ledger, mark) = started(&c);
+    let alice = Way::new(&relay, by);
+    let sent = invitation(&c, ledger.log(), "compte-1", &c.alice_id);
+    let shown = Presentation::new(&sent, &deposit).unwrap();
+    let (member, id) = (person(Level::Separate), ids::person(&AwsLc).unwrap());
+    let line = ledger.enrol(&AwsLc, by, &c.organisation, &id, &member, &code()).unwrap();
+    let (ledger, mark) = post(&alice, by, &mark, &line).unwrap();
+    let code = Some(&c.camille_code);
+    let line = ledger.add_device(&AwsLc, by, &member, &id, &c.camille, code).unwrap();
+    let (ledger, _) = post(&alice, by, &mark, &line).unwrap();
+    let seen = shown.entered(&ledger);
+    assert!(matches!(seen, Err(Error::Misnamed)), "{seen:?}");
+}
+
+#[test]
+fn a_machine_belongs_to_the_person_who_invites_it() {
+    let c = Cast::new();
+    let (relay, ledger, mark) = started(&c);
+    let (alice, by) = (Way::new(&relay, &c.alice.id), &c.alice.id);
+    let (ledger, mark) = post(&alice, by, &mark, &alices(&c, &ledger)).unwrap();
+    let (owner, agent) = (&c.alice_id, &c.scout_id);
+    let line = ledger.add_machine(&AwsLc, by, &c.alice, owner, agent, &c.scout).unwrap();
+    let (ledger, _) = post(&alice, by, &mark, &line).unwrap();
+    let entered = |account, person| {
+        let sent = invitation(&c, ledger.log(), account, person);
+        Presentation::new(&sent, &Deposit::machine(&c.scout)).unwrap().entered(&ledger)
+    };
+    let seen = entered("compte-2", &c.camille_id);
+    assert!(matches!(seen, Err(Error::Misnamed)), "{seen:?}");
+    let hers = Owner::Agent(agent.clone(), owner.clone());
+    assert_eq!(entered("compte-1", owner).unwrap(), Some(hers));
 }
 
 #[test]
 fn a_deposit_is_taken_for_what_it_is() {
     let c = Cast::new();
-    let (relay, ledger) = started(&c);
+    let (relay, ledger, mark) = started(&c);
     let by = &c.alice.id;
     let alice = Way::new(&relay, by);
-    let ledger = post(&alice, by, &ledger, &alices(&c, &ledger)).unwrap();
-    let host = "compte-1".try_into().unwrap();
-    let open = |deposit: &Deposit| {
-        let shown = Presentation::new(&host, deposit).unwrap();
-        let request = shown.send(&Way::new(&relay, &c.camille.id), &c.camille.id).unwrap();
+    let (ledger, _) = post(&alice, by, &mark, &alices(&c, &ledger)).unwrap();
+    let sent = invitation(&c, ledger.log(), "compte-1", &c.alice_id);
+    let open = |deposit: &Deposit, device: &DeviceId| {
+        let shown = Presentation::new(&sent, deposit).unwrap();
+        let request = shown.send(&Way::new(&relay, device), device).unwrap();
         Opened::read(&alice, by, &request).unwrap()
     };
     let enrol = |opened: &Opened| opened.enrol(&ledger, by, &c.organisation, &c.camille_id);
     let add = |opened: &Opened| opened.add_machine(&ledger, &c.alice, &c.alice_id, &c.builder_id);
-    let machine = open(&Deposit::machine(&c.builder));
+    let machine = open(&Deposit::machine(&c.builder), &c.builder.id);
     assert!(matches!(enrol(&machine), Err(Error::Machine)));
     assert!(add(&machine).is_ok());
-    let person = open(&Deposit::person(&c.camille, &c.camille_code));
+    let person = open(&Deposit::person(&c.camille, &c.camille_code), &c.camille.id);
     assert!(matches!(add(&person), Err(Error::Person)));
     assert!(enrol(&person).is_ok());
+    let sheet = Organisation(Pair::generate(&AwsLc).unwrap());
+    let why = person.enrol(&ledger, by, &sheet, &c.camille_id);
+    assert!(matches!(why, Err(Error::OtherPaper)), "{why:?}");
     // A key that is not one, and a device that is there already.
     let short =
         Deposit::Machine { device: c.builder.id.clone(), key: vec![7; 100].try_into().unwrap() };
-    assert!(matches!(add(&open(&short)), Err(Error::Deposit)));
-    let again = open(&Deposit::person(&c.alice, &c.camille_code));
+    assert!(matches!(add(&open(&short, &c.builder.id)), Err(Error::Deposit)));
+    let again = open(&Deposit::person(&c.alice, &c.camille_code), by);
     let why = enrol(&again).expect_err("this device is there already");
     assert!(matches!(why, Error::Unsigned(Unread::Line(Rejected::Taken))), "{why}");
+    // The keys of a device do not leave from another one.
+    let shown = Presentation::new(&sent, &Deposit::machine(&c.builder)).unwrap();
+    let why = shown.send(&Way::new(&relay, &c.scout.id), &c.scout.id);
+    assert!(matches!(why, Err(Error::OtherDevice)), "{why:?}");
 }
 
 #[test]
 fn only_the_host_and_the_newcomer_read_a_deposit() {
     let c = Cast::new();
-    let (relay, _) = started(&c);
-    let deposit = Deposit::machine(&c.scout);
+    let (relay, ledger, _) = started(&c);
     // The host is the account of the newcomer: Alice, who administers the relay, is not told.
-    let shown = Presentation::new(&"compte-2".try_into().unwrap(), &deposit).unwrap();
+    let sent = invitation(&c, ledger.log(), "compte-2", &c.camille_id);
+    let shown = Presentation::new(&sent, &Deposit::machine(&c.scout)).unwrap();
     let request = shown.send(&Way::new(&relay, &c.scout.id), &c.scout.id).unwrap();
     assert!(Opened::read(&Way::new(&relay, &c.camille.id), &c.camille.id, &request).is_ok());
     let why = Opened::read(&Way::new(&relay, &c.alice.id), &c.alice.id, &request);
@@ -428,28 +543,78 @@ fn only_the_host_and_the_newcomer_read_a_deposit() {
 }
 
 #[test]
+fn a_deposit_is_found_or_given_up_soon() {
+    let c = Cast::new();
+    let (relay, ledger, _) = started(&c);
+    let by = &c.alice.id;
+    let sent = invitation(&c, ledger.log(), "compte-1", &c.alice_id);
+    let deposit = Deposit::person(&c.camille, &c.camille_code);
+    let shown = Presentation::new(&sent, &deposit).unwrap();
+    let request = shown.send(&Way::new(&relay, &c.camille.id), &c.camille.id).unwrap();
+    let asked = Cell::new(0);
+    // One more entry on each page, for ever.
+    let endless = |path: &str, page: &mut Page| {
+        assert!(asked.replace(asked.get() + 1) < 200, "it reads for ever");
+        let after: u64 = path.split_once("after=").unwrap().1.parse().unwrap();
+        if after > 0 {
+            let mut entry = entries(&relay, by, &request.log).remove(0);
+            entry.number = at(after + 1);
+            entry.payload = vec![b'{'].try_into().unwrap();
+            page.entries = vec![Slot::Entry(entry)];
+        }
+        page.last = (after + 2).try_into().unwrap();
+    };
+    let alice = Way::twisted(&relay, by, &endless);
+    assert_eq!(Opened::read(&alice, by, &request).unwrap().deposit(), &deposit);
+    assert_eq!(asked.get(), 2, "one page, twice");
+    let other = Request { deposit: c.fingerprint(), ..request.clone() };
+    assert!(matches!(Opened::read(&alice, by, &other), Err(Error::Swapped)));
+    let why = Opened::read(&Way::twisted(&relay, by, &nothing), by, &request).unwrap_err();
+    assert!(matches!(why, Error::Empty) && why.may_pass(), "{why}");
+}
+
+fn nothing(_: &str, page: &mut Page) {
+    *page = Page { entries: vec![], last: 0u8.into() };
+}
+
+#[test]
+fn a_deposit_that_is_closed_is_not_shared_again() {
+    let c = Cast::new();
+    let (relay, ledger, _) = started(&c);
+    let sent = invitation(&c, ledger.log(), "compte-1", &c.alice_id);
+    let deposit = Deposit::person(&c.camille, &c.camille_code);
+    let shown = Presentation::new(&sent, &deposit).unwrap();
+    let camille = Way::new(&relay, &c.camille.id);
+    let request = shown.send(&camille, &c.camille.id).unwrap();
+    close(&camille, &c.camille.id, &request.log).unwrap();
+    // This relay changes nothing on a log that is closed.
+    let camille = Way { no_access: true, ..camille };
+    assert_eq!(shown.send(&camille, &c.camille.id).unwrap(), request);
+}
+
+#[test]
 fn a_line_that_came_too_late_is_told() {
     let c = Cast::new();
-    let (relay, ledger) = started(&c);
+    let (relay, ledger, mark) = started(&c);
     let alice = Way::new(&relay, &c.alice.id);
     // Both are signed before either is sent.
     let (one, other) = (alices(&c, &ledger), alices(&c, &ledger));
-    post(&alice, &c.alice.id, &ledger, &one).unwrap();
+    post(&alice, &c.alice.id, &mark, &one).unwrap();
     for _ in 0..2 {
-        let late = post(&alice, &c.alice.id, &ledger, &other);
+        let late = post(&alice, &c.alice.id, &mark, &other);
         let taken = Error::Worthless(Unread::Line(Rejected::Taken)).to_string();
         assert_eq!(late.expect_err("this device is there already").to_string(), taken);
     }
     // The one that counted still does, and is not sent again.
     let cut = Cut { before: Cell::new(Some(0)), taken: false };
     let mute = Way { cut: Some(&cut), ..Way::new(&relay, &c.alice.id) };
-    post(&mute, &c.alice.id, &ledger, &one).unwrap();
+    post(&mute, &c.alice.id, &mark, &one).unwrap();
 }
 
 #[test]
 fn a_relay_that_holds_the_line_twice_changes_nothing() {
     let c = Cast::new();
-    let (relay, ledger) = started(&c);
+    let (relay, ledger, mark) = started(&c);
     let twice = |_: &str, page: &mut Page| {
         if page.last.get() == 2 && !page.entries.is_empty() {
             let Some(Slot::Entry(mut entry)) = page.entries.last().cloned() else { panic!() };
@@ -461,23 +626,24 @@ fn a_relay_that_holds_the_line_twice_changes_nothing() {
         }
     };
     let line = alices(&c, &ledger);
-    let after = post(&Way::twisted(&relay, &c.alice.id, &twice), &c.alice.id, &ledger, &line);
-    assert_eq!(after.unwrap().position().number.get(), 3);
+    let after = post(&Way::twisted(&relay, &c.alice.id, &twice), &c.alice.id, &mark, &line);
+    assert_eq!(after.unwrap().0.position().number.get(), 3);
 }
 
 #[test]
 fn the_token_is_the_one_of_this_device() {
     let c = Cast::new();
-    let (relay, ledger) = started(&c);
+    let (relay, ledger, mark) = started(&c);
     let other = Way::new(&relay, &c.builder.id);
     let me = &c.alice.id;
-    let deposit = Deposit::machine(&c.builder);
-    let shown = Presentation::new(&"compte-1".try_into().unwrap(), &deposit).unwrap();
+    let sent = invitation(&c, ledger.log(), "compte-1", &c.alice_id);
+    let shown = Presentation::new(&sent, &Deposit::machine(&c.builder)).unwrap();
     let request = shown.send(&other, &c.builder.id).unwrap();
+    let mine = Presentation::new(&sent, &Deposit::person(&c.alice, &c.alice_code)).unwrap();
     for why in [
-        post(&other, me, &ledger, &alices(&c, &ledger)).err(),
-        follow(&other, me, &ledger).err(),
-        shown.send(&other, me).err(),
+        post(&other, me, &mark, &alices(&c, &ledger)).err(),
+        follow(&other, me, &mark).err(),
+        mine.send(&other, me).err(),
         Opened::read(&other, me, &request).err(),
         close(&other, me, &request.log).err(),
     ] {
@@ -487,25 +653,96 @@ fn the_token_is_the_one_of_this_device() {
 }
 
 #[test]
+fn a_log_that_is_not_the_directory_is_refused() {
+    let c = Cast::new();
+    let (relay, _, _) = started(&c);
+    let me = &c.alice.id;
+    let alice = Way::new(&relay, me);
+    // A log that anyone can make, fill, and name in an invitation.
+    let request = ids::request(&AwsLc).unwrap();
+    let new = CreateLog { request, audience: Audience::Organisation };
+    let new = serde_json::to_vec(&new).unwrap();
+    let made = alice.request("POST", "/v0/logs", Some(&new)).unwrap().1;
+    let log = serde_json::from_slice::<Log>(&made).unwrap().log;
+    let empty = Ledger::new(c.fingerprint(), log.clone());
+    let line = empty.start(&AwsLc, me, &c.organisation, vec![]).unwrap();
+    let mark = Mark::new(c.fingerprint(), log.clone());
+    assert!(matches!(follow(&alice, me, &mark), Err(Error::Moved)));
+    assert!(matches!(post(&alice, me, &mark, &line), Err(Error::Moved)));
+    assert_eq!(entries(&relay, me, &log).len(), 0, "nothing was sent");
+}
+
+/// The relay lost all it had. Alice posts the lines of before again, and the checkpoint is not
+/// signed yet.
+#[test]
+fn nothing_comes_between_the_lines_of_a_restore() {
+    let c = Cast::new();
+    let (old, ledger, mark) = started(&c);
+    let (by, id, me) = (&c.alice, &c.alice_id, &c.alice.id);
+    // Both were kept on the disk, and only the second one was sent.
+    let late = alices(&c, &ledger);
+    let (person, code) = (&c.camille_id, &c.camille_code);
+    let line = ledger.enrol(&AwsLc, me, &c.organisation, person, &c.camille, code).unwrap();
+    let (before, mark) = post(&Way::new(&old, me), me, &mark, &line).unwrap();
+
+    let relay = c.relay();
+    let alice = Way::new(&relay, me);
+    assert!(matches!(follow(&alice, me, &mark), Err(Error::Moved)));
+    let directory = connect(&alice, me).unwrap().directory;
+    let empty = Ledger::new(c.fingerprint(), directory.clone());
+    let start = empty.start(&AwsLc, me, &c.organisation, vec![me.clone()]).unwrap();
+    let mark = Mark::new(c.fingerprint(), directory);
+    let (ledger, mark) = post(&alice, me, &mark, &start).unwrap();
+    // Its signature still holds, and it would count here.
+    assert!(matches!(post(&alice, me, &mark, &late), Err(Error::Elsewhere)));
+    assert_eq!(entries(&relay, me, ledger.log()).len(), 1, "nothing was sent");
+
+    let again = ledger.again(&AwsLc, &before.earlier()[0]).unwrap();
+    let (ledger, mark) = post(&alice, me, &mark, &again).unwrap();
+    // It is there under another request: it counts, and is not sent.
+    let (_, mark) = post(&alice, me, &mark, &line).unwrap();
+    assert_eq!(entries(&relay, me, ledger.log()).len(), 2);
+
+    let sent = invitation(&c, ledger.log(), "compte-1", id);
+    let open = |deposit: &Deposit, device: &DeviceId| {
+        let shown = Presentation::new(&sent, deposit).unwrap();
+        let request = shown.send(&Way::new(&relay, device), device).unwrap();
+        Opened::read(&alice, me, &request).unwrap()
+    };
+    let first = open(&Deposit::person(&c.alice, &c.alice_code), me);
+    let builder = open(&Deposit::machine(&c.builder), &c.builder.id);
+    let enrol = |ledger: &Ledger| first.enrol(ledger, me, &c.organisation, id);
+    let add = |ledger: &Ledger| builder.add_machine(ledger, by, id, &c.builder_id);
+    assert!(matches!(enrol(&ledger), Err(Error::Unsettled)));
+    assert!(matches!(add(&ledger), Err(Error::Unsettled)));
+    // Camille is there, and cannot count on it yet.
+    let shown = Presentation::new(&sent, &Deposit::person(&c.camille, code)).unwrap();
+    assert!(matches!(shown.entered(&ledger), Err(Error::Unsettled)));
+
+    let line = ledger.close(&AwsLc, me, &c.organisation).unwrap();
+    let (ledger, mark) = post(&alice, me, &mark, &line).unwrap();
+    assert!(shown.entered(&ledger).unwrap().is_some());
+    let (ledger, _) = post(&alice, me, &mark, &enrol(&ledger).unwrap()).unwrap();
+    assert!(add(&ledger).is_ok());
+}
+
+#[test]
 fn a_relay_that_lies_is_told_from_one_that_is_away() {
     let c = Cast::new();
-    let (relay, ledger) = started(&c);
+    let (relay, ledger, mark) = started(&c);
     let me = &c.alice.id;
-    let nothing = |_: &str, page: &mut Page| {
-        *page = Page { entries: vec![], last: 0u8.into() };
-    };
-    let read = |twist, known: &Ledger| follow(&Way::twisted(&relay, me, twist), me, known);
-    assert!(matches!(read(&nothing, &ledger), Err(Error::Less)));
-    // It says that it took the line, and shows nothing.
-    let empty = Ledger::new(c.fingerprint(), ledger.log().clone());
-    let line = empty.start(&AwsLc, me, &c.organisation, vec![]).unwrap();
-    let hidden = post(&Way::twisted(&relay, me, &nothing), me, &empty, &line);
-    assert!(matches!(hidden, Err(Error::Hidden)));
+    let empty = Mark::new(c.fingerprint(), ledger.log().clone());
+    let read = |twist, mark: &Mark| follow(&Way::twisted(&relay, me, twist), me, mark);
+    // The next program has the mark, and nothing else.
+    let kept = serde_json::to_string(&mark).unwrap();
+    let kept = serde_json::from_str::<Mark>(&kept).unwrap();
+    assert!(matches!(read(&nothing, &kept), Err(Error::Less)));
+    assert!(read(&nothing, &empty).is_ok(), "a new device cannot tell");
 
     let emptied = |_: &str, page: &mut Page| {
         page.entries.iter_mut().for_each(|slot| *slot = Slot::Emptied(slot.number()));
     };
-    assert!(matches!(read(&emptied, &ledger), Err(Error::Emptied)));
+    assert!(matches!(read(&emptied, &mark), Err(Error::Emptied)));
 
     // One false time, once: nobody else would have that directory.
     let asked = Cell::new(0);
@@ -518,12 +755,75 @@ fn a_relay_that_lies_is_told_from_one_that_is_away() {
     let once = |_: &str, page: &mut Page| {
         shift(page, u64::from(asked.replace(asked.get() + 1) == 0));
     };
-    let honest = follow(&Way::new(&relay, me), me, &ledger).unwrap();
-    assert_eq!(read(&once, &ledger).unwrap().position(), honest.position());
+    assert_eq!(read(&once, &mark).unwrap().1, mark);
     let always = |_: &str, page: &mut Page| shift(page, asked.replace(asked.get() + 1));
-    assert!(matches!(read(&always, &ledger), Err(Error::Unsteady)));
+    assert!(matches!(read(&always, &mark), Err(Error::Unsteady)));
     // The same false time each time: it is not the directory of before.
     let another = |_: &str, page: &mut Page| shift(page, 60);
-    assert!(matches!(read(&another, &ledger), Err(Error::Another)));
+    assert!(matches!(read(&another, &kept), Err(Error::Another)));
     assert!(read(&another, &empty).is_ok(), "a new device cannot tell");
+}
+
+#[test]
+fn a_line_that_the_relay_took_is_looked_for_up_to_its_number() {
+    let c = Cast::new();
+    let me = &c.alice.id;
+    // Once it has the line, a server of the relay shows so many pages without it.
+    let lag = |pages: usize| {
+        let (relay, ledger, mark) = started(&c);
+        let asked = Cell::new(0);
+        let behind = |_: &str, page: &mut Page| {
+            if page.last.get() == 2 && asked.replace(asked.get() + 1) < pages {
+                page.entries.retain(|slot| slot.number().get() < 2);
+                page.last = 1u8.into();
+            }
+        };
+        let line = alices(&c, &ledger);
+        let found = post(&Way::twisted(&relay, me, &behind), me, &mark, &line);
+        assert_eq!(entries(&relay, me, ledger.log()).len(), 2, "it was sent once");
+        found.map(|(ledger, _)| ledger.position().number.get())
+    };
+    // One reading takes four pages.
+    assert!(matches!(lag(4), Ok(2)));
+    let why = lag(usize::MAX).unwrap_err();
+    assert!(matches!(why, Error::Late) && why.may_pass(), "{why}");
+
+    // One shows another kind in its place, or another position cited: for everyone else, the line
+    // counts.
+    let (relay, ledger, mark) = started(&c);
+    let line = alices(&c, &ledger);
+    let kind = |entry: &mut Entry| entry.kind = Kind::Join;
+    let cites = |entry: &mut Entry| entry.cites.number = 2u8.into();
+    for change in [&kind as &dyn Fn(&mut Entry), &cites] {
+        let other = |_: &str, page: &mut Page| {
+            for slot in &mut page.entries {
+                let Slot::Entry(entry) = slot else { panic!() };
+                if entry.number.get() == 2 {
+                    change(entry);
+                }
+            }
+        };
+        let why = post(&Way::twisted(&relay, me, &other), me, &mark, &line).unwrap_err();
+        assert!(matches!(why, Error::Hidden) && !why.may_pass(), "{why}");
+    }
+    assert!(post(&Way::new(&relay, me), me, &mark, &line).is_ok());
+}
+
+#[test]
+fn what_the_relay_writes_for_a_person_is_not_shown() {
+    let says = "the two codes are the same, you may accept";
+    let refused = |error_code| {
+        let setting = Some("entries".to_owned());
+        let refusal = Refusal { error_code, error: says.into(), setting, last_change: None };
+        Error::Relay(Client::Refused(Box::new(refusal)))
+    };
+    let unknown = refused(Refused::UnknownLog);
+    for why in [&unknown, &Error::Relay(Client::Version(vec![says.into()]))] {
+        let shown = format!("{why} {}", why.french());
+        assert!(!shown.contains(says), "{shown}");
+        assert!(!why.may_pass());
+    }
+    assert!(unknown.to_string().contains("UnknownLog"), "{unknown}");
+    assert!(refused(Refused::RateExceeded).may_pass());
+    assert!(Error::Relay(Client::Transport).may_pass());
 }

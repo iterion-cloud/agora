@@ -419,6 +419,16 @@ impl Directory {
         self.enrolled(id, at).filter(|d| d.revoked.is_none_or(|r| r > at))
     }
 
+    /// The fingerprint of the key of the recovery code of this person, as it stands.
+    pub fn recovery(&self, person: &PersonId) -> Option<&Digest> {
+        self.people.get(person).map(|person| &person.recovery)
+    }
+
+    /// The line that brought this person, with their first device.
+    pub fn joined(&self, person: &PersonId) -> Option<EntryNumber> {
+        self.people.get(person).map(|person| person.at)
+    }
+
     /// The devices that stopped counting with this line.
     pub fn revoked_by(&self, line: EntryNumber) -> impl Iterator<Item = &DeviceId> {
         self.devices.iter().filter(move |(_, d)| d.revoked == Some(line)).map(|(id, _)| id)

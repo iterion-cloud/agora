@@ -3,15 +3,15 @@
 
 use crate::{
     enrol::Error,
-    lines::{Request, sha384},
+    lines::{Invitation, Request, sha384},
     relay, signs,
 };
 use agora_awslc::AwsLc;
 use agora_client::Transport;
 use agora_contract::{
     Fields,
-    directory::{Level, Line, Own, Signer, Statement},
-    ids::{AccountId, AgentId, DeviceId, Digest, LogId, Payload, PersonId, RequestId},
+    directory::{Level, Line, Own, Owner, Signer, Statement},
+    ids::{AgentId, DeviceId, Digest, EntryNumber, LogId, Payload, PersonId, RequestId},
     relay::{Append, Appended, Audience, Chain, CreateLog, Grant, Kind, Log, Role, read},
 };
 use agora_core::{
@@ -20,9 +20,12 @@ use agora_core::{
     keys::{Code, Key, Machine, Organisation, PersonDevice},
 };
 use serde::{Deserialize, Serialize};
+use std::ops::ControlFlow;
 
 /// 160 bits: 8 groups of 4 signs.
 const CALL_BYTES: usize = 20;
+/// A deposit comes first in its log. Whoever fills that log does not fill the memory of the host.
+const ENTRIES: usize = 64;
 
 /// What a newcomer shows of their device.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -63,6 +66,15 @@ impl Deposit {
     pub fn machine(machine: &Machine) -> Self {
         Self::Machine { device: machine.id.clone(), key: public(&machine.key.key) }
     }
+
+    fn read(payload: &Payload) -> Result<Self, Error> {
+        read(payload.as_bytes()).map_err(|_| Error::Deposit)
+    }
+
+    fn device(&self) -> &DeviceId {
+        let (Self::Person { device, .. } | Self::Machine { device, .. }) = self;
+        device
+    }
 }
 
 fn digest(deposited: &Payload) -> Digest {
@@ -70,9 +82,16 @@ fn digest(deposited: &Payload) -> Digest {
 }
 
 /// The same on both screens when the invitation and the answer came as they were sent.
-fn call_code(organisation: &Digest, deposit: &Digest) -> String {
-    let signed =
-        Fields::new("agora.call/0").bytes(organisation.as_bytes()).bytes(deposit.as_bytes()).done();
+fn call_code(invitation: &Invitation, deposit: &Digest) -> String {
+    let Invitation { relay, organisation, directory, account, person } = invitation;
+    let signed = Fields::new("agora.call/0")
+        .bytes(relay.as_str().as_bytes())
+        .bytes(organisation.as_bytes())
+        .bytes(directory.as_str().as_bytes())
+        .bytes(account.as_str().as_bytes())
+        .bytes(person.as_str().as_bytes())
+        .bytes(deposit.as_bytes())
+        .done();
     let mut code = String::new();
     signs::groups(&sha384(&signed)[..CALL_BYTES], &mut code);
     code
@@ -83,18 +102,18 @@ fn call_code(organisation: &Digest, deposit: &Digest) -> String {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Presentation {
-    host: AccountId,
+    invitation: Invitation,
     create: RequestId,
     append: RequestId,
     deposit: Payload,
 }
 
 impl Presentation {
-    /// For the account that invites.
-    pub fn new(host: &AccountId, deposit: &Deposit) -> Result<Self, Drawn> {
+    /// The answer to this invitation, as it was read.
+    pub fn new(invitation: &Invitation, deposit: &Deposit) -> Result<Self, Drawn> {
         let bytes = serde_json::to_vec(deposit).expect("a deposit is JSON");
         Ok(Self {
-            host: host.clone(),
+            invitation: invitation.clone(),
             create: ids::request(&AwsLc)?,
             append: ids::request(&AwsLc)?,
             deposit: bytes.try_into().expect("a deposit is not empty"),
@@ -103,13 +122,18 @@ impl Presentation {
 
     /// Leaves the keys where the host alone reads them, and answers the line to send back.
     pub fn send(&self, t: &impl Transport, device: &DeviceId) -> Result<Request, Error> {
+        if Deposit::read(&self.deposit)?.device() != device {
+            return Err(Error::OtherDevice);
+        }
         let own = relay::connect(t, device)?.account;
+        let host = &self.invitation.account;
         let new = CreateLog { request: self.create.clone(), audience: Audience::Members };
-        let log = relay::post::<Log>(t, "/v0/logs", &new)?.log;
-        // An account that names itself a member would no longer administer the log.
-        if own != self.host {
+        let Log { log, closed, .. } = relay::post(t, "/v0/logs", &new)?;
+        // An account that names itself a member would no longer administer the log. Nobody has to
+        // read one that is closed.
+        if own != *host && !closed {
             let member = serde_json::to_vec(&Grant { role: Role::Member }).expect("a role is JSON");
-            let path = format!("/v0/logs/{log}/access/{}", self.host);
+            let path = format!("/v0/logs/{log}/access/{host}");
             relay::exchange(t, "PUT", &path, Some(&member), 204)?;
         }
         let append = Append {
@@ -122,18 +146,52 @@ impl Presentation {
         Ok(Request { log, deposit: digest(&self.deposit) })
     }
 
-    /// What to read aloud, with the organisation of the invitation.
-    pub fn call_code(&self, organisation: &Digest) -> String {
-        call_code(organisation, &digest(&self.deposit))
+    /// What to read aloud.
+    pub fn call_code(&self) -> String {
+        call_code(&self.invitation, &digest(&self.deposit))
+    }
+
+    /// Whose device this is, once the directory says of it what was deposited and nothing else.
+    /// Nothing as long as it is not there. Any member can have a line written about a device whose
+    /// public key they know, so only this tells that the newcomer is in.
+    pub fn entered(&self, ledger: &Ledger) -> Result<Option<Owner>, Error> {
+        let deposit = Deposit::read(&self.deposit)?;
+        let last = EntryNumber::try_from(ledger.position().number.get()).ok();
+        let Some(found) = last.and_then(|last| ledger.device(deposit.device(), last)) else {
+            return Ok(None);
+        };
+        let asked = match (&deposit, &found.owner) {
+            (Deposit::Person { level, key, authority, recovery, .. }, Owner::Person(person)) => {
+                found.key == key.as_bytes()
+                    && found.authority.as_deref() == Some(authority.as_bytes())
+                    && found.level == Some(*level)
+                    && ledger.recovery(person) == Some(recovery)
+                    // Not one more device of someone who was there.
+                    && ledger.joined(person) == Some(found.enrolled)
+            }
+            (Deposit::Machine { key, .. }, Owner::Agent(_, person)) => {
+                found.key == key.as_bytes() && *person == self.invitation.person
+            }
+            _ => false,
+        };
+        if !asked {
+            return Err(Error::Misnamed);
+        }
+        open(ledger)?;
+        Ok(Some(found.owner.clone()))
     }
 }
 
-/// Closes the log of a deposit, once the newcomer sees their line in the directory. It may be
-/// done again.
+/// Closes the log of a deposit, once the newcomer `entered`. It may be done again.
 pub fn close(t: &impl Transport, device: &DeviceId, log: &LogId) -> Result<(), Error> {
     relay::connect(t, device)?;
     relay::exchange(t, "DELETE", &format!("/v0/logs/{log}"), None, 204)?;
     Ok(())
+}
+
+/// Between the lines of an earlier directory, a new one would spoil the restore.
+fn open(ledger: &Ledger) -> Result<(), Error> {
+    if ledger.settled() { Ok(()) } else { Err(Error::Unsettled) }
 }
 
 /// The side of the host: what a newcomer deposited, as it was read.
@@ -148,21 +206,26 @@ impl Opened {
     /// is the one with the digest of the line.
     pub fn read(t: &impl Transport, device: &DeviceId, request: &Request) -> Result<Self, Error> {
         relay::connect(t, device)?;
-        let mut entries = relay::entries(t, &request.log)?.into_iter();
-        let entry = entries.find(|entry| digest(&entry.payload) == request.deposit);
-        let payload = entry.ok_or(Error::Swapped)?.payload;
-        let deposit = read(payload.as_bytes()).map_err(|_| Error::Deposit)?;
-        Ok(Self { deposit, digest: digest(&payload) })
+        let (mut found, mut seen) = (None, 0);
+        relay::walk(t, &request.log, |entry| {
+            seen += 1;
+            found = Some(entry.payload).filter(|payload| digest(payload) == request.deposit);
+            let enough = found.is_some() || seen == ENTRIES;
+            Ok(if enough { ControlFlow::Break(()) } else { ControlFlow::Continue(()) })
+        })?;
+        let other = if seen == 0 { Error::Empty } else { Error::Swapped };
+        let payload = found.ok_or(other)?;
+        Ok(Self { deposit: Deposit::read(&payload)?, digest: digest(&payload) })
     }
 
     pub fn deposit(&self) -> &Deposit {
         &self.deposit
     }
 
-    /// What to compare aloud, with the organisation of this device's own directory. Between two
-    /// people, sign nothing before they agree.
-    pub fn call_code(&self, organisation: &Digest) -> String {
-        call_code(organisation, &self.digest)
+    /// What to compare aloud, with the invitation as it was sent. Between two people, sign nothing
+    /// before they agree.
+    pub fn call_code(&self, sent: &Invitation) -> String {
+        call_code(sent, &self.digest)
     }
 
     /// The line that lets this person in, to give to `enrol::post`.
@@ -176,6 +239,10 @@ impl Opened {
         let Deposit::Person { device, level, key: day, authority, recovery } = &self.deposit else {
             return Err(Error::Machine);
         };
+        if organisation.0.key.fingerprint() != *ledger.organisation() {
+            return Err(Error::OtherPaper);
+        }
+        open(ledger)?;
         let (day, authority) = (key(day)?, key(authority)?);
         let own = Own {
             device: device.clone(),
@@ -200,6 +267,7 @@ impl Opened {
         let Deposit::Machine { device, key: day } = &self.deposit else {
             return Err(Error::Person);
         };
+        open(ledger)?;
         let day = key(day)?;
         let statement = Statement::Agent {
             agent: agent.clone(),

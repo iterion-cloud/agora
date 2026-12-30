@@ -14,6 +14,8 @@ agora-awslc = { path = "../agora-awslc" }
 agora-client = { path = "../agora-client" }
 agora-contract = { path = "../agora-contract" }
 agora-core = { path = "../agora-core" }
+# Which account runs this program, without unsafe code here.
+nix = { version = "0.31", default-features = false, features = ["user"] }
 openmls_traits = { workspace = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

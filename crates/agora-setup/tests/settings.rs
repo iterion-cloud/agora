@@ -18,7 +18,7 @@ fn settings() -> Settings {
         organisation: "5a".repeat(48).try_into().unwrap(),
         directory: "fedcba9876543210fedcba9876543210".try_into().unwrap(),
         vault: Way::Passphrase,
-        token_ends: 1_800_000_000u64.try_into().unwrap(),
+        token_ends: Some(1_800_000_000u64.try_into().unwrap()),
     }
 }
 
@@ -113,6 +113,7 @@ fn each_missing_or_wrong_value_is_named() {
         ("organisation", json!("5A".repeat(48))),
         ("directory", json!("0123")),
         ("vault", json!("none")),
+        ("vault", json!({"keyring": null})),
         ("token_ends", json!("1800000000")),
     ] {
         let mut wrong = whole.clone();
@@ -120,6 +121,16 @@ fn each_missing_or_wrong_value_is_named() {
         let why = refused(&wrong.to_string());
         assert!(matches!(why, Error::Wrong(field, _) if field == name), "{name}: {why}");
     }
+}
+
+#[test]
+fn a_token_that_never_ends_is_written_so() {
+    let folder = empty();
+    let never = Settings { token_ends: None, ..settings() };
+    never.write(folder.path()).unwrap();
+    let text = fs::read(folder.path().join("setup.json")).unwrap();
+    assert_eq!(serde_json::from_slice::<Value>(&text).unwrap()["token_ends"], json!("never"));
+    assert_eq!(Settings::read(folder.path()).unwrap(), never);
 }
 
 #[test]
@@ -166,6 +177,18 @@ fn what_other_accounts_can_use_is_refused() {
     fs::create_dir(&path).unwrap();
     allow(&path, 0o700);
     open(&path);
+}
+
+#[test]
+fn a_link_is_not_the_folder_of_a_device() {
+    let folder = folder(&document().to_string());
+    let elsewhere = empty();
+    let link = elsewhere.path().join("agora");
+    symlink(folder.path(), &link).unwrap();
+    assert!(matches!(Settings::read(&link), Err(Error::Open(path)) if path == link));
+    assert!(matches!(settings().write(&link), Err(Error::Open(path)) if path == link));
+    let file = folder.path().join("setup.json");
+    assert!(matches!(Settings::read(&file), Err(Error::Open(path)) if path == file));
 }
 
 #[test]

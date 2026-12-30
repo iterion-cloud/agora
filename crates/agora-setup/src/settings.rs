@@ -5,7 +5,8 @@ use agora_contract::{
     ids::{AccountId, DeviceId, Digest, LogId, Number},
     relay,
 };
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use nix::unistd::geteuid;
+use serde::{Deserialize, Serialize, Serializer, de::DeserializeOwned};
 use serde_json::{Map, Value};
 use std::{
     fmt,
@@ -19,6 +20,8 @@ pub const FORMAT: &str = "agora.setup/0";
 const NAME: &str = "setup.json";
 /// What was written before its name was given. Nothing reads it.
 const NEXT: &str = "setup.next";
+/// In place of the end of a token that has none.
+const NEVER: &str = "never";
 /// Far more than the settings take.
 const MAX: u64 = 64 * 1024;
 
@@ -86,8 +89,9 @@ pub struct Settings {
     /// The log of the directory.
     pub directory: LogId,
     pub vault: Way,
-    /// When the token ends, in seconds since 1970.
-    pub token_ends: Number,
+    /// When the token ends, in seconds since 1970. Nothing when it never does.
+    #[serde(serialize_with = "ends")]
+    pub token_ends: Option<Number>,
 }
 
 /// Why the settings are not read, or not written.
@@ -96,7 +100,7 @@ pub enum Error {
     Io(io::Error),
     /// Nothing was set up in this folder.
     Absent,
-    /// Other accounts can use it, or it is not a plain file.
+    /// Another account has it or can use it, or it is not a plain folder or file.
     Open(PathBuf),
     /// Not one JSON object as Agora reads them: the reason, and the line.
     Json(String),
@@ -116,7 +120,7 @@ impl fmt::Display for Error {
             Self::Open(path) => {
                 write!(
                     f,
-                    "{} has to be private: 0700 for a folder, 0600 for a file",
+                    "{} has to be yours alone: a folder in 0700, a file in 0600, and no link",
                     path.display()
                 )
             }
@@ -139,17 +143,13 @@ impl From<io::Error> for Error {
 
 impl Settings {
     pub fn read(folder: &Path) -> Result<Self, Error> {
-        let absent = |e: io::Error| match e.kind() {
-            ErrorKind::NotFound => Error::Absent,
-            _ => Error::Io(e),
+        let absent = |e| match e {
+            Error::Io(e) if e.kind() == ErrorKind::NotFound => Error::Absent,
+            e => e,
         };
-        private(folder, &fs::metadata(folder).map_err(absent)?)?;
+        private(folder, Metadata::is_dir).map_err(absent)?;
         let path = folder.join(NAME);
-        let found = path.symlink_metadata().map_err(absent)?;
-        if !found.is_file() {
-            return Err(Error::Open(path));
-        }
-        private(&path, &found)?;
+        private(&path, Metadata::is_file).map_err(absent)?;
         let mut bytes = Vec::new();
         File::open(path)?.take(MAX).read_to_end(&mut bytes)?;
         Self::parse(&bytes)
@@ -169,7 +169,13 @@ impl Settings {
             organisation: take(&mut fields, "organisation")?,
             directory: take(&mut fields, "directory")?,
             vault: take(&mut fields, "vault")?,
-            token_ends: take(&mut fields, "token_ends")?,
+            token_ends: match fields.get("token_ends") {
+                Some(Value::String(never)) if never == NEVER => {
+                    fields.remove("token_ends");
+                    None
+                }
+                _ => Some(take(&mut fields, "token_ends")?),
+            },
         };
         match fields.into_iter().next() {
             Some((name, _)) => Err(Error::Unknown(name)),
@@ -182,8 +188,8 @@ impl Settings {
     /// vault. After an error, write again: the new ones may be in place and not last.
     pub fn write(&self, folder: &Path) -> Result<(), Error> {
         DirBuilder::new().recursive(true).mode(0o700).create(folder)?;
+        private(folder, Metadata::is_dir)?;
         let place = File::open(folder)?;
-        private(folder, &place.metadata()?)?;
         let mut fields = serde_json::to_value(self).map_err(|e| Error::Json(e.to_string()))?;
         fields["format"] = FORMAT.into();
         let text = serde_json::to_vec_pretty(&fields).map_err(|e| Error::Json(e.to_string()))?;
@@ -201,14 +207,51 @@ impl Settings {
     }
 }
 
-fn take<T: DeserializeOwned>(
+fn ends<S: Serializer>(ends: &Option<Number>, s: S) -> Result<S::Ok, S::Error> {
+    match ends {
+        Some(ends) => ends.serialize(s),
+        None => s.serialize_str(NEVER),
+    }
+}
+
+fn take<T: DeserializeOwned + Serialize>(
     fields: &mut Map<String, Value>,
     name: &'static str,
 ) -> Result<T, Error> {
     let value = fields.remove(name).ok_or(Error::Missing(name))?;
-    serde_json::from_value(value).map_err(|e| Error::Wrong(name, e.to_string()))
+    let wrong = |e: serde_json::Error| Error::Wrong(name, e.to_string());
+    let read = T::deserialize(&value).map_err(wrong)?;
+    if serde_json::to_value(&read).map_err(wrong)? == value {
+        Ok(read)
+    } else {
+        Err(Error::Wrong(name, "another spelling".into()))
+    }
 }
 
-fn private(path: &Path, found: &Metadata) -> Result<(), Error> {
-    if found.mode() & 0o077 == 0 { Ok(()) } else { Err(Error::Open(path.to_owned())) }
+/// The rule of the folder of the daemon, for a folder and for a file.
+fn private(path: &Path, plain: fn(&Metadata) -> bool) -> Result<(), Error> {
+    let found = path.symlink_metadata()?;
+    if plain(&found) && closed(&found, geteuid().as_raw()) {
+        Ok(())
+    } else {
+        Err(Error::Open(path.to_owned()))
+    }
+}
+
+fn closed(found: &Metadata, account: u32) -> bool {
+    found.uid() == account && found.mode() & 0o077 == 0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_another_account_has_is_refused() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = tempfile::NamedTempFile::new_in(&folder).unwrap();
+        let found = file.path().symlink_metadata().unwrap();
+        assert!(closed(&found, geteuid().as_raw()));
+        assert!(!closed(&found, geteuid().as_raw() + 1));
+    }
 }

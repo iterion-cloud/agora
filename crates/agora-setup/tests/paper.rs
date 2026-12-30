@@ -26,6 +26,8 @@ fn seed() -> Seed {
 fn a_code_is_written_as_the_page_says() {
     assert_eq!(*write(Kind::Organisation, &seed()), ORGANISATION);
     assert_eq!(*write(Kind::Recovery, &seed()), RECOVERY);
+    let zeros = Seed::from_bytes(&[0; SEED_BYTES]).expect("32 bytes");
+    assert_eq!(*write(Kind::Recovery, &zeros), format!("{}000E-NXVA", "0000-".repeat(12)));
 }
 
 #[test]
@@ -131,6 +133,8 @@ fn a_code_is_read_as_people_type_it() {
         RECOVERY.replace('-', " \u{2013} "),
         RECOVERY.replace('-', "\u{a0}"),
         format!("\r\n  {}\t\n", RECOVERY.replace('-', "\n")),
+        format!("\u{200e}{RECOVERY}"),
+        format!("« {RECOVERY}. »"),
         // What the hand and the eye confuse.
         RECOVERY.replace('0', "O").replace('1', "l"),
         RECOVERY.replace('0', "o").replace('1', "I"),
@@ -164,6 +168,7 @@ fn what_cannot_be_a_code_says_where() {
     assert_eq!(read(Kind::Recovery, ""), Err(Unread::Length(0)));
     let stained = RECOVERY.replacen("E209", "E2*9", 1);
     assert_eq!(read(Kind::Recovery, &stained), Err(Unread::Sign { group: 4 }));
+    assert_eq!(read(Kind::Recovery, &format!("{RECOVERY}. Merci")), Err(Unread::After));
     assert_eq!(read(Kind::Recovery, &format!("é{RECOVERY}")), Err(Unread::Sign { group: 1 }));
 }
 

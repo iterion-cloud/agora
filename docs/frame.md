@@ -171,6 +171,10 @@ in line see who waits, and one of them lets it in if [the policy](policy.md) all
 - **Members who answer at once spend a key package each.** So a client waits for a moment drawn
   at random, up to 10 seconds, and reads the log again before it takes one.
 
+**The log of a [deposit](setup.md#the-deposit) is no channel.** Its first entry is a `join` whose
+payload starts with `{`, where the one of a frame starts with a length. A client posts nothing there,
+neither a `join` nor anything else, and shows no channel for it.
+
 ## Coming in
 
 A newcomer cannot read the log from its first entry: old notes are not for it, and old entries

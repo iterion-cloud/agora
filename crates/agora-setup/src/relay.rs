@@ -7,6 +7,7 @@ use agora_contract::{
     relay::{Cursor, Entry, FORMAT, Page, Refusal, Relay, Slot, Versions, read},
 };
 use serde::{Serialize, de::DeserializeOwned};
+use std::ops::ControlFlow;
 
 /// How many times in a row the relay may say two different things.
 const UNSTEADY: usize = 3;
@@ -60,21 +61,30 @@ fn page(t: &impl Transport, log: &LogId, after: Number) -> Result<Page, Client> 
     Ok(page)
 }
 
-/// A log from its first entry to its last. Each part is asked twice, and only what comes twice
-/// alike is taken: neither the time of an entry nor its place is signed.
-pub(crate) fn entries(t: &impl Transport, log: &LogId) -> Result<Vec<Entry>, Error> {
-    let (mut entries, mut after, mut unsteady) = (vec![], Number::default(), 0);
+/// Gives the entries of a log from the first one, until `each` says to stop or the log ends. Each
+/// part is asked twice, and only what comes twice alike is taken: neither the time of an entry nor
+/// its place is signed.
+pub(crate) fn walk(
+    t: &impl Transport,
+    log: &LogId,
+    mut each: impl FnMut(Entry) -> Result<ControlFlow<()>, Error>,
+) -> Result<(), Error> {
+    let (mut after, mut unsteady) = (Number::default(), 0);
     loop {
         let (once, again) = (page(t, log, after)?, page(t, log, after)?);
         if once.last == after && again.last == after {
-            return Ok(entries);
+            return Ok(());
         }
         let alike = once.entries.into_iter().zip(again.entries);
         let before = after;
         for (slot, _) in alike.take_while(|(one, other)| one == other) {
             after = slot.number().into();
             match slot {
-                Slot::Entry(entry) => entries.push(entry),
+                Slot::Entry(entry) => {
+                    if each(entry)?.is_break() {
+                        return Ok(());
+                    }
+                }
                 Slot::Emptied(_) => return Err(Error::Emptied),
             }
         }

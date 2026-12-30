@@ -8,7 +8,7 @@ use crate::{
 use agora_awslc::AwsLc;
 use agora_contract::{
     Fields,
-    ids::{AccountId, Digest, LogId},
+    ids::{AccountId, Digest, LogId, PersonId},
     relay,
 };
 use openmls_traits::{crypto::OpenMlsCrypto, types::HashType};
@@ -32,6 +32,8 @@ pub struct Invitation {
     pub directory: LogId,
     /// Of the person who invites: they alone read what the newcomer deposits.
     pub account: AccountId,
+    /// The person who invites, as the directory names them: the owner of the agent, for a machine.
+    pub person: PersonId,
 }
 
 /// Where a newcomer left their public keys, and what these are.
@@ -125,14 +127,23 @@ fn write(name: &str, line: &impl Serialize) -> String {
 fn read<T: DeserializeOwned + Serialize>(name: &str, text: &str) -> Result<T, Misread> {
     let text: String = text.chars().filter(|c| !blank(*c)).collect();
     let text = text.to_ascii_lowercase();
-    let after = |name| text.split_once(name).map(|(_, after)| after);
-    let Some(line) = after(name) else {
-        return Err(match (after(INVITE), after(REQUEST)) {
-            (Some(_), _) => Misread::Invitation,
-            (_, Some(_)) => Misread::Request,
-            _ => Misread::Absent,
-        });
+    let mut why = match (text.contains(INVITE), text.contains(REQUEST)) {
+        (true, _) => Misread::Invitation,
+        (_, true) => Misread::Request,
+        _ => Misread::Absent,
     };
+    // The text around the line may hold its name too. No line has this word in its signs.
+    for line in text.split(name).skip(1).filter_map(|after| after.split("agora").next()) {
+        match one(name, line) {
+            Ok(line) => return Ok(line),
+            Err(e) => why = e,
+        }
+    }
+    Err(why)
+}
+
+/// What follows the name of a line.
+fn one<T: DeserializeOwned + Serialize>(name: &str, line: &str) -> Result<T, Misread> {
     let mut signs = line.chars();
     match signs.next() {
         Some(VERSION) => (),

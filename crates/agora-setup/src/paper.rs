@@ -53,6 +53,8 @@ impl Kind {
 pub enum Unread {
     /// The first sign that no code has is in this group, counted from 1.
     Sign { group: usize },
+    /// The 56 signs are there, and something else follows them.
+    After,
     /// It has this many signs, and a code has 56.
     Length(usize),
     /// A good code, of this other kind.
@@ -65,6 +67,7 @@ impl fmt::Display for Unread {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Sign { group } => write!(f, "group {group} has a sign that no code has"),
+            Self::After => f.write_str("something follows the code: leave the code alone"),
             Self::Length(count) => write!(f, "a code has {SIGNS} signs, and this one has {count}"),
             Self::Other(Kind::Organisation) => {
                 f.write_str("this is the code of the organisation, not your recovery code")
@@ -86,6 +89,7 @@ impl Unread {
             Self::Sign { group } => {
                 format!("le groupe {group} contient un signe qu'aucun code n'utilise")
             }
+            Self::After => "il y a autre chose après le code : ne laisse que le code".into(),
             Self::Length(count) => format!("un code a {SIGNS} signes, celui-ci en a {count}"),
             Self::Other(Kind::Organisation) => {
                 "ceci est le code de l'organisation, pas ton code de secours".into()
@@ -111,8 +115,12 @@ pub fn write(kind: Kind, seed: &Seed) -> Zeroizing<String> {
 /// The seed of a code of this kind, as a person typed or pasted it. The caller erases `text`.
 pub fn read(kind: Kind, text: &str) -> Result<Seed, Unread> {
     let mut bytes = Zeroizing::new([0; BYTES]);
-    let count = signs::read(text, &mut bytes[..])
-        .map_err(|Foreign(before)| Unread::Sign { group: before / GROUP + 1 })?;
+    // The quotes or the full stop around the code.
+    let text = text.trim_matches(|c: char| !c.is_alphanumeric());
+    let count = signs::read(text, &mut bytes[..]).map_err(|Foreign(before)| match before {
+        SIGNS.. => Unread::After,
+        _ => Unread::Sign { group: before / GROUP + 1 },
+    })?;
     if count != SIGNS {
         return Err(Unread::Length(count));
     }

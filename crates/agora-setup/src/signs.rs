@@ -54,7 +54,9 @@ pub(crate) fn read(text: &str, out: &mut [u8]) -> Result<usize, Foreign> {
 
 /// What does not show, or shows as a space.
 pub(crate) fn blank(c: char) -> bool {
-    let slipped_in = matches!(c, '\u{ad}' | '\u{200b}'..='\u{200d}' | '\u{2060}' | '\u{feff}');
+    let slipped_in = matches!(c,
+        '\u{ad}' | '\u{61c}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}'
+        | '\u{2060}' | '\u{2066}'..='\u{2069}' | '\u{feff}');
     c.is_whitespace() || slipped_in
 }
 
