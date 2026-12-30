@@ -716,8 +716,11 @@ fn a_device_that_cannot_go_on_stops_and_keeps_its_place() {
     bob.fetch(&link);
     let stopped = bob.consume();
     assert!(matches!(stopped, Err(Error::Stopped(group::Error::Directory(Sight::Another { .. })))));
-    let held = bob.flush_one(&link);
-    assert!(matches!(held, Err(Error::Pending)));
+    let posts = link.posts.get();
+    let mine = bob.ledger.position().digest;
+    let another = group::Error::Directory(Sight::Another { mine });
+    assert_eq!(bob.flush_one(&link).map_err(only_group), Err(another));
+    assert_eq!(link.posts.get(), posts);
     // The directory is mended: nothing was lost.
     bob.ledger = g.ledger.clone();
     assert_eq!(bob.consume().unwrap().unwrap(), "kept");
