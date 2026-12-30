@@ -711,6 +711,9 @@ fn a_day_answers_no_other_question() {
     assert_eq!(place.why(&note(&secret())), [Held::Secret]);
     place.limits = place.limits.tighten(limits(r#"{"send":"ask"}"#));
     assert_eq!(place.why(&note("hello")), [Held::Always]);
+    // It goes on answering its own once the owner said yes to that one.
+    let approved = place.approved(&note("hello"), Scope::Once);
+    assert_eq!(place.release(&approved), Verdict::Go);
 
     let place = Place::new(&[agent(0), someone(1)]);
     let approved = place.approved(&note(&secret()), Scope::Day);
