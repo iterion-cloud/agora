@@ -8,7 +8,7 @@ The client locks the directory for its lifetime. Each operation reads a private 
 
 Writes use a fresh random nonce, a new owner-only file named `state.next`, file sync, rename to `state` and directory sync. Only `state` is ever read. The next write, or the next opening, removes the `state.next` that an interrupted write left.
 
-- **`Io`** means that the operation changed nothing in the store.
+- **`Io`** means that the operation changed nothing in the store, but maybe [how far the directory went](#sending).
 - **`Reopen`** means that the last change may not be durable. Drop the client and open the store again. Opening syncs the directory first.
 - **`Replaced`** means that another directory took the place of the locked one. Find out why. Open it only if it holds the same state: an older copy must never be resumed.
 
@@ -25,7 +25,7 @@ Writes use a fresh random nonce, a new owner-only file named `state.next`, file 
 
 ## Sending
 
-`queue` commits the outgoing ratchet and the encrypted request together. `flush_one` sends the oldest request that the relay has not taken. After a lost reply, the next call sends the same request, with the same identifier. Give both the directory as you have last read it: it says who must not read this any more. **The client remembers how far it went** from every call that takes it to write or to send, even one that fails, and refuses an older one, as after a restart, until you have read it again. While a [restored](directory.md) directory does not count yet, nothing leaves.
+`queue` commits the outgoing ratchet and the encrypted request together. `flush_one` sends the oldest request that the relay has not taken. After a lost reply, the next call sends the same request, with the same identifier. Give both the directory as you have last read it: it says who must not read this any more. **The client remembers how far it went** from every call that takes it to write or to send, even one that fails, and refuses an older one, as after a restart, until you have read it again. Each channel only knows what you gave to it: **after a restart, read the directory to its end before you send anything**. While a [restored](directory.md) directory does not count yet, nothing leaves.
 
 **A request leaves the outbox when the log shows it, byte for byte.** An acknowledgement is only the word of the relay: if the log shows something else under that number, the request is sent again.
 
