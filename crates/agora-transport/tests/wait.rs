@@ -11,10 +11,10 @@ use agora_contract::{
     relay::{Audience, Code, CreateLog, Kind, Limits, Log, Ready, Wait},
 };
 use agora_transport::{Failure, Settings};
-use server::{Reply, Server, TOKEN, reply};
+use server::{Reply, Seen, Server, TOKEN, reply};
 use std::{
-    collections::BTreeMap,
-    sync::{Arc, Mutex},
+    collections::{BTreeMap, BTreeSet},
+    sync::{Arc, Mutex, OnceLock},
     thread::{scope, sleep},
     time::{Duration, Instant},
 };
@@ -113,6 +113,11 @@ fn at(last: u64) -> Reply {
 fn stopping() -> Reply {
     reply(503, "", br#"{"error_code":"draining","error":""}"#)
 }
+/// Where the client says that the log ends.
+fn from(seen: &Seen) -> u64 {
+    let asked: Wait = serde_json::from_slice(&seen.body).unwrap();
+    asked.after.into_values().next().unwrap().get()
+}
 fn nothing() -> Reply {
     reply(200, "", br#"{"logs":{},"unavailable":[]}"#)
 }
@@ -181,9 +186,55 @@ fn a_log_that_goes_back_is_asked_again_then_told() {
     assert_eq!(ready.logs.into_values().collect::<Vec<_>>(), [number(8)]);
     // From then on, the relay is asked from where it is, and has nothing to say.
     let server = script(vec![|| at(3), nothing]);
-    let ready = server.https(&server.settings()).wait(&one_log(), soon(0.7)).unwrap();
+    let ready = server.https(&server.settings()).wait(&one_log(), soon(3.0)).unwrap();
     assert_eq!(ready.logs.into_values().collect::<Vec<_>>(), [number(3)]);
-    assert!(server.count() <= 2);
+    let seen = server.seen();
+    assert_eq!(seen[1..].iter().map(from).collect::<BTreeSet<_>>(), [3].into());
+}
+
+/// Others write in a log that is lower than this client knows. The news of the other logs do
+/// not wait longer and longer for all that.
+#[test]
+fn a_relay_that_answers_is_asked_again_soon() {
+    let moves: [fn() -> Reply; 6] = [|| at(3), || at(4), || at(3), || at(4), || at(3), || at(9)];
+    let server = script(moves.to_vec());
+    server.https(&server.settings()).wait(&one_log(), soon(60.0)).unwrap();
+    let seen = server.seen();
+    let last = seen[5].at - seen[4].at;
+    assert!(last < Duration::from_secs(6), "{last:?}");
+}
+
+/// Two servers answer in turn, and one of them lags. The other one tells the news at once.
+#[test]
+fn a_server_that_lags_does_not_hide_the_news_of_the_other() {
+    let news = Duration::from_secs(8);
+    // The clock starts with the first request.
+    let clock = Arc::new(OnceLock::new());
+    let (start, turn) = (clock.clone(), Mutex::new(0));
+    let server = Server::start(move |seen| {
+        let start = *start.get_or_init(Instant::now);
+        let lags = {
+            let mut turn = turn.lock().unwrap();
+            *turn += 1;
+            *turn % 2 == 1
+        };
+        let last = |now: Instant| if lags { 3 } else { 7 + 2 * u64::from(now - start >= news) };
+        let asked = from(seen);
+        // As the relay does: it holds the request for as long as it has nothing to say.
+        let until = Instant::now() + HELD;
+        while last(Instant::now()) == asked && Instant::now() < until {
+            sleep(Duration::from_millis(20));
+        }
+        let last = last(Instant::now());
+        if last == asked { nothing() } else { at(last) }
+    });
+    let ready = server.https(&server.settings()).wait(&one_log(), soon(60.0)).unwrap();
+    assert_eq!(ready.logs.into_values().collect::<Vec<_>>(), [number(9)]);
+    let late = clock.get().unwrap().elapsed() - news;
+    assert!(late < Duration::from_secs(4), "{late:?} late, {} requests", server.count());
+    // It never answers at once again: it holds what is asked from where it is.
+    let ahead = server.seen().iter().skip(3).step_by(2).map(from).collect::<BTreeSet<_>>();
+    assert_eq!(ahead, [7].into());
 }
 
 #[test]

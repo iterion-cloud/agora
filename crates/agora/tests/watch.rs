@@ -4,8 +4,10 @@ mod fake;
 
 use agora::{
     link::Link,
+    server::Caller,
     watch::{End, Watch},
 };
+use agora_contract::ids::Session;
 use fake::{Home, Program, question, until};
 use serde_json::{Value, json};
 use std::{
@@ -127,7 +129,8 @@ fn it_goes_on_from_the_last_event_it_printed() {
 fn it_says_when_the_daemon_stays_away() {
     let home = Home::new();
     let link = Link { path: home.socket(), program: None };
-    let watch = Watch { session: None, json: false, patience: Duration::from_millis(300) };
+    let patience = Duration::from_millis(300);
+    let watch = Watch { session: None, json: false, once: false, patience };
     let (mut out, start) = (vec![], Instant::now());
     assert!(matches!(watch.run(&link, &mut out), End::Gone(_)));
     assert!(start.elapsed() >= Duration::from_millis(300));
@@ -139,18 +142,42 @@ fn it_says_when_the_daemon_stays_away() {
 fn an_event_is_heard_once_it_is_printed() {
     let home = Home::new();
     let daemon = home.serve();
-    let watch = watch(&home, &["--json"]);
+    let watch = watch(&home, &["--json", "--session", "release-7k3q", "--program", "codex"]);
     for n in 1..=2 {
         home.event(&note(n));
         assert_eq!(number(&watch.line()), u64::from(n));
     }
-    until("both", || *daemon.heard.lock().unwrap() == [1, 2]);
+    until("both", || daemon.heard.lock().unwrap().len() == 2);
+    let folder = home.path().canonicalize().unwrap();
+    let caller = Caller { folder, program: Some("codex".try_into().unwrap()) };
+    let session: Session = "release-7k3q".to_owned().try_into().unwrap();
+    let heard = |position| (caller.clone(), Some(session.clone()), position);
+    assert_eq!(*daemon.heard.lock().unwrap(), [1, 2].map(heard));
+
+    // It asks again once the daemon is done with it.
+    let home = Home::new();
+    let daemon = home.listen();
+    let watch = self::watch(&home, &["--json"]);
+    let (mut stream, _) = daemon.accept().unwrap();
+    question(&stream);
+    let event = json!({"done": {"position": 1, "event": note(1)}});
+    stream.write_all(format!("{event}\n").as_bytes()).unwrap();
+    assert_eq!(number(&watch.line()), 1);
+    let mut said = [0; 6];
+    stream.read_exact(&mut said).unwrap();
+    assert_eq!(said, *b"\"got\"\n");
+    daemon.set_nonblocking(true).unwrap();
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(daemon.accept().is_err());
+    drop(stream);
+    until("the next question", || daemon.accept().is_ok());
 
     // Nothing can be written there.
     let home = Home::new();
     let daemon = home.listen();
     let full = fs::File::options().write(true).open("/dev/full").unwrap();
-    let mut watch = home.agora(&["watch"]).stdout(full).spawn().unwrap();
+    let mut watch = home.agora(&["watch"]);
+    let watch = watch.stdout(full).stderr(Stdio::piped()).spawn().unwrap();
     let (mut stream, _) = daemon.accept().unwrap();
     question(&stream);
     let event = json!({"done": {"position": 1, "event": note(1)}});
@@ -158,7 +185,27 @@ fn an_event_is_heard_once_it_is_printed() {
     let mut said = String::new();
     stream.read_to_string(&mut said).unwrap();
     assert_eq!(said, "");
-    watch.wait().unwrap();
+    let end = watch.wait_with_output().unwrap();
+    assert_eq!(end.status.code(), Some(1));
+    let errors = String::from_utf8(end.stderr).unwrap();
+    assert!(errors.contains("its lines cannot be written"), "{errors}");
+}
+
+/// A program that the end of a command wakes reads all that waits, and nothing is said again.
+#[test]
+fn it_can_end_once_it_printed_what_waits() {
+    let home = Home::new();
+    let daemon = home.serve();
+    let mut watch = watch(&home, &["--json", "--once"]);
+    until("the question", || !daemon.asked.lock().unwrap().is_empty());
+    assert!(watch.child.try_wait().unwrap().is_none());
+    (1..=3).for_each(|n| home.event(&note(n)));
+    let (code, said) = watch.end();
+    assert_eq!((code, said.as_str()), (Some(0), ""));
+    let lines: Vec<_> = watch.rest().iter().map(|line| number(line)).collect();
+    assert_eq!(lines, [1, 2, 3]);
+    let heard: Vec<_> = daemon.heard.lock().unwrap().iter().map(|(.., at)| *at).collect();
+    assert_eq!(heard, [1, 2, 3]);
 }
 
 /// The error output is closed, or nobody reads it.
