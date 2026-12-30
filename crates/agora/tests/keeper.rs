@@ -158,7 +158,8 @@ fn a_device_comes_in_and_its_owner_sees_who_opened() {
     // It dies before the desk stored it, then after.
     for done in [false, true] {
         *agent.desk.dies.lock().unwrap() = Some(Death { calls: 0, done });
-        agent.turn();
+        // A desk that refuses is not asked at full speed.
+        assert!(matches!(agent.turn(), Next::Wait(wait) if wait >= Duration::from_millis(500)));
         assert!(agent.is_dead());
         assert_eq!(agent.desk.book().entered.len(), usize::from(done));
         agent.restart();

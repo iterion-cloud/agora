@@ -174,7 +174,8 @@ directory, makes the way to the relay from the token, and calls `Control::stop` 
   wait names 256 logs at most. Beyond that, each wait takes another part of them. A channel that is
   new here is read every 5 seconds until a wait names it.
 - **Every minute, one thread looks for new channels**, and in each one for a welcome. A channel that
-  has not moved is not read again. It publishes key packages at the start, then every day.
+  has not moved is not read again. A log whose first entry is a `join` that starts with `{` is the
+  deposit of a newcomer, and no channel: nothing is read there after that entry, nor posted. It publishes key packages at the start, then every day.
 - **A machine that slept reads everything again**: two clocks are compared, and one of them stops
   meanwhile.
 - `Control::stir` gives the desk what it calls to wake the keeper of a channel, and that returns at

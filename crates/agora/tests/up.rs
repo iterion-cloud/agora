@@ -15,7 +15,7 @@ use agora::{
 use agora_client::{Error, Transport};
 use agora_contract::{
     ids::{DeviceId, LogId},
-    relay::{Kind, Ready, Stock, Wait},
+    relay::{Audience, Chain, Kind, Ready, Stock, Wait},
 };
 use agora_vault::{Key, Vault};
 use bench::{Player, TestDesk, homes, inside};
@@ -282,6 +282,30 @@ fn a_revocation_wakes_every_channel() {
         let said = bench::Heard::Control(me.clone(), Kind::Revocation);
         agent.until("Bob is revoked here", |book| book.heard.iter().any(|(_, one)| *one == said));
     });
+}
+
+/// A newcomer to the directory leaves its keys in a log of its own.
+#[test]
+fn the_deposit_of_a_newcomer_is_no_channel() {
+    let crowd = Arc::new(Crowd::new());
+    let state = tempfile::tempdir().unwrap();
+    let setup = enrol(&crowd, state.path());
+    let (desk, away) = (TestDesk::default(), Arc::default());
+    let agent = Machine { crowd: crowd.clone(), setup, desk, away };
+    let (g, me) = (&crowd.g, std::slice::from_ref(&agent.setup.device));
+    let make = |first: &[u8]| {
+        let log = g.world.channel(&g.admin.id, Audience::Members, me).unwrap();
+        let (cites, payload) = (Chain::start(&log).position(), first.to_vec().try_into().unwrap());
+        g.world.post(&g.admin.id, &log, &g.world.append(Kind::Join, cites, payload)).unwrap();
+        log
+    };
+    let deposit = make(br#"{"kind":"person"}"#);
+    // The relay lists the logs in their order: once this one was looked at, so was the other.
+    let frame = std::iter::repeat_with(|| make(b"\0\0")).find(|log| *log > deposit).unwrap();
+    agent.run(|_| until("the other log", || stores(state.path(), &frame) == 1));
+    assert_eq!(stores(state.path(), &deposit), 0);
+    let entries = |log| g.world.page(&g.admin.id, log, 0).unwrap().len();
+    assert_eq!([entries(&deposit), entries(&frame)], [1, 1]);
 }
 
 /// The one whose relay is away, or that never started, does nothing to the other.

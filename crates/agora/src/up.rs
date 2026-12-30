@@ -7,10 +7,10 @@ use crate::{
     room::{Desk, Standing},
 };
 use agora_awslc::AwsLc;
-use agora_client::{Arrival, Arrivals, Client, Error, Transport, logs};
+use agora_client::{Arrival, Arrivals, Client, Error, Transport, logs, twice};
 use agora_contract::{
     ids::{DeviceId, Digest, LogId, Number},
-    relay::{Progress, Ready, WAIT_LOGS, Wait},
+    relay::{Kind, Progress, Ready, Slot, WAIT_LOGS, Wait},
 };
 use agora_core::{
     directory::Sight,
@@ -310,9 +310,9 @@ pub fn up<T: Relay>(
         thread::Builder::new().spawn(move || listen(&*way, &shared, &log))?;
         let (relay, machine, follow) = (&*relay, &machine, &follow);
         let (running, next) = (BTreeMap::new(), BTreeMap::new());
-        let (tried, done) = (BTreeMap::new(), None);
+        let (tried, channels, done) = (BTreeMap::new(), BTreeMap::new(), None);
         let ways = Ways { relay, machine, follow, desk, control };
-        Door { scope, ways, stores, arrivals, running, next, tried, done }.run()
+        Door { scope, ways, stores, arrivals, running, next, tried, channels, done }.run()
     })
 }
 
@@ -441,6 +441,8 @@ struct Door<'s, 'e, T> {
     next: BTreeMap<LogId, u64>,
     /// Where a log ended when it held no welcome for this device.
     tried: BTreeMap<LogId, Number>,
+    /// The logs whose first entry was looked at, and whether each is a channel.
+    channels: BTreeMap<LogId, bool>,
     /// When the work of the day was done, in seconds since 1970: a clock that goes on while the
     /// machine sleeps.
     done: Option<u64>,
@@ -530,8 +532,19 @@ impl<T: Relay> Door<'_, '_, T> {
             {
                 continue;
             }
+            let found = match self.is_channel(&one.log) {
+                Ok(false) => {
+                    if !self.channels.contains_key(&one.log) {
+                        // Its first entry will tell.
+                        control.watch(&one.log, one.last);
+                    }
+                    continue;
+                }
+                Ok(true) => self.knock(&one.log),
+                Err(why) => Err(why),
+            };
             control.watch(&one.log, one.last);
-            let why = match self.knock(&one.log) {
+            let why = match found {
                 Ok(None) => {
                     self.tried.insert(one.log.clone(), one.last);
                     None
@@ -549,6 +562,21 @@ impl<T: Relay> Door<'_, '_, T> {
         let Ways { relay, machine, .. } = self.ways;
         let done = self.arrivals()?.publish(relay, &identity(machine), now);
         self.settle(done).map(|_| ())
+    }
+
+    /// Whether this log is, or may become, a channel. In the one of a deposit, that a newcomer
+    /// makes to be let in the directory, nobody is let in and nothing is posted.
+    fn is_channel(&mut self, log: &LogId) -> Result<bool, Down> {
+        if let Some(known) = self.channels.get(log) {
+            return Ok(*known);
+        }
+        let first = twice(self.ways.relay, log, Number::default())?.0.into_iter().next();
+        // Empty, or not twice the same: the next round looks again.
+        let Some(first) = first else { return Ok(false) };
+        let deposit = matches!(&first, Slot::Entry(entry)
+            if entry.kind == Kind::Join && entry.payload.as_bytes().starts_with(b"{"));
+        self.channels.insert(log.clone(), !deposit);
+        Ok(!deposit)
     }
 
     /// Look for a welcome in this log, to its end. It answers what keeps this device out.
