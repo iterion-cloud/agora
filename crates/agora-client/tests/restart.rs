@@ -35,7 +35,7 @@ fn lost_ack_and_failed_delivery_survive_restart() {
     downlink.twist(|page| _ = page.entries.remove(0));
     let first = sender.queue(&alice, now(&g.ledger), b"one").unwrap();
     let second = sender.queue(&alice, now(&g.ledger), b"two").unwrap();
-    assert!(matches!(sender.flush_one(&uplink), Err(Error::Transport)));
+    assert!(matches!(sender.flush_one(now(&g.ledger), &uplink), Err(Error::Transport)));
     drop(sender);
     assert!(matches!(
         Client::open(&left, kb, alice.device.clone(), log.clone()),
@@ -48,9 +48,12 @@ fn lost_ack_and_failed_delivery_survive_restart() {
     ));
     let mut sender = reopen().unwrap();
     for i in 1..=2 {
-        assert_eq!(sender.flush_one(&uplink).unwrap().unwrap().number.get(), at.number.get() + i);
+        assert_eq!(
+            sender.flush_one(now(&g.ledger), &uplink).unwrap().unwrap().number.get(),
+            at.number.get() + i
+        );
     }
-    assert!(sender.flush_one(&uplink).unwrap().is_none());
+    assert!(sender.flush_one(now(&g.ledger), &uplink).unwrap().is_none());
     let entries = g.world.page(alice.device, &log, at.number.get()).unwrap();
     assert_eq!(entries.len(), 2);
     assert_eq!(entries[0].request, first);
@@ -131,7 +134,7 @@ fn a_store_takes_one_group_that_belongs_to_its_device() {
     let (b, second) = (nowhere.provider, nowhere.group);
     let mut client = Client::create(&dir, key, bob.device.clone(), at, b, second).unwrap();
     client.queue(&bob, now(&g.ledger), b"whole").unwrap();
-    client.flush_one(&Link::new(&g, bob.device)).unwrap().unwrap();
+    client.flush_one(now(&g.ledger), &Link::new(&g, bob.device)).unwrap().unwrap();
     let entry = g.world.page(alice.device, &log, at.number.get()).unwrap().remove(0);
     let mut first = first;
     assert_eq!(first.read(&a, &g.ledger, &entry).unwrap(), b"whole");
@@ -190,7 +193,7 @@ fn a_directory_put_in_place_of_the_locked_one_is_noticed() {
     fs::rename(&bob.dir, &aside).unwrap();
     fs::create_dir(&bob.dir).unwrap();
     fs::copy(aside.join("state"), bob.dir.join("state")).unwrap();
-    let sent = bob.client().flush_one(&Link::new(&g, &g.member.id));
+    let sent = bob.flush_one(&Link::new(&g, &g.member.id));
     assert!(matches!(sent, Err(Error::Replaced)));
 }
 
