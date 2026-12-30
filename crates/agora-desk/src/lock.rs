@@ -78,7 +78,7 @@ impl Lock {
             .map_err(|why| Answer::text("500 Internal Server Error", why))?;
         if !opens {
             tries.wrong = tries.wrong.saturating_add(1);
-            let answer = Answer::text("403 Forbidden", "wrong passphrase");
+            let answer = Answer::text("422 Unprocessable Content", "wrong passphrase");
             let Some(more) = tries.wrong.checked_sub(FREE) else { return Err(answer) };
             let wait = WAIT.saturating_mul(2_u32.saturating_pow(more)).min(LONGEST);
             tries.until = Some((self.clock)().steady + wait);
@@ -91,24 +91,35 @@ impl Lock {
         Ok(answer)
     }
 
-    /// Checks that this token is the one of the open session. A gesture makes it last.
-    pub fn check(&self, token: Option<&str>, gesture: bool) -> Result<(), Answer> {
+    /// The open session, held, when this token is its own.
+    fn open(&self, token: Option<&str>) -> Result<MutexGuard<'_, Option<Session>>, Answer> {
         let now = (self.clock)();
         let mut session = hold(&self.session);
         if session.as_ref().is_some_and(|s| now.since(&s.gesture) >= IDLE) {
             *session = None;
         }
-        let (Some(session), Some(token)) = (session.as_mut(), token) else { return Err(closed()) };
-        verify_slices_are_equal(session.token.as_bytes(), token.as_bytes())
-            .map_err(|_| closed())?;
-        if gesture {
-            session.gesture = now;
+        let (Some(open), Some(token)) = (&*session, token) else { return Err(closed()) };
+        verify_slices_are_equal(open.token.as_bytes(), token.as_bytes()).map_err(|_| closed())?;
+        Ok(session)
+    }
+
+    pub fn check(&self, token: Option<&str>) -> Result<(), Answer> {
+        self.open(token).map(|_| ())
+    }
+
+    /// Checks the token, and starts the twelve hours again.
+    pub fn gesture(&self, token: Option<&str>) -> Result<(), Answer> {
+        let mut session = self.open(token)?;
+        if let Some(session) = &mut *session {
+            session.gesture = (self.clock)();
         }
         Ok(())
     }
 
-    pub fn close(&self) {
-        *hold(&self.session) = None;
+    /// Ends the session of this token, and no other one.
+    pub fn close(&self, token: Option<&str>) -> Result<(), Answer> {
+        *self.open(token)? = None;
+        Ok(())
     }
 }
 fn closed() -> Answer {

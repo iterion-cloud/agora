@@ -35,7 +35,7 @@ pub trait Vault: Sync {
 /// open. The text of an error is shown to the person.
 pub trait Program: Sync {
     /// Does what the page asks under this name, and answers bytes for the page. `unlock` and
-    /// `close` never come here.
+    /// `close` never come here. A session that ends meanwhile does not stop it.
     fn act(&self, name: &str, bytes: &[u8]) -> Result<Vec<u8>, String>;
     /// Waits for something that came after this mark, until then at the latest. The page starts
     /// at 0, and gives back the mark of the last news it had.
@@ -128,7 +128,8 @@ impl Page {
         // It is read before the browser asks for anything.
         let _said = self.say(port)?;
         browser(&address(port))?;
-        Err(Server::new(limits, clock, port, self.owner, vault, program).run(&listener).into())
+        let server = Server::new(limits, clock, port, self.owner, vault, program);
+        Err(server.run(|| server.welcome(&listener)).into())
     }
 
     /// Writes the port for a later launch. The lock on the file says that the port is served: a

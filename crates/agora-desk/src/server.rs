@@ -3,11 +3,11 @@ use crate::{
     Program, Vault,
     http::{Answer, Connection, Head, Stop},
     lock::{Clock, Lock},
-    peer::is_stranger,
+    peer::is_ours,
 };
 use std::{
-    io::{self, ErrorKind},
-    net::TcpListener,
+    io,
+    net::{TcpListener, TcpStream},
     panic::{AssertUnwindSafe, catch_unwind},
     sync::atomic::{AtomicUsize, Ordering::Relaxed},
     thread,
@@ -26,9 +26,18 @@ pub struct Limits {
     pub patience: Duration,
     /// How long the page waits for news.
     pub news: Duration,
+    /// How long the server rests after a failure to welcome a connection.
+    pub rest: Duration,
 }
-pub const LIMITS: Limits =
-    Limits { places: 32, patience: Duration::from_secs(5), news: Duration::from_secs(25) };
+/// How many times in a row that may fail: five seconds, for a machine that has no descriptor left.
+const FAILURES: usize = 50;
+
+pub const LIMITS: Limits = Limits {
+    places: 32,
+    patience: Duration::from_secs(5),
+    news: Duration::from_secs(25),
+    rest: Duration::from_millis(100),
+};
 
 pub struct Server<'a, V, P> {
     limits: Limits,
@@ -71,31 +80,34 @@ impl<'a, V: Vault, P: Program> Server<'a, V, P> {
         }
     }
 
-    /// Serves each connection on its own thread. It ends when the port gives no connection any
-    /// more, or when the system does not say whose they are.
-    pub fn run(&self, listener: &TcpListener) -> io::Error {
-        let Limits { places, patience, .. } = self.limits;
+    /// The next connection. Nothing when it is not one of our account: before anything else, so
+    /// that another account takes no place and tries no passphrase.
+    pub fn welcome(&self, listener: &TcpListener) -> io::Result<Option<TcpStream>> {
+        let (stream, peer) = listener.accept()?;
+        Ok(is_ours(&stream, peer, self.port, self.owner)?.then_some(stream))
+    }
+
+    /// Serves each connection that `next` gives, on its own thread. It ends when `next` fails
+    /// again and again.
+    pub fn run(&self, mut next: impl FnMut() -> io::Result<Option<TcpStream>>) -> io::Error {
+        let Limits { places, patience, rest, .. } = self.limits;
         let taken = &AtomicUsize::new(0);
         thread::scope(|scope| {
+            let mut failures = 0;
             loop {
-                let (stream, peer) = match listener.accept() {
-                    Ok(came) => came,
-                    Err(e)
-                        if matches!(
-                            e.kind(),
-                            ErrorKind::Interrupted | ErrorKind::ConnectionAborted
-                        ) =>
-                    {
+                let stream = match next() {
+                    Ok(stream) => stream,
+                    Err(e) => {
+                        failures += 1;
+                        if failures == FAILURES {
+                            return e;
+                        }
+                        thread::sleep(rest);
                         continue;
                     }
-                    Err(e) => return e,
                 };
-                // Before anything else: another account takes no place and tries no passphrase.
-                match is_stranger(peer, self.port, self.owner) {
-                    Ok(false) => {}
-                    Ok(true) => continue,
-                    Err(e) => return e,
-                }
+                failures = 0;
+                let Some(stream) = stream else { continue };
                 let full = taken.fetch_add(1, Relaxed) >= places;
                 let place = Place(taken);
                 if full {
@@ -145,30 +157,35 @@ impl<'a, V: Vault, P: Program> Server<'a, V, P> {
         }
         let length = head.length()?;
         let token = head.one("Agora-Session")?;
-        let mut body = || connection.body(&bytes[end..], length);
         let failed = |why: String| Answer::text("500 Internal Server Error", why);
+        // The session is checked after the body, which takes its time: it may end meanwhile.
+        let body = connection.body(&bytes[end..], length)?;
         if head.target == "/api/news" {
-            self.lock.check(token, false)?;
-            body()?;
             let after = head.one("Agora-Mark")?.and_then(|mark| mark.parse().ok());
             let after = after.ok_or_else(|| Answer::text("400 Bad Request", "no mark"))?;
-            let news = self.program.news(after, Instant::now() + self.limits.news);
-            // The session may have ended while the page waited.
-            self.lock.check(token, false)?;
+            self.lock.check(token)?;
+            // The page asks this way to learn at once that the program answers.
+            let wait = match head.one("Agora-Wait")? {
+                Some("no") => Duration::ZERO,
+                _ => self.limits.news,
+            };
+            let news = self.program.news(after, Instant::now() + wait);
+            // It may have ended while the page waited, too.
+            self.lock.check(token)?;
             let (mark, bytes) = news.map_err(failed)?.unwrap_or((after, vec![]));
             return Ok(Answer::bytes(bytes).with("Agora-Mark", mark));
         }
-        let name = head.one("Agora-Do")?.unwrap_or_default();
-        if name == "unlock" {
-            return Ok(self.lock.unlock(&body()?, self.vault)?);
+        match head.one("Agora-Do")?.unwrap_or_default() {
+            "unlock" => Ok(self.lock.unlock(&body, self.vault)?),
+            "close" => {
+                self.lock.close(token)?;
+                Ok(Answer::bytes([]))
+            }
+            name => {
+                self.lock.gesture(token)?;
+                Ok(Answer::bytes(self.program.act(name, &body).map_err(failed)?))
+            }
         }
-        self.lock.check(token, true)?;
-        let body = body()?;
-        if name == "close" {
-            self.lock.close();
-            return Ok(Answer::bytes([]));
-        }
-        Ok(Answer::bytes(self.program.act(name, &body).map_err(failed)?))
     }
 
     /// Lets in our own page, and the person who opens it. A page of another site, or of another

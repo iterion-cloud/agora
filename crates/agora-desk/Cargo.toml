@@ -17,5 +17,9 @@ zeroize.workspace = true
 [dev-dependencies]
 tempfile = "3"
 
+# The tests choose the port that a connection comes from.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+nix = { version = "0.31", default-features = false, features = ["net", "socket"] }
+
 [lints]
 workspace = true

@@ -27,31 +27,41 @@ Both take a `POST` of `application/octet-stream`, whose bytes the server does no
 | Route | Headers | Answer |
 |---|---|---|
 | `/api/do` | `Agora-Do`: the name of the request | The bytes of `Program::act` |
-| `/api/news` | `Agora-Mark`: the mark of the last news, 0 at first | What came since, and its mark in `Agora-Mark`. Empty after 25 seconds, with the same mark |
+| `/api/news` | `Agora-Mark`: the mark of the last news, 0 at first | What came since, and its mark in `Agora-Mark`. Empty after 25 seconds, with the same mark. With `Agora-Wait: no`, it does not wait |
 
 Two names belong to the lock. `unlock` carries the passphrase and answers the token of a session. `close` ends the session. Everything else takes the token, in `Agora-Session`.
 
 | Status | Meaning |
 |---|---|
 | 401 | No session is open under this token |
-| 403 | Another host, origin or site, or a wrong passphrase. With `Retry-After`, the next try has to wait |
+| 403 | Another host, origin or site |
 | 408, 411, 413, 431 | Too slow, without a length, too large |
+| 422 | A wrong passphrase. With `Retry-After`, the next try has to wait |
 | 429 | No passphrase is judged before `Retry-After` seconds |
 | 500 | The vault or the program failed, and the text says why |
 | 503 | Too many connections |
 
+**The page says "Connected" only when the program answers**: after a 200, or a 401, which shows the lock. It shows the text of a 500, and says after a 503 that it tries again.
+
+**The session is checked once the whole request is there.** A request that comes to its end after its session does nothing. One that the program has started goes to its end, even when the session closes meanwhile.
+
 ## The lock
 
-- **A session is a token of 32 random bytes**, compared in constant time. The server keeps it in memory and writes no log. The page keeps it in `sessionStorage`, for one tab.
+- **A session is a token of 32 random bytes**, compared in constant time. The server keeps it in memory and writes no log. The page keeps it in `sessionStorage`, which a browser may give back to a tab that it opens again.
 - **One session at a time.** Opening the page in another tab ends the one before.
+- **Closing the tab leaves the session open**, for twelve hours at most. The button closes it, and the page says so only once the server has. A tab closes its own session, never the one of another tab.
 - **Twelve hours without a gesture end it**, on the clock that runs on while the machine sleeps too. Every `/api/do` is a gesture, and waiting for news is not. So a screen must not call `/api/do` by itself: what comes alone comes with the news.
 - **After five wrong passphrases, one minute of wait.** It doubles at each wrong one that follows, up to fifteen minutes. Tries are judged one by one. The right passphrase starts the count again. An open session goes on during a wait.
 
-**A wait must not become a way to lock the person out.** Whoever reaches the port could keep it going for ever, with one wrong passphrase at each end of a wait. So on Linux, the server asks the kernel which account opened each connection. One of another account is closed at once: it takes no place, tries no passphrase and starts no wait. macOS says it only to unsafe code, which this repository refuses. There, the bound of fifteen minutes is all there is, and another account that insists can keep the person out. Closing `agora desk` and starting it again gives a new port and a new count.
+**A wait must not become a way to lock the person out.** Whoever reaches the port could keep it going for ever, with one wrong passphrase at each end of a wait. So on Linux, the server asks the kernel which account opened each connection. One of another account is closed at once: it takes no place, tries no passphrase and starts no wait. So is one that has ended already, or whose account cannot be read. macOS says it only to unsafe code, which this repository refuses. There, the bound of fifteen minutes is all there is, and another account that insists can keep the person out. Closing `agora desk` and starting it again gives a new port and a new count.
 
 ## Bounds
 
-A head of 16 KiB, a body of 256 KiB, 32 connections, 5 seconds for a whole request to come and as much for its answer to leave. A connection carries one request. Each has its own thread, so a slow one holds nobody else.
+A head of 256 KiB in 64 headers, a body of 256 KiB, 32 connections, 5 seconds for a whole request to come and as much for its answer to leave. A connection carries one request. Each has its own thread, so a slow one holds nobody else.
+
+**The head has room for the cookies of other programs.** A browser sends here what every port of `127.0.0.1` left it. Beyond 256 KiB the page does not open, on any port: clear the cookies of `127.0.0.1`.
+
+A failure to welcome a connection, as on a machine without a free descriptor, does not end the page. Fifty in a row, over five seconds, do.
 
 ## What it protects against
 
@@ -68,7 +78,9 @@ A head of 16 KiB, a body of 256 KiB, 32 connections, 5 seconds for a whole reque
 - **A program of the same account.** It can read the passphrase as it is typed, or the memory of the browser.
 - **An agent that drives the browser** while a session is open: it does what the page does without the passphrase.
 - **An extension of the browser** that may read every page.
+- **Another account that floods the machine with connections.** Each new one is checked in its turn, in a list of all those of the machine: 0.1 ms on a quiet one, 30 ms with 20 000 connections open. A flood makes the page slow for as long as it lasts.
 - **An old tab.** Once `agora desk` has ended, another program can take its port and show a page that looks the same. Close the tab, and open the page from the terminal only.
+- **What an old page left in the browser.** Another program that had the same port earlier has the same origin, and may have left a service worker that answers in the place of the page. The port is drawn at each launch, so it is rare. A page that still opens while `agora desk` is stopped shows it: clear the data of the site, and start again.
 - **An administrator of the machine.**
 
 ## Writing a screen

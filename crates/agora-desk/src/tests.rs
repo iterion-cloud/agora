@@ -285,7 +285,12 @@ fn another_origin_is_refused() {
     }
     let page =
         format!("GET / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: https://site.example\r\n\r\n");
-    assert_eq!(desk.say(page.as_bytes()).refusal(), (403, "another origin"));
+    // A page of another site can open a WebSocket without asking first.
+    let socket =
+        page.replacen("\r\n\r\n", "\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n", 1);
+    for request in [page, socket] {
+        assert_eq!(desk.say(request.as_bytes()).refusal(), (403, "another origin"));
+    }
     assert_eq!(desk.judged(), 0);
 }
 
@@ -320,6 +325,8 @@ fn the_shape_of_a_request_is_exact() {
     let length = "Content-Length: 4\r\n";
     let (kinds, lengths) = ((415, "another type"), (411, "the body has no length"));
     let methods = (405, "another method");
+    let whole = format!("http://127.0.0.1:{}/api/do", desk.port);
+    let session = format!("Agora-Session: {token}\r\n");
     for (from, to, expected) in [
         ("POST /api/do", "GET /api/do", methods),
         ("POST /api/do", "PUT /api/do", methods),
@@ -327,6 +334,8 @@ fn the_shape_of_a_request_is_exact() {
         ("/api/do", "/api/do/", (404, "nothing here")),
         ("/api/do", "/api/do?", (404, "nothing here")),
         ("/api/do", "/../page.js", (404, "nothing here")),
+        ("/api/do", &whole, (404, "nothing here")),
+        (&session, &session.repeat(2), (400, "a header comes twice")),
         (kind, "", kinds),
         (kind, "Content-Type: text/plain\r\n", kinds),
         (kind, "Content-Type: application/octet-stream; a=b\r\n", kinds),
@@ -341,6 +350,9 @@ fn the_shape_of_a_request_is_exact() {
         let heard = desk.say(call.replacen(from, to, 1).as_bytes());
         assert_eq!(heard.refusal(), expected, "{to}");
     }
+    // A second request behind the first is not a request.
+    let two = [desk.request("look", Some(&token), b""), call.into()].concat();
+    assert_eq!(desk.say(&two).refusal(), (400, "something follows the body"));
     assert_eq!(desk.fake.acts.lock().unwrap().len(), 1);
 }
 
@@ -369,6 +381,24 @@ fn a_request_is_bounded_in_size() {
     };
     assert_eq!(filled(http::HEAD).status, 200);
     assert_eq!(filled(http::HEAD + 1).refusal(), (431, "the head is too large"));
+
+    // `call` writes five headers, and these two follow.
+    let many = |count: usize| {
+        let more = "X: x\r\n".repeat(count - 7);
+        let more = format!("Agora-Do: keep\r\nContent-Length: 0\r\n{more}\r\n");
+        desk.say(desk.call("/api/do", Some(&token), &more).as_bytes())
+    };
+    assert_eq!(many(http::HEADERS).status, 200);
+    assert_eq!(many(http::HEADERS + 1).refusal(), (400, "this is not a request"));
+}
+
+#[test]
+fn a_head_has_room_for_the_cookies_of_other_programs() {
+    let desk = desk();
+    let cookies = "a=0123456789abc; ".repeat(12_000);
+    let page =
+        format!("GET / HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nCookie: {cookies}\r\n\r\n", desk.port);
+    assert_eq!(desk.say(page.as_bytes()).status, 200);
 }
 
 #[test]
@@ -412,9 +442,26 @@ fn a_closed_session_is_over() {
 }
 
 #[test]
+fn a_request_that_ends_after_its_session_does_nothing() {
+    let desk = desk();
+    let token = desk.unlock();
+    let request = desk.request("write", Some(&token), b"body");
+    let mut slow = desk.send(&request[..request.len() - 1]);
+    // The server has the head by then: it answers others meanwhile.
+    for _ in 0..5 {
+        assert!(desk.holds(&token));
+    }
+    desk.act("close", Some(&token), b"");
+    slow.write_all(b"y").unwrap();
+    assert_eq!(hear(&slow).unwrap().refusal(), (401, "no open session"));
+    assert!(desk.fake.acts.lock().unwrap().iter().all(|(name, _)| name == "look"));
+}
+
+#[test]
 fn a_new_session_ends_the_one_before() {
     let desk = desk();
     let (first, second) = (desk.unlock(), desk.unlock());
+    assert_eq!(desk.act("close", Some(&first), b"").refusal(), (401, "no open session"));
     assert!(!desk.holds(&first));
     assert!(desk.holds(&second));
 }
@@ -453,12 +500,12 @@ fn five_wrong_passphrases_cost_a_wait_that_doubles() {
     let desk = desk();
     for _ in 0..4 {
         let heard = desk.wrong();
-        assert_eq!(heard.refusal(), (403, "wrong passphrase"));
+        assert_eq!(heard.refusal(), (422, "wrong passphrase"));
         assert_eq!(heard.header("Retry-After"), None);
     }
     for (round, wait) in [60, 120, 240, 480, 900, 900].into_iter().enumerate() {
         let heard = desk.wrong();
-        assert_eq!(heard.refusal(), (403, "wrong passphrase"));
+        assert_eq!(heard.refusal(), (422, "wrong passphrase"));
         assert_eq!(heard.header("Retry-After"), Some(&*wait.to_string()));
         // The sixth is not judged, even right.
         desk.steady.fetch_add(wait - 30, SeqCst);
@@ -503,7 +550,7 @@ fn wrong_passphrases_sent_together_count_one_by_one() {
             .collect();
         tries.into_iter().map(|t| t.join().unwrap()).collect()
     });
-    assert_eq!(heard.iter().filter(|s| **s == 403).count(), 5);
+    assert_eq!(heard.iter().filter(|s| **s == 422).count(), 5);
     assert_eq!(desk.judged(), 5);
 }
 
@@ -545,6 +592,11 @@ fn news_arrive_when_they_come() {
     let none = String::from_utf8(desk.news(Some(&token), 3)).unwrap();
     let heard = desk.say(none.replacen("Agora-Mark: 3\r\n", "", 1).as_bytes());
     assert_eq!(heard.refusal(), (400, "no mark"));
+    // A page that is not linked yet does not wait.
+    let desk = desk_with(Limits { news: 2 * ENOUGH, ..LIMITS }, |_| {});
+    let now = desk.call("/api/news", Some(&desk.unlock()), "Agora-Wait: no\r\nAgora-Mark: 3\r\n");
+    let heard = desk.say(format!("{now}Content-Length: 0\r\n\r\n").as_bytes());
+    assert_eq!((heard.status, heard.header("Agora-Mark")), (200, Some("3")));
 }
 
 #[test]
@@ -658,6 +710,93 @@ fn another_account_hears_nothing_and_tries_no_passphrase() {
         assert!(hear(&desk.send(&desk.request("unlock", None, b"another one"))).is_none());
     }
     assert_eq!(desk.judged(), 0);
+}
+
+/// A line of the table of the kernel, for a socket of this machine.
+#[cfg(target_os = "linux")]
+fn line(from: u16, to: u16, state: &str, account: u32) -> String {
+    let here = u32::from_ne_bytes([127, 0, 0, 1]);
+    format!(
+        "   0: {here:08X}:{from:04X} {here:08X}:{to:04X} {state} 00000000:00000000 00:00000000 \
+         00000000 {account} 0 1\n"
+    )
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn only_a_connected_socket_tells_its_account() {
+    let peer = (Ipv4Addr::LOCALHOST, 5000).into();
+    let read = |table: &str| peer::account(table.as_bytes(), peer, 80).unwrap();
+    // The other end, another port, and one that tries to connect from the same port.
+    let others = ["header\n".into(), line(80, 5000, "01", 1), line(5001, 80, "01", 2)].concat();
+    let trying = line(5000, 80, "02", 3);
+    assert_eq!(read(&format!("{others}{trying}")), None);
+    assert_eq!(read(&format!("{others}{trying}{}", line(5000, 80, "01", 4))), Some(4));
+    let long = line(5000, 80, "01", 5).replace(": ", ": 0000000000000000FFFF0000");
+    assert_eq!(read(&long), Some(5));
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn a_reset_connection_does_not_pass_for_the_next_one_of_its_port() {
+    use nix::sys::socket::{
+        AddressFamily, SockFlag, SockType, SockaddrIn, bind, connect, setsockopt, socket, sockopt,
+    };
+    use std::os::fd::AsRawFd;
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let here = listener.local_addr().unwrap();
+    let from = |port: u16| {
+        let kind = SockType::Stream;
+        let socket = socket(AddressFamily::Inet, kind, SockFlag::empty(), None).unwrap();
+        setsockopt(&socket, sockopt::ReuseAddr, &true).unwrap();
+        // Closing it resets the connection.
+        let now = nix::libc::linger { l_onoff: 1, l_linger: 0 };
+        setsockopt(&socket, sockopt::Linger, &now).unwrap();
+        bind(socket.as_raw_fd(), &SockaddrIn::new(127, 0, 0, 1, port)).unwrap();
+        connect(socket.as_raw_fd(), &SockaddrIn::new(127, 0, 0, 1, here.port())).unwrap();
+        TcpStream::from(socket)
+    };
+    let first = from(0);
+    let port = first.local_addr().unwrap().port();
+    drop(first);
+    let second = from(port);
+    let owner = fs::metadata("/proc/self").unwrap().uid();
+    let ours = || {
+        let (stream, peer) = listener.accept().unwrap();
+        assert_eq!(peer.port(), port);
+        peer::is_ours(&stream, peer, here.port(), owner).unwrap()
+    };
+    assert!(!ours(), "the first one is gone");
+    assert!(ours(), "the second one is there");
+    drop(second);
+}
+
+#[test]
+fn a_failure_that_passes_does_not_end_the_page() {
+    let limits = Limits { rest: Duration::from_millis(1), ..LIMITS };
+    let clock: Clock = Box::new(Moment::now);
+    let fake = Fake::default();
+    let server = Server::new(limits, clock, 0, 0, &fake, &fake);
+    // A connection, or a failure when there is none.
+    let run = |mut comes: Vec<bool>| {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let address = listener.local_addr().unwrap();
+        let mut visitors = vec![];
+        comes.reverse();
+        let error = server.run(|| match comes.pop() {
+            Some(true) => {
+                visitors.push(TcpStream::connect(address).unwrap());
+                visitors.last().unwrap().shutdown(std::net::Shutdown::Write).unwrap();
+                listener.accept().map(|(stream, _)| Some(stream))
+            }
+            Some(false) => Err(io::Error::other("it passes")),
+            None => Err(io::Error::other("it lasts")),
+        });
+        error.to_string()
+    };
+    let passing = [vec![false; 49], vec![true]].concat();
+    assert_eq!(run([passing.clone(), passing].concat()), "it lasts");
+    assert_eq!(run(vec![false; 50]), "it passes");
 }
 
 /// The address that a launch opens in the browser, if it opens one.

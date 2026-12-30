@@ -6,6 +6,8 @@ const TEXTS = {
     linking: "Connexion…",
     linked: "Relié",
     cut: "Coupé",
+    busy: "Trop de connexions. La page réessaie.",
+    trouble: (why) => `Agora signale un problème : ${why}`,
     close: "Fermer la séance",
     menu: "Menu",
     open: "La page est ouverte",
@@ -15,6 +17,7 @@ const TEXTS = {
     hint: "Celle que tu as choisie sur cet ordinateur.",
     unlock: "Ouvrir",
     opening: "Ouverture…",
+    left: "La séance n’est peut-être pas fermée. Réessaie.",
     ended: "La séance est fermée. Donne ta phrase pour continuer.",
     wrong: "Ce n’est pas la bonne phrase.",
     wait: (time) => `Trop d’erreurs. Réessaie dans ${time}.`,
@@ -27,6 +30,8 @@ const TEXTS = {
     linking: "Connecting…",
     linked: "Connected",
     cut: "Cut off",
+    busy: "Too many connections. The page tries again.",
+    trouble: (why) => `Agora reports a problem: ${why}`,
     close: "Close the session",
     menu: "Menu",
     open: "The page is open",
@@ -36,6 +41,7 @@ const TEXTS = {
     hint: "The one you chose on this computer.",
     unlock: "Open",
     opening: "Opening…",
+    left: "The session may still be open. Try again.",
     ended: "The session is closed. Give your passphrase to go on.",
     wrong: "This is not the right passphrase.",
     wait: (time) => `Too many errors. Try again in ${time}.`,
@@ -52,7 +58,8 @@ const at = (id) => document.getElementById(id);
 /** How long the page rests before it asks again, when it has no session or no answer. */
 const REST = 3000;
 
-// The token lives as long as the tab. It goes in a header, never in an address or a cookie.
+// The token stays in the tab, and a browser may give it back to a tab that it opens again. It goes
+// in a header, never in an address or a cookie.
 let token = sessionStorage.getItem("session");
 let mark = "0";
 let wake = () => {};
@@ -63,11 +70,20 @@ function call(route, headers, body) {
   return fetch(route, { method: "POST", headers, body });
 }
 
-function show(state) {
+function show(state, words = text[state]) {
   const link = at("link");
-  if (link.dataset.state === state) return;
+  if (link.textContent === words) return;
   link.dataset.state = state;
-  link.textContent = text[state];
+  link.classList.toggle("wrong", !["linking", "linked"].includes(state));
+  link.textContent = words;
+}
+
+/** Shows what an answer says of the program. It is linked when it answers what it was asked, or
+ * that the session is over. */
+function judge(answer, why) {
+  if (answer.ok || answer.status === 401) show("linked");
+  else if (answer.status === 503) show("busy");
+  else show("trouble", text.trouble(why));
 }
 
 function say(words) {
@@ -82,6 +98,7 @@ function turn(words = "") {
   at("lock").hidden = open;
   document.title = `${open ? text.open : text.locked} · Agora`;
   say(words);
+  at("left").textContent = "";
   at(open ? "title" : "phrase").focus();
 }
 
@@ -108,16 +125,18 @@ async function unlock(event) {
     // The same letters can be typed as different bytes: NFC gives them one form.
     const answer = await call("/api/do", { "Agora-Do": "unlock" }, phrase.value.normalize("NFC"));
     const said = await answer.text();
-    show("linked");
+    const wrong = answer.status === 422;
     const wait = answer.headers.get("Retry-After");
     if (answer.ok) {
       token = said;
       sessionStorage.setItem("session", token);
     } else if (wait !== null) {
       words = text.wait(time(Number(wait)));
-      if (answer.status === 403) words = `${text.wrong} ${words}`;
+      if (wrong) words = `${text.wrong} ${words}`;
+    } else if (wrong) {
+      words = text.wrong;
     } else {
-      words = answer.status === 403 ? text.wrong : text.failed(said);
+      words = answer.status === 503 ? text.busy : text.failed(said);
     }
   } catch {
     show("cut");
@@ -131,15 +150,20 @@ async function unlock(event) {
 }
 
 async function close() {
-  // The page forgets the token even when nobody answers: then the program is gone, and the
-  // session with it.
-  const left = call("/api/do", { "Agora-Do": "close" }, "");
-  forget();
+  // Until the program says that the session is over, a copy of the token may still open it.
+  const used = token;
+  at("left").textContent = "";
   try {
-    await left;
+    const answer = await call("/api/do", { "Agora-Do": "close" }, "");
+    judge(answer, await answer.text());
+    if (answer.ok || answer.status === 401) {
+      if (token === used) forget();
+      return;
+    }
   } catch {
     show("cut");
   }
+  at("left").textContent = text.left;
 }
 
 /** Waits for news, again and again. It is also how the page knows that it is linked. */
@@ -148,9 +172,11 @@ async function listen() {
     const used = token;
     let rest = true;
     try {
-      const answer = await call("/api/news", { "Agora-Mark": mark }, "");
-      await answer.arrayBuffer();
-      show("linked");
+      // An answer comes with the news: until the page is linked, it does not wait for them.
+      const headers = { "Agora-Mark": mark };
+      if (at("link").dataset.state !== "linked") headers["Agora-Wait"] = "no";
+      const answer = await call("/api/news", headers, "");
+      judge(answer, await answer.text());
       if (answer.ok) {
         mark = answer.headers.get("Agora-Mark");
         rest = false;

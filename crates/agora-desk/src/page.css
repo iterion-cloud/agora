@@ -60,8 +60,8 @@ header {
   border-radius: 50%;
 }
 #link[data-state="linked"]::before { border-color: var(--act); background: var(--act); }
-#link[data-state="cut"] { color: var(--wrong); }
-#link[data-state="cut"]::before { border-color: var(--wrong); }
+#link.wrong { color: var(--wrong); overflow-wrap: anywhere; }
+#link.wrong::before { border-color: var(--wrong); }
 
 button {
   min-height: 2.75rem;
@@ -96,7 +96,8 @@ input {
   font: inherit;
 }
 input[aria-invalid="true"] { border-color: var(--wrong); }
-#said { min-height: 1.5rem; color: var(--wrong); overflow-wrap: anywhere; }
+#said, #left { color: var(--wrong); overflow-wrap: anywhere; }
+#said { min-height: 1.5rem; }
 
 #room { padding: 2rem 1.25rem; }
 #room main { display: grid; gap: 0.5rem; max-width: 42rem; margin: 0 auto; }

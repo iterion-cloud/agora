@@ -7,10 +7,16 @@ use std::{
 use zeroize::Zeroizing;
 
 /// The largest head of a request.
-pub const HEAD: usize = 16 * 1024;
+///
+/// A browser sends the cookies of every port of `127.0.0.1` here too, and what other programs left
+/// must not close the page.
+pub const HEAD: usize = 256 * 1024;
 /// The largest body of a request.
 pub const BODY: usize = 256 * 1024;
-const HEADERS: usize = 64;
+/// The cookies come in one of them.
+pub const HEADERS: usize = 64;
+/// How much is read at once.
+const PART: usize = 16 * 1024;
 
 /// On every answer. The policy also refuses to turn a text into HTML.
 const ALWAYS: &str = "Cache-Control: no-store\r\n\
@@ -99,7 +105,7 @@ impl Connection {
         loop {
             // The end is looked for in what is new, and in the three bytes before.
             let from = bytes.len().saturating_sub(3);
-            let room = HEAD - bytes.len();
+            let room = (HEAD - bytes.len()).min(PART);
             match self.more(&mut bytes, room) {
                 // A browser opens connections that it does not use: those end without a word.
                 Err(_) if bytes.is_empty() => return Err(Stop::Gone),
@@ -123,7 +129,7 @@ impl Connection {
         let mut body = Zeroizing::new(Vec::with_capacity(length));
         body.extend_from_slice(start);
         while body.len() < length {
-            let left = (length - body.len()).min(HEAD);
+            let left = (length - body.len()).min(PART);
             self.more(&mut body, left)?;
         }
         Ok(body)
@@ -152,8 +158,8 @@ impl Connection {
         }
         self.stream.shutdown(Shutdown::Write)?;
         // Closing on a request that was not read to its end would destroy the answer on its way.
-        let mut rest = Zeroizing::new(Vec::with_capacity(HEAD));
-        while self.more(&mut rest, HEAD).is_ok() {
+        let mut rest = Zeroizing::new(Vec::with_capacity(PART));
+        while self.more(&mut rest, PART).is_ok() {
             rest.clear();
         }
         Ok(())
