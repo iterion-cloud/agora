@@ -134,6 +134,8 @@ fn later(say: Say) -> Told {
     Told(say, true)
 }
 
+const LEFT: &str = "a device that this one let in reads nothing: an administrator has to take it out, \
+                    then it can be invited again";
 const LESS: &str = "the relay shows less of the directory than this device has read";
 const LOST: &str = "this program lost its way in this channel";
 const MISSED: &str =
@@ -175,6 +177,8 @@ pub struct Keeper<'a> {
     doubts: bool,
     /// The desk had the last turn send nothing.
     held: bool,
+    /// It let a device in that will have no welcome, and may not take it out.
+    left: bool,
     /// Who wrote after a change that this device does not have.
     ahead: BTreeSet<DeviceId>,
 }
@@ -194,6 +198,7 @@ impl<'a> Keeper<'a> {
             misplaced: None,
             doubts: false,
             held: false,
+            left: false,
             ahead: BTreeSet::new(),
         }
     }
@@ -396,14 +401,19 @@ impl<'a> Keeper<'a> {
         let (mut wait, mut more) = (REREAD, progress == Progress::More);
         if line.is_none() && shut_out.is_none() {
             self.due = None;
-            if client.waiting_change()?.is_none()
-                && let Some(device) = client.unwelcomed()?.first()
-            {
-                match client.remove(&id, snapshot, device) {
-                    // A device of an administrator does it, once this one asks.
-                    Ok(_) | Err(Error::Group(group::Error::Rejected(_))) => (),
-                    Err(other) => return Err(other.into()),
+            if client.waiting_change()?.is_none() {
+                self.left = false;
+                for device in client.unwelcomed()? {
+                    match client.remove(&id, snapshot, &device) {
+                        Ok(_) => {
+                            self.left = false;
+                            break;
+                        }
+                        Err(Error::Group(group::Error::Rejected(_))) => self.left = true,
+                        Err(other) => return Err(other.into()),
+                    }
                 }
+                self.stand(desk, self.standing())?;
             }
             self.held = false;
             match self.obey(desk, &ledger)? {
@@ -431,7 +441,13 @@ impl<'a> Keeper<'a> {
     }
 
     fn standing(&self) -> Standing {
-        if self.ahead.len() > 1 { Standing::Paused(MISSED.to_owned()) } else { Standing::Follows }
+        if self.ahead.len() > 1 {
+            Standing::Paused(MISSED.to_owned())
+        } else if self.left {
+            Standing::Paused(LEFT.to_owned())
+        } else {
+            Standing::Follows
+        }
     }
 
     /// Settle what the relay has, up to its end or to the ceiling of one turn.

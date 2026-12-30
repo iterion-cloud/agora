@@ -163,8 +163,9 @@ badly. The rest is told at once.
   The [message identifier](message.md) tells readers that it is the same one.
 - **`Keeper::invite` lets devices in.** The turns that follow post the change and its welcome. When
   one of them is revoked first, that welcome does not leave: the keeper takes the others out again,
-  since they can read nothing. **Call it again with the same list until it answers nothing.** Nobody
-  calls it yet: whom to let in is for the [policy](policy.md) and the owner.
+  since they can read nothing, or tells the owner when only an administrator may. **Call it again with
+  the same list until it answers nothing.** Nobody calls it yet: whom to let in is for the
+  [policy](policy.md) and the owner.
 - **A member whose welcome never came is not taken out by itself**: it may only have asked between the
   change and its welcome. See [letting others in](client.md#letting-others-in).
 - When several members write after a change that this device does not have, it says so and goes on. An

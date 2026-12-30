@@ -774,6 +774,32 @@ fn a_welcome_that_may_not_leave_is_made_again_for_the_others() {
     assert!(carol.keeper.is_some() && agent.keeper.is_none());
 }
 
+/// Bob is no administrator: he lets devices in, and may not take them out.
+#[test]
+fn a_member_that_reads_nothing_is_told_to_the_owner() {
+    let crowd = Crowd::new();
+    let [a, b] = homes(&crowd);
+    let others = [AGENT, CAROL].map(|who| Home::new(&crowd, who, &a.place.log));
+    let (mut alice, mut bob) = (inside(&crowd.g, &a), inside(&crowd.g, &b));
+    let [agent, carol] = others.each_ref().map(|home| Player::outside(&crowd.g, home));
+    bob.settle();
+    let to = [agent.device(), carol.device()].map(Clone::clone);
+    bob.keeper.as_mut().unwrap().invite(&bob.way, &to).unwrap().unwrap();
+    bob.turn();
+    revoke(&crowd.g, agent.device());
+    (0..5).for_each(|_| _ = bob.later());
+    assert!(bob.why().starts_with("a device that this one let in reads nothing"));
+    // The channel goes on.
+    bob.desk.say("one");
+    assert_eq!(bob.settle(), Next::Wait(REREAD));
+    assert!(bob.desk.book().is_done());
+    let id = alice.id();
+    by_hand(&mut alice, |client, at| client.remove(&id, at, carol.device()).unwrap());
+    alice.settle();
+    bob.settle();
+    assert!(follows(&bob), "{:?}", bob.standing());
+}
+
 /// Between two turns, without a word to the relay.
 #[test]
 fn the_desk_is_asked_again_with_time() {
