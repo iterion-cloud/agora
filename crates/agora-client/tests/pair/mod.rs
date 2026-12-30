@@ -133,7 +133,7 @@ pub fn another_directory(g: &Grown, tip: &Ledger) -> Ledger {
     let mut ledger = Ledger::new(*g.ledger.organisation(), g.log.clone());
     for mut line in g.world.page(&g.member.id, &g.log, 0).unwrap() {
         if line.number == Grown::point(tip).number {
-            line.time = 1.try_into().unwrap();
+            line.time = 1_u64.try_into().unwrap();
         }
         _ = ledger.read(&line, &AwsLc);
     }
