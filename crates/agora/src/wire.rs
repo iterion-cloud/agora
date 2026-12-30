@@ -24,6 +24,9 @@ pub(crate) const HAND_OVER: Duration = Duration::from_secs(5);
 /// How long the daemon keeps a watch waiting before it says that nothing came.
 pub(crate) const WAIT: Duration = Duration::from_secs(20);
 
+/// How long the daemon looks for more, for a watch that has printed something.
+pub(crate) const REST: Duration = Duration::from_millis(200);
+
 /// What a program says on the same connection once it has the letter, or once it printed the
 /// event. Nothing comes when the call was cancelled, or when the program ended.
 pub(crate) const GOT: &str = "got";
@@ -56,6 +59,9 @@ pub(crate) struct Next {
     pub session: Option<Session>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub after: Option<Number>,
+    /// The watch ends once nothing more waits.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub rest: bool,
 }
 
 #[derive(Serialize, Deserialize)]

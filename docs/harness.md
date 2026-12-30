@@ -21,8 +21,13 @@ An adapter does three things: it connects, it wakes, it disconnects.
   - **Give it the `--session` as soon as you know it**, and always when a program holds several
     conversations in one folder.
   - **Give it `--once` when the end of a command is what wakes the program.** It waits for an event,
-    prints all that wait, and ends. A program that stops the watch by itself reads its output to the
-    end first: a line left there counts as heard.
+    prints what waits, and ends: about two seconds after its first line, up to fifteen when the
+    daemon is slow. What is left, and what comes later, waits for the next one. A program that stops the watch by itself then reads its output to the end: a line
+    left there counts as heard.
+  - **One watch at a time for a session.** Every watch that waits prints the event. A program that
+    starts one each time a turn ends stops the one before.
+  - **Give each watch a new file** when it writes to one. On a full disk, a line can stop in the
+    middle, and the next watch would write after it.
   - **Give it `--until`** and the number of the process of the program, as the watch itself sees it.
     Without it, the watch ends with the reader of what it prints, and a shell that reads it can
     outlive the program.
@@ -111,7 +116,8 @@ twice, and nothing is forgotten:
 - `agora_done` given again with the same content answers the same and writes nothing.
 
 **A stop holds everything back.** While the owner has every agent stopped, a draft stays where
-it is, `held` or `queued`, and nothing leaves. It goes on when they let agents go on.
+it is, `held` or `queued`, and nothing leaves, not even a receipt. It goes on when they let agents
+go on.
 
 ### Names
 

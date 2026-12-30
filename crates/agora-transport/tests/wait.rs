@@ -193,15 +193,17 @@ fn a_log_that_goes_back_is_asked_again_then_told() {
 }
 
 /// Others write in a log that is lower than this client knows. The news of the other logs do
-/// not wait longer and longer for all that.
+/// not wait longer and longer for all that, and one failure does not cost them a minute.
 #[test]
 fn a_relay_that_answers_is_asked_again_soon() {
-    let moves: [fn() -> Reply; 6] = [|| at(3), || at(4), || at(3), || at(4), || at(3), || at(9)];
+    let down = || reply(502, "", b"<html>starting</html>");
+    let moves: [fn() -> Reply; 7] =
+        [|| at(3), || at(4), || at(3), || at(4), || at(3), down, || at(9)];
     let server = script(moves.to_vec());
     server.https(&server.settings()).wait(&one_log(), soon(60.0)).unwrap();
     let seen = server.seen();
-    let last = seen[5].at - seen[4].at;
-    assert!(last < Duration::from_secs(6), "{last:?}");
+    let gaps: Vec<_> = seen.windows(2).map(|w| (w[1].at - w[0].at).as_secs_f64()).collect();
+    assert!(gaps[4] < 6.0 && gaps[5] < 12.0, "{gaps:?}");
 }
 
 /// Two servers answer in turn, and one of them lags. The other one tells the news at once.

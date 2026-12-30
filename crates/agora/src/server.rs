@@ -4,7 +4,8 @@ use crate::{
     peer,
     say::say,
     wire::{
-        self, ANSWER_BYTES, Ask, GOT, HAND_OVER, NEXT, Next, REQUEST_BYTES, Reply, Version, WAIT,
+        self, ANSWER_BYTES, Ask, GOT, HAND_OVER, NEXT, Next, REQUEST_BYTES, REST, Reply, Version,
+        WAIT,
     },
 };
 use agora_contract::{
@@ -251,7 +252,8 @@ fn answer(stream: &UnixStream, service: &impl Service, held: &mut Option<Held>) 
         "agora_done" => tool(given, |r| service.done(caller, r)),
         NEXT => match relay::read::<Next>(given.get().as_bytes()) {
             Ok(next) => {
-                let heard = service.next(caller, next.session.as_ref(), next.after, WAIT);
+                let wait = if next.rest { REST } else { WAIT };
+                let heard = service.next(caller, next.session.as_ref(), next.after, wait);
                 if let Ok(Heard { position, event: Some(_) }) = &heard {
                     *held = Some(Held::Event(caller.clone(), next.session, *position));
                 }

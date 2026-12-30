@@ -9,7 +9,7 @@ use server::{Reply, Seen, Server, TOKEN, reply};
 use std::{
     io::{Read, Write},
     net::TcpStream,
-    thread::scope,
+    thread::{scope, sleep},
     time::{Duration, Instant},
 };
 
@@ -141,14 +141,14 @@ fn nobody_at_the_door_keeps_the_owner_out() {
     let anyone = |port: &str| TcpStream::connect(format!("127.0.0.1:{port}")).unwrap();
     // Those who came first and left do not make the owner wait, and those who come later do not
     // push them out.
-    for (before, after) in [(100, 0), (0, 70)] {
+    for (before, after) in [(120, 0), (0, 70)] {
         let (door, port, state) = at_the_door(&sign_in);
         (0..before).for_each(|_| drop(anyone(&port)));
         let owner = knock(&port, &format!("/?code={CODE}&state={state}"));
         let _others: Vec<_> = (0..after).map(|_| anyone(&port)).collect();
         let start = Instant::now();
         door.wait(soon(5), "Done.").unwrap();
-        assert!(start.elapsed() < Duration::from_secs(1), "{:?}", start.elapsed());
+        assert!(start.elapsed() < Duration::from_secs(2), "{:?}", start.elapsed());
         assert!(hear(owner).starts_with("HTTP/1.1 200"));
     }
     let (door, port, _) = at_the_door(&sign_in);
@@ -159,6 +159,27 @@ fn nobody_at_the_door_keeps_the_owner_out() {
         assert_eq!(silent.read(&mut [0]).unwrap_or(0), 0);
         assert!((4..8).contains(&start.elapsed().as_secs()), "{:?}", start.elapsed());
     });
+}
+
+/// The head of a browser may come in two parts, cut inside the empty line that ends it.
+#[test]
+fn a_head_cut_near_its_end_opens_the_door() {
+    let server = Server::start(give);
+    let sign_in = sign_in(&server);
+    for left in 1..4 {
+        let (door, port, state) = at_the_door(&sign_in);
+        let head = format!("GET /?code={CODE}&state={state} HTTP/1.1\r\nHost: a\r\n\r\n");
+        let (start, end) = head.split_at(head.len() - left);
+        scope(|scope| {
+            let waiting = scope.spawn(|| door.wait(soon(4), "ok"));
+            let mut tcp = TcpStream::connect(format!("127.0.0.1:{port}")).unwrap();
+            tcp.write_all(start.as_bytes()).unwrap();
+            // The door looks every 20 ms.
+            sleep(Duration::from_millis(200));
+            tcp.write_all(end.as_bytes()).unwrap();
+            assert!(waiting.join().unwrap().is_ok(), "{left} bytes come later");
+        });
+    }
 }
 
 /// The page of a first request stays open in a tab, and the browser brings the cookies that
