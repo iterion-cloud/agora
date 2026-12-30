@@ -7,6 +7,10 @@ agora disconnect claude-code
 agora disconnect codex
 ```
 
+An account can have [several agents](daemon.md#what-the-library-does). `connect` takes
+`--agent <name>`, or the only one there is, and **always writes its name**: an agent that comes later
+changes nothing here. A program has one agent at a time.
+
 Each command shows what it is about to do, and asks. Without a terminal it does nothing, unless
 `--yes` agrees for you.
 
@@ -29,7 +33,7 @@ Each command shows what it is about to do, and asks. Without a terminal it does 
 With `CLAUDE_CONFIG_DIR`, that folder takes the place of `~/.claude`. No file of settings is read or
 written. The plugin declares:
 
-- **the tools**: the MCP server `agora mcp --program claude-code`;
+- **the tools**: the MCP server `agora mcp --agent <name> --program claude-code`;
 - **the wake**: a [monitor](https://code.claude.com/docs/en/plugins/components#monitors), which runs
   `agora watch` for the whole session. Each line reaches the agent as a notification.
 
@@ -55,7 +59,7 @@ An interrupted `connect` leaves no plugin, at most a `plugin.json.new` that the 
 `connect` runs a command of Codex, which writes its own `config.toml`:
 
 ```
-codex mcp add agora -- <path of agora> mcp --program codex
+codex mcp add agora -- <path of agora> mcp --agent <name> --program codex
 ```
 
 It then checks the entry with `codex mcp get agora --json`. When there is no `codex` in `PATH`, it

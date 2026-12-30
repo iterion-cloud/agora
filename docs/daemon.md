@@ -7,7 +7,7 @@ in [`agora.harness/0`](harness.md).
 The daemon implements `Service`, and serves it:
 
 ```rust
-let server = Server::open(&agora::link::socket()?)?;
+let server = Server::open(&agora::link::socket(&name)?)?;
 let error = server.run(&service);
 ```
 
@@ -16,8 +16,13 @@ says that it has what it was given. `crates/agora/tests/fake` holds a service wi
 
 ## What the library does
 
-- **The socket is `~/.local/state/agora/daemon.sock`**, from the home directory alone: programs
-  hand few variables to the servers they start. `open` makes its folder, closed to other accounts,
+- **An account can have several agents, each with its daemon and its folder**:
+  `~/.local/state/agora/<name>/`, with `daemon.sock` in it. The name is a `Nickname` of the contract,
+  the one its owner calls it by, so it cannot lead to another folder. A program says which one with
+  `--agent`. Without it, the only folder there counts, whether its daemon runs or not; between
+  several, `agora` names them and does nothing.
+- **That path comes from the home directory alone**: programs hand few variables to the servers they
+  start. `open` makes the folder of the agent, closed to other accounts,
   and refuses one that is open to them. It holds a lock on that folder, so one daemon listens at a
   time, and it replaces the socket of a daemon that ended. **A folder that is moved takes its lock
   along**: the store of the daemon needs a lock of its own.
@@ -116,7 +121,7 @@ hear.** These rules come with the daemon, in the change that also runs them.
 ## What this does not do
 
 - **A program of the same account can go around it**: start `agora mcp` in another folder, give
-  another `--program`, or speak on the socket itself. See
+  another `--program` or `--agent`, or speak on the socket itself. See
   [what a configuration does not do](config.md#what-this-does-not-do).
 - A program that changes folder after it started `agora mcp` is still known by the first one.
 - On macOS, the account and the folder come from other calls of the system. That code compiles,

@@ -2,12 +2,12 @@
 
 use agora::{
     connect::{self, HARNESSES},
-    link::{Link, socket},
+    link::{Link, only_agent, socket},
     mcp,
     say::say_last,
     watch::{End, PATIENCE, Watch},
 };
-use agora_contract::ids::{Program, Session};
+use agora_contract::ids::{Nickname, Program, Session};
 use nix::{
     errno::Errno,
     poll::{PollFd, PollFlags, PollTimeout, poll},
@@ -24,9 +24,10 @@ use std::{
 };
 
 const USAGE: &str = "\
-usage: agora mcp [--program <name>]
-       agora watch [--session <session>] [--once] [--json] [--program <name>] [--until <pid>]
-       agora connect <harness> [--yes]
+usage: agora mcp [--agent <name>] [--program <name>]
+       agora watch [--agent <name>] [--session <session>] [--once] [--json]
+                   [--program <name>] [--until <pid>]
+       agora connect <harness> [--agent <name>] [--yes]
        agora disconnect <harness> [--yes]
 
   mcp        the tools of Agora, as an MCP server on the standard input and output
@@ -36,6 +37,7 @@ usage: agora mcp [--program <name>]
              what it writes, and asks
   disconnect takes away what connect added
 
+  --agent    which agent of this account; not needed when there is only one
   --program  the program that runs the agent, as its adapter calls it: claude-code
   --session  the identifier that agora_join gave
   --once     prints what waits as soon as there is something, then ends
@@ -45,6 +47,7 @@ usage: agora mcp [--program <name>]
 
 #[derive(Default)]
 struct Options {
+    agent: Option<Nickname>,
     program: Option<Program>,
     session: Option<Session>,
     json: bool,
@@ -58,6 +61,7 @@ fn options(watch: bool, mut args: impl Iterator<Item = String>) -> Result<Option
         let mut value = || args.next().ok_or_else(|| format!("{arg} needs a value"));
         let shape = |e| format!("{arg}: {e}");
         match arg.as_str() {
+            "--agent" => options.agent = Some(Nickname::try_from(value()?).map_err(shape)?),
             "--program" => options.program = Some(Program::try_from(value()?).map_err(shape)?),
             "--session" if watch => {
                 options.session = Some(Session::try_from(value()?).map_err(shape)?);
@@ -72,6 +76,27 @@ fn options(watch: bool, mut args: impl Iterator<Item = String>) -> Result<Option
         }
     }
     Ok(options)
+}
+
+/// The harness, the agent, and whether the owner agrees already.
+fn to_connect(
+    connects: bool,
+    mut args: impl Iterator<Item = String>,
+) -> Result<(String, Option<Nickname>, bool), String> {
+    let (mut harness, mut agent, mut yes) = (None, None, false);
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--yes" => yes = true,
+            "--agent" if connects => {
+                let name = args.next().ok_or("--agent needs a value")?;
+                agent = Some(Nickname::try_from(name).map_err(|e| format!("--agent: {e}"))?);
+            }
+            name if harness.is_none() && HARNESSES.contains(&name) => harness = Some(arg),
+            _ => return Err(format!("not expected here: {arg}")),
+        }
+    }
+    let harness = harness.ok_or_else(|| format!("which one? {}", HARNESSES.join(", ")))?;
+    Ok((harness, agent, yes))
 }
 
 /// Ends the watch when this process ends. When it writes to a file, no reader leaves.
@@ -114,7 +139,8 @@ fn end_with_the_reader() -> io::Result<()> {
 }
 
 fn run(watch: bool, options: Options) -> Result<(), String> {
-    let path = socket().map_err(|e| e.to_string())?;
+    let agent = options.agent.map_or_else(only_agent, Ok)?;
+    let path = socket(&agent).map_err(|e| e.to_string())?;
     let link = Link { path, program: options.program };
     if !watch {
         return mcp::serve(link, stdin().lock(), stdout()).map_err(|e| e.to_string());
@@ -141,18 +167,15 @@ fn main() -> ExitCode {
         Some("mcp") => false,
         Some("watch") => true,
         Some(command @ ("connect" | "disconnect")) => {
-            let args: Vec<_> = args.collect();
-            let (harness, yes) = match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
-                [harness] => (harness, false),
-                [harness, "--yes"] | ["--yes", harness] => (harness, true),
-                _ => ("", false),
+            let connects = command == "connect";
+            let (harness, agent, yes) = match to_connect(connects, args) {
+                Ok(options) => options,
+                Err(why) => return misused(&why),
             };
-            if !HARNESSES.contains(&harness) {
-                say_last(USAGE);
-                return ExitCode::from(2);
-            }
-            let act = if command == "connect" { connect::connect } else { connect::disconnect };
-            return ended(act(harness, yes));
+            return ended(match connects {
+                true => connect::connect(&harness, agent, yes),
+                false => connect::disconnect(&harness, yes),
+            });
         }
         Some("--help" | "-h") => {
             println!("{USAGE}");
@@ -165,12 +188,14 @@ fn main() -> ExitCode {
     };
     let options = match options(watch, args) {
         Ok(options) => options,
-        Err(why) => {
-            say_last(&format!("agora: {why}\n\n{USAGE}"));
-            return ExitCode::from(2);
-        }
+        Err(why) => return misused(&why),
     };
     ended(run(watch, options))
+}
+
+fn misused(why: &str) -> ExitCode {
+    say_last(&format!("agora: {why}\n\n{USAGE}"));
+    ExitCode::from(2)
 }
 
 fn ended(result: Result<(), String>) -> ExitCode {

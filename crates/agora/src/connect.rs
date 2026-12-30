@@ -1,7 +1,9 @@
 //! `agora connect` and `agora disconnect`: what a program needs to start `agora mcp`, and
 //! `agora watch` when it can be woken. See `docs/connect.md`.
 
-use serde_json::{Value, json};
+use crate::link;
+use agora_contract::ids::Nickname;
+use serde_json::Value;
 use std::{
     env,
     fs::{self, File},
@@ -22,36 +24,53 @@ enum Harness {
     Codex,
 }
 
+/// What the program starts.
+#[derive(PartialEq)]
+struct Target {
+    /// The path of `agora`.
+    agora: String,
+    /// It is always written, so that another agent of the account changes nothing here.
+    agent: String,
+}
+
 /// What the program has under the name `agora`.
 enum Found {
     Nothing,
-    /// What `connect` writes, for the `agora` of this path.
-    Ours(String),
+    /// What `connect` writes for this target.
+    Ours(Target),
     /// Anything else, and what it is.
     Other(String),
 }
 
-pub fn connect(harness: &str, yes: bool) -> Result<(), String> {
-    let (harness, agora) = (Harness::named(harness)?, this_program()?);
-    match harness.look()? {
+pub fn connect(harness: &str, agent: Option<Nickname>, yes: bool) -> Result<(), String> {
+    let harness = Harness::named(harness)?;
+    let target = Target { agent: known(agent)?.into(), agora: this_program()? };
+    let found = harness.look().map_err(|why| match why == NO_CODEX {
+        true => format!("{why}, with this:\n\n{}", codex_lines(&target)),
+        false => why,
+    })?;
+    match found {
         Found::Nothing => {}
-        Found::Ours(there) if there == agora => {
+        Found::Ours(there) if there == target => {
             return show("Already connected. Nothing changes.");
         }
         Found::Ours(there) => {
-            return Err(format!("already connected, with {there}. Disconnect it first."));
+            let Target { agora, agent } = there;
+            return Err(format!(
+                "already connected to {agent}, with {agora}. Disconnect it first."
+            ));
         }
         Found::Other(what) => return Err(format!("{what}. Nothing was written.")),
     }
-    show(&format!("{}\n\n{WARNING}", harness.adding(&agora)))?;
+    show(&format!("{}\n\n{WARNING}", harness.adding(&target)))?;
     agree(yes)?;
     // The person may have taken a while to answer.
     if !matches!(harness.look()?, Found::Nothing) {
         return Err("something else was connected meanwhile. Nothing was written.".into());
     }
-    harness.add(&agora)?;
+    harness.add(&target)?;
     match harness.look()? {
-        Found::Ours(there) if there == agora => show(harness.connected()),
+        Found::Ours(there) if there == target => show(harness.connected()),
         _ => Err("it was written, and is not there as it should be".into()),
     }
 }
@@ -60,18 +79,28 @@ pub fn disconnect(harness: &str, yes: bool) -> Result<(), String> {
     let harness = Harness::named(harness)?;
     let ours = match harness.look()? {
         Found::Nothing => return show("Not connected. Nothing changes."),
-        Found::Ours(agora) => agora,
+        Found::Ours(target) => target,
         Found::Other(what) => return Err(format!("{what}. Nothing was taken away.")),
     };
     show(&harness.removing())?;
     agree(yes)?;
-    if !matches!(harness.look()?, Found::Ours(agora) if agora == ours) {
+    if !matches!(harness.look()?, Found::Ours(target) if target == ours) {
         return Err("it changed meanwhile. Nothing was taken away.".into());
     }
     harness.remove()?;
     match harness.look()? {
         Found::Ours(_) => Err("it is still there".into()),
         _ => show("Disconnected. A session that is open keeps it until it ends."),
+    }
+}
+
+/// A name that was mistyped is not written.
+fn known(agent: Option<Nickname>) -> Result<Nickname, String> {
+    let Some(agent) = agent else { return link::only_agent() };
+    let agents = link::agents().map_err(|e| e.to_string())?;
+    match agents.contains(&agent) {
+        true => Ok(agent),
+        false => Err(format!("no agent {agent} here. This account has: {}", link::list(&agents))),
     }
 }
 
@@ -129,16 +158,17 @@ impl Harness {
         }
     }
 
-    fn adding(&self, agora: &str) -> String {
+    fn adding(&self, target: &Target) -> String {
         match self {
             Self::ClaudeCode(folder) => {
-                format!("Writes {}:\n\n{}", manifest(folder).display(), plugin(agora))
+                format!("Writes {}:\n\n{}", manifest(folder).display(), plugin(target))
             }
             Self::Codex => {
-                let lines = codex_lines(agora);
+                let lines = codex_lines(target);
                 format!(
-                    "Runs: codex mcp add agora -- '{agora}' {}\n\nCodex adds to its own config.toml, in CODEX_HOME or ~/.codex:\n\n{lines}",
-                    CODEX_ARGS.join(" ")
+                    "Runs: codex mcp add agora -- '{}' {}\n\nCodex adds to its own config.toml, in CODEX_HOME or ~/.codex:\n\n{lines}",
+                    target.agora,
+                    codex_args(&target.agent).join(" ")
                 )
             }
         }
@@ -169,11 +199,14 @@ its tools go with it."
         }
     }
 
-    fn add(&self, agora: &str) -> Result<(), String> {
+    fn add(&self, target: &Target) -> Result<(), String> {
         match self {
-            Self::ClaudeCode(folder) => write_plugin(folder, &plugin(agora))
+            Self::ClaudeCode(folder) => write_plugin(folder, &plugin(target))
                 .map_err(|e| format!("{} cannot be written: {e}", manifest(folder).display())),
-            Self::Codex => codex_does(&codex_add(agora)),
+            Self::Codex => {
+                let add = ["mcp", "add", "agora", "--", &target.agora];
+                codex_does(&[&add[..], &codex_args(&target.agent)].concat())
+            }
         }
     }
 
@@ -209,7 +242,7 @@ fn draft(folder: &Path) -> PathBuf {
 }
 
 /// `exec` leaves no shell between Claude Code and the watch, and `$PPID` is what started it.
-fn plugin(agora: &str) -> String {
+fn plugin(Target { agora, agent }: &Target) -> String {
     format!(
         r#"{{
   "name": "agora",
@@ -217,14 +250,14 @@ fn plugin(agora: &str) -> String {
   "mcpServers": {{
     "agora": {{
       "command": "{agora}",
-      "args": ["mcp", "--program", "claude-code"]
+      "args": ["mcp", "--agent", "{agent}", "--program", "claude-code"]
     }}
   }},
   "experimental": {{
     "monitors": [
       {{
         "name": "agora",
-        "command": "exec '{agora}' watch --program claude-code --until \"$PPID\"",
+        "command": "exec '{agora}' watch --agent {agent} --program claude-code --until \"$PPID\"",
         "description": "Messages from Agora"
       }}
     ]
@@ -271,9 +304,12 @@ fn look_at_plugin(folder: &Path) -> Result<Found, String> {
     }
     let text = fs::read(&path).map_err(|e| unreadable(&path, e))?;
     let read: Value = serde_json::from_slice(&text).unwrap_or_default();
-    match read["mcpServers"]["agora"]["command"].as_str() {
-        Some(agora) if plugin(agora).as_bytes() == text => Ok(Found::Ours(agora.into())),
-        _ => other(&path, "is not what agora writes"),
+    let server = &read["mcpServers"]["agora"];
+    let word = |value: &Value| value.as_str().unwrap_or_default().to_owned();
+    let target = Target { agora: word(&server["command"]), agent: word(&server["args"][2]) };
+    match plugin(&target).as_bytes() == text {
+        true => Ok(Found::Ours(target)),
+        false => other(&path, "is not what agora writes"),
     }
 }
 
@@ -305,16 +341,16 @@ fn remove_plugin(folder: &Path) -> io::Result<()> {
 
 // Codex: its own commands write its own file.
 
-const CODEX_ARGS: [&str; 3] = ["mcp", "--program", "codex"];
+const NO_CODEX: &str = "there is no `codex` in PATH. By hand: Codex is connected when its \
+config.toml has [mcp_servers.agora]";
 
-fn codex_add(agora: &str) -> [&str; 8] {
-    let [mcp, program, codex] = CODEX_ARGS;
-    ["mcp", "add", "agora", "--", agora, mcp, program, codex]
+fn codex_args(agent: &str) -> [&str; 5] {
+    ["mcp", "--agent", agent, "--program", "codex"]
 }
 
-fn codex_lines(agora: &str) -> String {
-    let args = CODEX_ARGS.map(|arg| format!("\"{arg}\"")).join(", ");
-    format!("[mcp_servers.agora]\ncommand = \"{agora}\"\nargs = [{args}]")
+fn codex_lines(target: &Target) -> String {
+    let args = codex_args(&target.agent).map(|arg| format!("\"{arg}\"")).join(", ");
+    format!("[mcp_servers.agora]\ncommand = \"{}\"\nargs = [{args}]", target.agora)
 }
 
 fn codex(args: &[&str]) -> Result<Output, String> {
@@ -322,13 +358,7 @@ fn codex(args: &[&str]) -> Result<Output, String> {
     // From `/`, the settings of a project do not pass for those of the person.
     command.args(args).current_dir("/").stdin(Stdio::null());
     command.output().map_err(|e| match e.kind() {
-        ErrorKind::NotFound => {
-            let lines = this_program().map(|agora| codex_lines(&agora));
-            let lines = lines.unwrap_or_else(|why| why);
-            format!(
-                "there is no `codex` in PATH. By hand: Codex is connected when its config.toml has this.\n\n{lines}"
-            )
-        }
+        ErrorKind::NotFound => NO_CODEX.into(),
         _ => format!("codex does not start: {e}"),
     })
 }
@@ -359,7 +389,7 @@ fn look_at_codex() -> Result<Found, String> {
     let entry = serde_json::from_slice(&output.stdout);
     let entry: Value = entry.map_err(|e| format!("`codex {}`: {e}", ask.join(" ")))?;
     Ok(match ours_in_codex(&entry) {
-        Some(agora) => Found::Ours(agora.into()),
+        Some(target) => Found::Ours(target),
         None => Found::Other(
             "Codex has an MCP server named agora that is not what this command adds. See it with `codex mcp get agora`"
                 .into(),
@@ -367,8 +397,8 @@ fn look_at_codex() -> Result<Found, String> {
     })
 }
 
-/// The path of `agora`, when nothing else was set in the entry.
-fn ours_in_codex(entry: &Value) -> Option<&str> {
+/// What it starts, when nothing else was set in the entry.
+fn ours_in_codex(entry: &Value) -> Option<Target> {
     let blank = |value: &Value| match value {
         Value::Null => true,
         Value::Array(items) => items.is_empty(),
@@ -376,6 +406,8 @@ fn ours_in_codex(entry: &Value) -> Option<&str> {
         _ => false,
     };
     let transport = entry["transport"].as_object()?;
+    let agent = transport.get("args")?.get(2)?.as_str()?;
+    let args = codex_args(agent).map(Value::from);
     let plain = entry.as_object()?.iter().all(|(name, value)| match name.as_str() {
         "name" | "transport" => true,
         "enabled" => value == true,
@@ -383,9 +415,9 @@ fn ours_in_codex(entry: &Value) -> Option<&str> {
     }) && transport.iter().all(|(name, value)| match name.as_str() {
         "command" => true,
         "type" => value == "stdio",
-        "args" => *value == json!(CODEX_ARGS),
+        "args" => value.as_array().is_some_and(|given| *given == args),
         _ => blank(value),
     });
     let agora = transport.get("command")?.as_str()?;
-    (plain && transport.contains_key("args")).then_some(agora)
+    plain.then(|| Target { agora: agora.into(), agent: agent.into() })
 }

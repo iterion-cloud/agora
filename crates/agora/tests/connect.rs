@@ -51,11 +51,15 @@ fn manifest(home: &Home) -> PathBuf {
     plugin(home).join(".claude-plugin/plugin.json")
 }
 
-/// Every path under this folder, with what the files hold.
+/// Every path under this folder, with what the files hold, and without the agents.
 fn tree(folder: &Path) -> Vec<(PathBuf, Vec<u8>)> {
     let mut all = vec![];
     for entry in fs::read_dir(folder).unwrap() {
         let path = entry.unwrap().path();
+        if path.ends_with(".local") {
+            // The agents of this account.
+            continue;
+        }
         if path.is_dir() {
             all.push((path.clone(), vec![]));
             all.extend(tree(&path));
@@ -239,6 +243,7 @@ fn a_write_that_is_cut_leaves_no_manifest() {
     let mut cut = Command::new("/bin/sh");
     cut.args(["-c", "ulimit -c 0; ulimit -f 0; exec \"$0\" connect claude-code --yes", AGORA]);
     cut.env_clear().env("HOME", home.path());
+    home.agent("helper");
     let output = run(cut);
     assert_eq!(output.status.code(), None, "{output:?}");
     assert!(plugin(&home).exists(), "it was cut too early");
@@ -340,6 +345,7 @@ fn beside() -> TempDir {
 }
 
 fn at(home: &Home, agora: &Path, path: &Path) -> Command {
+    home.agent("helper");
     let mut command = Command::new(agora);
     command.args(["connect", "claude-code", "--yes"]).env_clear();
     command.env("HOME", home.path()).env("PATH", path);
@@ -386,6 +392,48 @@ fn a_path_that_a_shell_would_read_is_refused() {
     }
 }
 
+/// The two commands of the plugin.
+fn started(home: &Home) -> (Value, String) {
+    let plugin: Value = serde_json::from_slice(&fs::read(manifest(home)).unwrap()).unwrap();
+    let monitor = plugin["experimental"]["monitors"][0]["command"].as_str().unwrap().to_owned();
+    (plugin["mcpServers"]["agora"]["args"].clone(), monitor)
+}
+
+#[test]
+fn a_second_agent_changes_nothing_for_the_first() {
+    let home = Home::new();
+    home.agent("first");
+    // The only one is found, and its name is written all the same.
+    done(home.bare(&["connect", "claude-code", "--yes"]));
+    let once = fs::read(manifest(&home)).unwrap();
+    home.agent("second");
+    let (args, monitor) = started(&home);
+    assert_eq!(args, json!(["mcp", "--agent", "first", "--program", "claude-code"]));
+    assert!(monitor.contains(" watch --agent first --program claude-code "), "{monitor}");
+
+    let said = refused(home.bare(&["connect", "claude-code", "--yes", "--agent", "second"]));
+    assert!(said.contains("already connected to first"), "{said}");
+    assert_eq!(fs::read(manifest(&home)).unwrap(), once);
+    // Taking it away needs no name.
+    done(home.bare(&["disconnect", "claude-code", "--yes"]));
+    done(home.bare(&["connect", "claude-code", "--yes", "--agent", "second"]));
+    assert_eq!(started(&home).0[2], "second");
+}
+
+#[test]
+fn an_agent_that_is_not_here_is_not_written() {
+    let home = Home::new();
+    let said = refused(home.bare(&["connect", "claude-code", "--yes"]));
+    assert!(said.contains("has no agent yet"), "{said}");
+    home.agent("first");
+    home.agent("second");
+    let said = refused(home.bare(&["connect", "claude-code", "--yes"]));
+    assert!(said.contains("--agent: first, second"), "{said}");
+    let said = refused(home.bare(&["connect", "claude-code", "--yes", "--agent", "frist"]));
+    assert!(said.contains("no agent frist here. This account has: first, second"), "{said}");
+    assert_eq!(tree(home.path()), []);
+}
+
 // Codex.
 
 /// Its entry is one line of JSON, in the file `entry` of the home directory.
@@ -398,9 +446,9 @@ case "$*" in
     [ -e "$HOME/entry" ] || { echo "Error: No MCP server named 'agora' found." >&2; exit 1; }
     IFS= read -r entry < "$HOME/entry"
     printf '%s\n' "$entry" ;;
-  "mcp add agora -- "*" mcp --program codex")
+  "mcp add agora -- "*" mcp --agent "*" --program codex")
     [ ! -e "$HOME/deaf" ] || exit 0
-    printf '{"name":"agora","enabled":true,"disabled_reason":null,"transport":{"type":"stdio","command":"%s","args":["mcp","--program","codex"],"env":null,"env_vars":[],"cwd":null},"enabled_tools":null,"disabled_tools":null,"startup_timeout_sec":null,"tool_timeout_sec":null}\n' "$5" > "$HOME/entry" ;;
+    printf '{"name":"agora","enabled":true,"disabled_reason":null,"transport":{"type":"stdio","command":"%s","args":["mcp","--agent","%s","--program","codex"],"env":null,"env_vars":[],"cwd":null},"enabled_tools":null,"disabled_tools":null,"startup_timeout_sec":null,"tool_timeout_sec":null}\n' "$5" "$8" > "$HOME/entry" ;;
   "mcp remove agora")
     [ -e "$HOME/deaf" ] || /bin/rm "$HOME/entry" ;;
   *) echo "error: unexpected argument" >&2; exit 2 ;;
@@ -439,11 +487,15 @@ fn codex_writes_its_own_file() {
     assert_eq!(changes(&home), [""; 0]);
 
     let shown = done(codex(&home, "connect"));
-    assert!(shown.contains(&format!("codex mcp add agora -- '{AGORA}' mcp --program codex")));
+    assert!(
+        shown.contains(&format!(
+            "codex mcp add agora -- '{AGORA}' mcp --agent helper --program codex"
+        ))
+    );
     assert!(shown.contains(&format!("command = \"{AGORA}\"")), "{shown}");
     assert_eq!(shown.matches("goes to the provider of its model").count(), 1);
     assert!(shown.contains("Nothing wakes a session of Codex"), "{shown}");
-    let add = format!("/: mcp add agora -- {AGORA} mcp --program codex");
+    let add = format!("/: mcp add agora -- {AGORA} mcp --agent helper --program codex");
     assert_eq!(changes(&home), [add.as_str()]);
 
     assert_eq!(done(codex(&home, "connect")), "Already connected. Nothing changes.\n");
@@ -522,7 +574,7 @@ fn without_codex_the_lines_are_shown() {
     command.env("PATH", home.path());
     let said = refused(command);
     let lines = format!(
-        "[mcp_servers.agora]\ncommand = \"{AGORA}\"\nargs = [\"mcp\", \"--program\", \"codex\"]"
+        "[mcp_servers.agora]\ncommand = \"{AGORA}\"\nargs = [\"mcp\", \"--agent\", \"helper\", \"--program\", \"codex\"]"
     );
     assert!(said.contains("no `codex` in PATH") && said.contains(&lines), "{said}");
 }
@@ -530,7 +582,12 @@ fn without_codex_the_lines_are_shown() {
 #[test]
 fn another_harness_is_not_guessed() {
     let home = Home::new();
-    for args in [&["connect"][..], &["connect", "sepia"], &["connect", "codex", "--force"]] {
+    for args in [
+        &["connect"][..],
+        &["connect", "sepia"],
+        &["connect", "codex", "--force"],
+        &["disconnect", "codex", "--agent", "helper"],
+    ] {
         assert_eq!(run(home.agora(args)).status.code(), Some(2), "{args:?}");
     }
     assert_eq!(tree(home.path()), []);
