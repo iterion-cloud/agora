@@ -27,6 +27,16 @@ fn capitals(len: usize) -> String {
     drawn(&format!("{CAPITALS}{DIGITS}"), len)
 }
 
+/// The 14 groups of 4 signs of a private key on paper, with this between them.
+fn paper(between: &str) -> String {
+    groups(&drawn("0123456789ABCDEFGHJKMNPQRSTVWXYZ", 56), between)
+}
+
+fn groups(signs: &str, between: &str) -> String {
+    let signs: Vec<char> = signs.chars().collect();
+    signs.chunks(4).map(String::from_iter).collect::<Vec<_>>().join(between)
+}
+
 /// One sample for each rule, and the secret in it.
 fn samples() -> Vec<(&'static str, String, String)> {
     let token = |rule, start: [&str; 2], rest: String| {
@@ -87,6 +97,7 @@ fn samples() -> Vec<(&'static str, String, String)> {
         within("assignment", "Le mot de passe : ", letters(16)),
         within("assignment", "API_KEY=", letters(16)),
         within("random", "it is ", letters(44)),
+        ("paper_code", paper(" "), paper(" ")),
     ]
 }
 
@@ -143,6 +154,19 @@ fn a_password_is_seen_however_it_is_written() {
             assert_eq!(find(&format!("{before}{value}")), Some("assignment"), "{before}{value}");
         }
     }
+}
+
+#[test]
+fn a_key_on_paper_is_seen_however_it_is_copied() {
+    for between in ["-", " ", "", "\n", " - ", "\u{a0}", "\u{2013}"] {
+        for code in [paper(between), paper(between).to_lowercase()] {
+            assert!(find(&code).is_some(), "{code}");
+            assert!(find(&format!("Voici mon code : {code}.")).is_some(), "{code}");
+        }
+    }
+    // What two people read aloud hides nothing.
+    let call = "KXCD-BW7G-HD0B-THT6-WC1F-MEJK-NDTH-2H8H";
+    assert_eq!(find(&format!("On lit {call} tous les deux")), None);
 }
 
 #[test]
@@ -209,6 +233,8 @@ fn honest_text_is_left_alone() {
         format!("kubectl get secret sk-{} -o yaml", hex(48)),
         format!("commit {}", hex(40)),
         format!("md5 {} sha256 {} sha384 {}", hex(32), hex(64), hex(96)),
+        format!("sha256 {} of the key", groups(&hex(64), " ")),
+        "this that with from have been were they will your when what some 2026 time".into(),
         "12345678-1234-1234-1234-123456789abc".into(),
         format!("integrity sha512-{}==", letters(86)),
         "NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin".into(),
@@ -255,6 +281,8 @@ fn a_crafted_text_costs_its_length() {
         "xoxb-1111111111-1111111111-",
         "sk-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa ",
+        "aaaa ",
+        "00zz-",
         "é",
     ];
     for piece in pieces {
