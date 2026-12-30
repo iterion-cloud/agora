@@ -9,7 +9,10 @@ use agora_contract::{
     ids::{ChannelLabel, Number, Program, Session},
 };
 use serde_json::json;
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::atomic::{AtomicU64, Ordering::Relaxed},
+};
 
 const MINUTE: u64 = 60;
 const DAY: u64 = 86_400;
@@ -697,134 +700,140 @@ struct Goes {
 
 #[test]
 fn any_story_follows_the_pages() {
-    for seed in 1..=2000 {
-        let (mut dice, mut pages, mut story) =
-            (Dice(0x9e37_79b9_7f4a_7c15_u64.wrapping_mul(seed) | 1), Pages::default(), vec![]);
-        let mut agent = Agent::new(&[]);
-        let mut watches = BTreeMap::<&str, Goes>::new();
-        let mut last = 0;
-        story.push(format!("seed {seed}"));
-        for _ in 0..80 {
-            let one = NAMES[dice.roll(4) as usize];
-            let place = caller(folder(one), "claude-code");
-            let known = pages.called.contains_key(one);
-            agent.now += 1;
-            let what = match dice.roll(12) {
-                0 => {
-                    agent.mail.join(&session(one), &place, agent.now);
-                    pages.called.insert(one, agent.now);
-                    if pages.stopped {
-                        pages.silent.insert(one);
-                    }
-                    "joins".to_owned()
-                }
-                1 | 2 if known => {
-                    agent.mail.call(&session(one), &place, agent.now).unwrap();
-                    pages.called.insert(one, agent.now);
-                    agent.mail.wake(all, agent.now);
-                    if pages.stopped {
-                        pages.silent.insert(one);
-                        "is told that agents are stopped".to_owned()
-                    } else if dice.chance(2) {
-                        let (list, _) = agent.mail.inbox(&session(one), all, agent.now).unwrap();
-                        for envelope in list {
-                            pages.knows.insert((one, number(envelope.message.as_str())));
-                        }
-                        pages.owed.retain(|(of, _)| *of != one);
-                        pages.silent.remove(one);
-                        "looks at its inbox".to_owned()
-                    } else if let Some(number) = agent.finds(one).first() {
-                        assert!(agent.mail.got(&session(one), &at(1, *number), all, agent.now));
-                        pages.waits.remove(number);
-                        format!("reads {number}")
-                    } else {
-                        "calls".to_owned()
-                    }
-                }
-                3 | 4 => {
-                    last += 1;
-                    let to = dice.chance(2).then_some(one);
-                    agent.mail.arrive(came(last, to, true), agent.now);
-                    pages.waits.insert(last, to);
-                    format!("may read {last}, that names {to:?}")
-                }
-                5 if known => {
-                    last += 1;
-                    agent.mail.tell(declined(one, last));
-                    pages.owed.insert((one, last));
-                    format!("has its draft {last} declined")
-                }
-                6..=8 if known => {
-                    let named =
-                        watches.get(one).map_or_else(|| dice.chance(2), |watch| watch.named);
-                    let watch =
-                        watches.entry(one).or_insert(Goes { named, after: None, printed: vec![] });
-                    let asks = named.then(|| session(one));
-                    let hears = agent.mail.watch(&place, asks.as_ref(), agent.now).unwrap();
-                    let keeps = if named { one } else { pages.last(folder(one)).unwrap() };
-                    assert_eq!(hears.keeps, Some(session(keeps)));
-                    pages.kept.insert(keeps, agent.now);
-                    agent.mail.wake(all, agent.now);
-                    let (heard, position) = agent.hears(&hears, watch.after);
-                    watch.after = Some(position);
-                    let mut lines = BTreeSet::new();
-                    for (position, event) in heard {
-                        if let [number] = messages(std::slice::from_ref(&event))[..] {
-                            assert!(lines.insert(number), "two lines\n{}", story.join("\n"));
-                        }
-                        // The program may end with the line in its hands.
-                        if !dice.chance(4) {
-                            agent.mail.heard(&hears, position);
-                            if name(session_of(&event)) == keeps {
-                                pages.learns(keeps, &event);
-                            }
-                        }
-                        watch.printed.push(event);
-                    }
-                    // It missed nothing of what its agent does not know.
-                    for event in agent.owes(keeps) {
-                        let number = messages(std::slice::from_ref(&event)).pop();
-                        let is_known = number.is_some_and(|n| pages.knows.contains(&(keeps, n)));
-                        let is_said = is_known || watch.printed.contains(&event);
-                        assert!(is_said, "{event:?}\n{}", story.join("\n"));
-                    }
-                    if dice.chance(3) {
-                        watches.remove(one);
-                    }
-                    format!("is watched, named: {named}, keeps {keeps}")
-                }
-                9 if dice.chance(3) => {
-                    pages.stopped = !pages.stopped;
-                    agent.mail.stop(pages.stopped, agent.now);
-                    format!("sees that agents are stopped: {}", pages.stopped)
-                }
-                10 => {
-                    // The daemon was away, and starts from what it stored.
-                    let stored = serde_json::to_vec(&agent.mail).unwrap();
-                    let then = agent.now - 1;
-                    agent.now += [0, 50, 300][dice.roll(3) as usize];
-                    agent.mail = serde_json::from_slice(&stored).unwrap();
-                    agent.mail.start(agent.now);
-                    for one in NAMES
-                        .into_iter()
-                        .filter(|one| pages.is_watched(one, then))
-                        .collect::<Vec<_>>()
-                    {
-                        pages.kept.insert(one, agent.now);
-                    }
-                    "has a daemon that starts again".to_owned()
-                }
-                _ => {
-                    let times = [20, 58, 61, 29 * MINUTE, 31 * MINUTE, DAY, 8 * DAY];
-                    let time = times[dice.roll(7) as usize];
-                    agent.now += time;
-                    format!("lets {time} s pass")
-                }
-            };
-            story.push(format!("{} {one} {what}", agent.now - START));
-            agent.mail.wake(all, agent.now);
-            pages.check(&agent, &story);
+    let next = AtomicU64::new(1);
+    std::thread::scope(|scope| {
+        for _ in 0..8 {
+            scope.spawn(|| {
+                let draw = || Some(next.fetch_add(1, Relaxed)).filter(|seed| *seed <= 2000);
+                std::iter::from_fn(draw).for_each(follow);
+            });
         }
+    });
+}
+fn follow(seed: u64) {
+    let (mut dice, mut pages, mut story) =
+        (Dice(0x9e37_79b9_7f4a_7c15_u64.wrapping_mul(seed) | 1), Pages::default(), vec![]);
+    let mut agent = Agent::new(&[]);
+    let mut watches = BTreeMap::<&str, Goes>::new();
+    let mut last = 0;
+    story.push(format!("seed {seed}"));
+    for _ in 0..80 {
+        let one = NAMES[dice.roll(4) as usize];
+        let place = caller(folder(one), "claude-code");
+        let known = pages.called.contains_key(one);
+        agent.now += 1;
+        let what = match dice.roll(12) {
+            0 => {
+                agent.mail.join(&session(one), &place, agent.now);
+                pages.called.insert(one, agent.now);
+                if pages.stopped {
+                    pages.silent.insert(one);
+                }
+                "joins".to_owned()
+            }
+            1 | 2 if known => {
+                agent.mail.call(&session(one), &place, agent.now).unwrap();
+                pages.called.insert(one, agent.now);
+                agent.mail.wake(all, agent.now);
+                if pages.stopped {
+                    pages.silent.insert(one);
+                    "is told that agents are stopped".to_owned()
+                } else if dice.chance(2) {
+                    let (list, _) = agent.mail.inbox(&session(one), all, agent.now).unwrap();
+                    for envelope in list {
+                        pages.knows.insert((one, number(envelope.message.as_str())));
+                    }
+                    pages.owed.retain(|(of, _)| *of != one);
+                    pages.silent.remove(one);
+                    "looks at its inbox".to_owned()
+                } else if let Some(number) = agent.finds(one).first() {
+                    assert!(agent.mail.got(&session(one), &at(1, *number), all, agent.now));
+                    pages.waits.remove(number);
+                    format!("reads {number}")
+                } else {
+                    "calls".to_owned()
+                }
+            }
+            3 | 4 => {
+                last += 1;
+                let to = dice.chance(2).then_some(one);
+                agent.mail.arrive(came(last, to, true), agent.now);
+                pages.waits.insert(last, to);
+                format!("may read {last}, that names {to:?}")
+            }
+            5 if known => {
+                last += 1;
+                agent.mail.tell(declined(one, last));
+                pages.owed.insert((one, last));
+                format!("has its draft {last} declined")
+            }
+            6..=8 if known => {
+                let named = watches.get(one).map_or_else(|| dice.chance(2), |watch| watch.named);
+                let watch =
+                    watches.entry(one).or_insert(Goes { named, after: None, printed: vec![] });
+                let asks = named.then(|| session(one));
+                let hears = agent.mail.watch(&place, asks.as_ref(), agent.now).unwrap();
+                let keeps = if named { one } else { pages.last(folder(one)).unwrap() };
+                assert_eq!(hears.keeps, Some(session(keeps)));
+                pages.kept.insert(keeps, agent.now);
+                agent.mail.wake(all, agent.now);
+                let (heard, position) = agent.hears(&hears, watch.after);
+                watch.after = Some(position);
+                let mut lines = BTreeSet::new();
+                for (position, event) in heard {
+                    if let [number] = messages(std::slice::from_ref(&event))[..] {
+                        assert!(lines.insert(number), "two lines\n{}", story.join("\n"));
+                    }
+                    // The program may end with the line in its hands.
+                    if !dice.chance(4) {
+                        agent.mail.heard(&hears, position);
+                        if name(session_of(&event)) == keeps {
+                            pages.learns(keeps, &event);
+                        }
+                    }
+                    watch.printed.push(event);
+                }
+                // It missed nothing of what its agent does not know.
+                for event in agent.owes(keeps) {
+                    let number = messages(std::slice::from_ref(&event)).pop();
+                    let is_known = number.is_some_and(|n| pages.knows.contains(&(keeps, n)));
+                    let is_said = is_known || watch.printed.contains(&event);
+                    assert!(is_said, "{event:?}\n{}", story.join("\n"));
+                }
+                if dice.chance(3) {
+                    watches.remove(one);
+                }
+                format!("is watched, named: {named}, keeps {keeps}")
+            }
+            9 if dice.chance(3) => {
+                pages.stopped = !pages.stopped;
+                agent.mail.stop(pages.stopped, agent.now);
+                format!("sees that agents are stopped: {}", pages.stopped)
+            }
+            10 => {
+                // The daemon was away, and starts from what it stored.
+                let stored = serde_json::to_vec(&agent.mail).unwrap();
+                let then = agent.now - 1;
+                agent.now += [0, 50, 300][dice.roll(3) as usize];
+                agent.mail = serde_json::from_slice(&stored).unwrap();
+                agent.mail.start(agent.now);
+                for one in
+                    NAMES.into_iter().filter(|one| pages.is_watched(one, then)).collect::<Vec<_>>()
+                {
+                    pages.kept.insert(one, agent.now);
+                }
+                "has a daemon that starts again".to_owned()
+            }
+            _ => {
+                let times = [20, 58, 61, 29 * MINUTE, 31 * MINUTE, DAY, 8 * DAY];
+                let time = times[dice.roll(7) as usize];
+                agent.now += time;
+                format!("lets {time} s pass")
+            }
+        };
+        story.push(format!("{} {one} {what}", agent.now - START));
+        agent.mail.wake(all, agent.now);
+        pages.check(&agent, &story);
     }
 }
 fn session_of(event: &Event) -> &Session {
