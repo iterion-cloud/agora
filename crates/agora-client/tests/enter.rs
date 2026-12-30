@@ -9,7 +9,7 @@ use agora_client::{Arrival, Arrivals, Error};
 use agora_contract::{
     frame::{Detail, Point},
     ids::{DeviceId, LogId},
-    relay::{Append, Code, Progress, Slot, Take, Taken},
+    relay::{Append, Chain, Code, Page, Progress, Slot, Take, Taken},
 };
 use agora_core::{
     directory::{Ledger, Sight},
@@ -83,6 +83,13 @@ impl<'a> Guest<'a> {
         pair::guest(self.g, (id, self.ledger.clone()), self.log.clone(), place, client)
     }
 }
+/// Neither the time of an entry nor its place is signed.
+fn dated(page: &mut Page) {
+    for slot in &mut page.entries {
+        let Slot::Entry(entry) = slot else { unreachable!() };
+        entry.time = 1u8.into();
+    }
+}
 fn tell(arrival: &Arrival) -> String {
     match arrival {
         Arrival::Waits(progress) => format!("waits {progress:?}"),
@@ -149,6 +156,11 @@ fn a_request_to_come_in_leaves_until_the_log_shows_it() {
         agent.arrivals.as_mut().unwrap().ask(&agent.id, at, &log).unwrap()
     };
     let first = ask(&mut agent);
+    // Not before the end of the log is sure: it could have the request, or a welcome.
+    let posts = agent.link.posts.get();
+    agent.link.twist(dated);
+    assert_eq!(tell(&agent.knock().unwrap()), "waits More");
+    assert_eq!(agent.link.posts.get(), posts);
     agent.link.lose.set(true);
     assert!(matches!(agent.knock(), Err(Error::Transport)));
     agent.reopen();
@@ -157,11 +169,51 @@ fn a_request_to_come_in_leaves_until_the_log_shows_it() {
     assert_eq!(tell(&agent.knock().unwrap()), "waits CaughtUp");
     assert_eq!(agent.link.posts.get(), posts);
     assert_eq!(bob.read(&link).1, ["join"]);
-    assert_eq!(bob.client().asking().unwrap(), std::slice::from_ref(agent.id.device));
+    assert_eq!(bob.asking(), std::slice::from_ref(agent.id.device));
     let_in(&mut bob, &link, agent.id.device);
-    assert!(bob.client().asking().unwrap().is_empty());
+    assert!(bob.asking().is_empty());
     agent.enter();
     assert_ne!(ask(&mut agent), first);
+}
+
+/// The one who invites is in the group, and lies about the log.
+#[test]
+fn the_digest_that_a_welcome_gives_is_not_believed() {
+    let crowd = Crowd::new();
+    let (alice, _) = start(&crowd);
+    crowd.open(&alice.log);
+    let mut agent = Guest::new(&crowd, AGENT, &alice.log);
+    let directory = Grown::point(&crowd.g.ledger);
+    // Before that change, and after what follows it.
+    for at in [Chain::start(&alice.log).position(), alice.chain.position()] {
+        let change = Point { number: common::at(1), digest: at.digest };
+        let detail = Detail::Welcome { to: vec![agent.id.device.clone()], change };
+        alice.post(&alice.sign_at(directory, detail, vec![0, 1, 0, 3]));
+        assert_eq!(tell(&agent.knock().unwrap()), "refused Invitation");
+    }
+    assert_eq!(tell(&agent.knock().unwrap()), "waits CaughtUp");
+}
+
+/// A relay can hand the same package out twice.
+#[test]
+fn a_package_that_let_its_device_in_opens_nothing_more() {
+    let crowd = Crowd::new();
+    let (mut alice, _) = turned(&crowd.g);
+    let link = Link::new(&crowd.g, &crowd.g.admin.id);
+    let mut carol = Guest::new(&crowd, CAROL, &alice.log);
+    let given = take(&crowd.g, carol.id.device);
+    assert!(!given.last_resort);
+    let given = serde_json::to_string(&given).unwrap();
+    link.answer(200, &given);
+    let_in(&mut alice, &link, carol.id.device);
+    drop(carol.enter());
+    alice.remove(carol.id.device).unwrap();
+    alice.flush(&link);
+    alice.read(&link);
+    link.answer(200, &given);
+    let_in(&mut alice, &link, carol.id.device);
+    carol.dirs[1] = root();
+    assert_eq!(tell(&carol.knock().unwrap()), "refused Mls(\"stage welcome\")");
 }
 
 /// The store of the channel is made, and that of the arrivals cannot be written.
@@ -319,17 +371,42 @@ fn one_false_page_keeps_nobody_out() {
     });
     let first = tell(&agent.knock().unwrap());
     assert!(first.starts_with("waits"), "{first}");
-    agent.link.twist(|page| {
-        for slot in &mut page.entries {
-            let Slot::Entry(entry) = slot else { unreachable!() };
-            entry.time = 1u8.into();
-        }
-    });
+    agent.link.twist(dated);
     let mut inside = agent.enter();
     inside.read(&agent.link);
     inside.queue(b"in").unwrap();
     inside.flush(&agent.link);
     assert_eq!(bob.read(&link).1, ["in"]);
+}
+
+/// Nor does any other page, up to the change itself and what comes just before it.
+#[test]
+fn no_page_is_believed_at_its_first_word() {
+    for pages in 0.. {
+        let crowd = Crowd::new();
+        let (mut alice, mut bob) = start(&crowd);
+        let link = Link::new(&crowd.g, &crowd.g.member.id);
+        let mut agent = Guest::new(&crowd, AGENT, &bob.log);
+        bob.take(&link, agent.id.device).unwrap();
+        bob.invite(std::slice::from_ref(agent.id.device)).unwrap();
+        // His change does not cite it.
+        alice.say("between");
+        alice.last();
+        bob.flush(&link);
+        bob.read(&link);
+        bob.welcome().unwrap().unwrap();
+        bob.flush(&link);
+        agent.link.twist_after(pages, dated);
+        let mut inside = agent.enter();
+        inside.read(&agent.link);
+        inside.queue(b"in").unwrap();
+        inside.flush(&agent.link);
+        assert_eq!(bob.read(&link).1, ["welcome", "in"], "{pages}");
+        if !agent.link.twisted() {
+            assert!(pages > 5, "{pages}");
+            break;
+        }
+    }
 }
 
 #[test]

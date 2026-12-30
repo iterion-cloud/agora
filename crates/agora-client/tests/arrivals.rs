@@ -141,6 +141,10 @@ fn a_relay_that_always_asks_for_more_does_not_fill_the_store() {
         device.publish(&relay, clock()).unwrap();
     }
     assert_eq!(relay.sent(), (64, 1));
+    // The one of last resort leaves again each time that the relay does not have it.
+    let sent = relay.sent.borrow();
+    let last = |some: &&Publish| some.packages.iter().any(|package| package.last_resort);
+    assert_eq!(sent.iter().filter(last).count(), 6);
 }
 
 /// The relay hands a package out for 28 days, and the one of last resort for less.

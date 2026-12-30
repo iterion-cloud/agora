@@ -136,9 +136,11 @@ counted: rule 5 makes this cover every device shut out before.
 5. When it adds a device, it also removes every member that a `revocation` with a lower number
    shut out, and its `directory` shows as revoked every device shut out so far, member or not.
    A newcomer has not read those revocations, and would judge without them.
-6. MLS accepts it for the current epoch. The lifetime of the key of a device it adds is judged
-   **at the time of the entry**, never at the clock of the reader, and its author judges it
-   too. A member keeps its key past that lifetime.
+6. MLS accepts it for the current epoch, and something can be encrypted to the key of each leaf
+   it brings: its author's, and those of the devices it adds. Otherwise nobody could change the
+   group any more. The lifetime of the key of a device it adds is judged **at the time of the
+   entry**, never at the clock of the reader, and its author judges it too. A member keeps its
+   key past that lifetime.
 
 **A change that counts and that this device cannot open** has cut it off: its author made it
 so, or the device lost its state. The device stops sending, says so with the author's name,
@@ -165,7 +167,8 @@ in line see who waits, and one of them lets it in if [the policy](policy.md) all
   asks its owner. The client of an agent does so for a device of an administrator, and does
   nothing for another one, since the policy would refuse it.
 - **A request serves once.** It ends with the change that lets the device in. A device that was
-  removed later asks again.
+  removed later asks again. The relay can also show an old request again: to keep a device out,
+  [revoke](directory.md) it.
 - A request from a device that the directory does not have, or has as revoked, counts for
   nothing. So does one from a device that is in the group.
 - **Members who answer at once spend a key package each.** So a client waits for a moment drawn

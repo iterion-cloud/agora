@@ -40,6 +40,8 @@ pub struct Link<'a> {
     pub taken: Cell<bool>,
     /// Done to the next page of the log.
     twist: Cell<Option<Twist<'a>>>,
+    /// How many pages come before that one.
+    before: Cell<usize>,
     /// The largest payload, in place of what the relay says.
     pub entry_bytes: Cell<Option<u64>>,
     /// The retention took the entries up to this one.
@@ -49,8 +51,8 @@ impl<'a> Link<'a> {
     pub fn new(g: &'a Grown, device: &'a DeviceId) -> Self {
         let (lose, posts, instead) = (Cell::default(), Cell::default(), Cell::default());
         let (taken, twist, entry_bytes) = (Cell::default(), Cell::default(), Cell::default());
-        let emptied = Cell::default();
-        Self { g, device, lose, posts, instead, taken, twist, entry_bytes, emptied }
+        let (emptied, before) = (Cell::default(), Cell::default());
+        Self { g, device, lose, posts, instead, taken, twist, before, entry_bytes, emptied }
     }
     /// Nothing false is said any more.
     pub fn heal(&self) {
@@ -69,7 +71,15 @@ impl<'a> Link<'a> {
         told
     }
     pub fn twist(&self, how: impl FnOnce(&mut Page) + 'a) {
+        self.twist_after(0, how);
+    }
+    pub fn twist_after(&self, pages: usize, how: impl FnOnce(&mut Page) + 'a) {
+        self.before.set(pages);
         self.twist.set(Some(Box::new(how)));
+    }
+    /// Whether the false page was given.
+    pub fn twisted(&self) -> bool {
+        self.twist.take().is_none()
     }
 }
 impl Transport for Link<'_> {
@@ -98,8 +108,9 @@ impl Transport for Link<'_> {
             for slot in page.entries.iter_mut().filter(|slot| slot.number().get() <= emptied) {
                 *slot = Slot::Emptied(slot.number());
             }
-            if let Some(twist) = self.twist.take() {
-                twist(&mut page);
+            match self.before.get() {
+                0 => self.twist.take().into_iter().for_each(|twist| twist(&mut page)),
+                pages => self.before.set(pages - 1),
             }
             return Ok((200, serde_json::to_vec(&page).unwrap()));
         }
@@ -171,13 +182,13 @@ pub struct Pair {
     pub second: Group,
 }
 /// A channel that Alice has just made: its log is empty.
-pub fn made(g: &Grown) -> (LogId, Chain, Provider, Group) {
+pub fn made(g: &Grown, class: Class) -> (LogId, Chain, Provider, Group) {
     let ((log, chain), a) = (g.channel(), Provider::default());
     let bytes = Policy {
         channel: log.clone(),
         name: "team".to_owned().try_into().unwrap(),
         home: None,
-        class: Class::Internal,
+        class,
         writers: Writers::Everyone,
         admins: vec![g.admin_person.clone()],
         by: g.admin.id.clone(),
@@ -190,7 +201,7 @@ pub fn made(g: &Grown) -> (LogId, Chain, Provider, Group) {
     (log, chain, a, first)
 }
 pub fn pair(g: &Grown) -> Pair {
-    let (log, mut chain, a, mut first) = made(g);
+    let (log, mut chain, a, mut first) = made(g, Class::Internal);
     let b = Provider::default();
     let (alice, bob) = people(g);
     let package = bob.package(&b, clock(), false).unwrap();
@@ -389,6 +400,9 @@ impl Host<'_> {
     }
     pub fn invite(&mut self, to: &[DeviceId]) -> Result<RequestId, Error> {
         self.client.as_mut().unwrap().invite(&self.id, now(&self.ledger), to)
+    }
+    pub fn asking(&mut self) -> Vec<DeviceId> {
+        self.client.as_mut().unwrap().asking(&self.ledger).unwrap()
     }
     pub fn welcome(&mut self) -> Result<Option<RequestId>, Error> {
         self.client.as_mut().unwrap().welcome(&self.id, now(&self.ledger))

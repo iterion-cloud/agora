@@ -318,7 +318,7 @@ impl Group {
                 let id = device(leaf.credential())?;
                 self.allowed(&id)?;
                 let owner = snapshot.owner(&id, leaf.signature_key().as_slice())?;
-                if !remaining.insert(id) {
+                if !can_stay(p, leaf) || !remaining.insert(id) {
                     return Err(Error::Identity);
                 }
                 adds.push(owner);
@@ -391,7 +391,8 @@ impl Group {
             };
             if let Some(leaf) = commit.update_path_leaf_node()
                 && (device(leaf.credential())? != entry.device
-                    || leaf.signature_key().as_slice() != member.signature_key)
+                    || leaf.signature_key().as_slice() != member.signature_key
+                    || !can_stay(p, leaf))
             {
                 return Err(Error::Identity);
             }

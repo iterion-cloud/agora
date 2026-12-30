@@ -208,10 +208,11 @@ impl Client {
         let append = self.sign(id, snapshot, state.settled, detail, welcome)?;
         self.keep(state, snapshot, append, &p, &group).map(Some)
     }
-    /// The devices that asked to come in, and that are not in. A request that came before
-    /// this device did is not among them.
-    pub fn asking(&self) -> Result<Vec<DeviceId>, Error> {
-        Ok(self.store.read()?.invitations.asking.into_iter().collect())
+    /// The devices that asked to come in, that are not in, and that this directory does not
+    /// revoke. A request that came before this device did is not among them.
+    pub fn asking(&self, ledger: &Ledger) -> Result<Vec<DeviceId>, Error> {
+        let asking = self.store.read()?.invitations.asking.into_iter();
+        Ok(asking.filter(|device| ledger.revoked(device).is_none()).collect())
     }
     /// Who reads what is written here: the devices of the group.
     pub fn members(&self) -> Result<Vec<DeviceId>, Error> {

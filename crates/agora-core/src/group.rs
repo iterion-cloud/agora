@@ -30,8 +30,7 @@ const EXTENSIONS: [ExtensionType; 2] =
 /// How many notes of one sender may be missing in an epoch, and how late one may come.
 /// A note leaves again after newer ones when the relay did not take it as it said.
 const MISSING: u32 = 1_000;
-/// How long a key package can let its device in, in seconds: 84 days, the most that MLS
-/// accepts here.
+/// How long a key package can let its device in, in seconds: 84 days.
 pub const LIFE: u64 = 84 * 24 * 3600;
 /// The clocks of two devices may differ by that much.
 const SKEW: u64 = 3600;
@@ -533,10 +532,7 @@ impl Group {
         {
             return Err(Error::Identity);
         }
-        let leaf = leaf.encryption_key().tls_serialize_detached().map_err(|_| Error::Encoding)?;
-        // Its length comes first, on two bytes.
-        let leaf = leaf.get(2..).unwrap_or_default();
-        if ![package.hpke_init_key().as_slice(), leaf].iter().all(|key| takes(p, key)) {
+        if !takes(p, package.hpke_init_key().as_slice()) || !can_stay(p, leaf) {
             return Err(Error::Mls("validate package"));
         }
         // What `invite` would refuse for the whole list.
@@ -571,10 +567,16 @@ impl Group {
         Ok((commit, welcome))
     }
 }
-/// Whether something can be encrypted to this key. With a member whose key takes nothing,
-/// nobody could change the group any more.
+/// Whether something can be encrypted to this key.
 fn takes(p: &impl OpenMlsProvider, key: &[u8]) -> bool {
     p.crypto().hpke_seal(SUITE.hpke_config(), key, &[], &[], &[]).is_ok()
+}
+/// Whether the others can encrypt to the key of this leaf. With a member for whom they cannot,
+/// nobody could change the group any more.
+fn can_stay(p: &impl OpenMlsProvider, leaf: &LeafNode) -> bool {
+    // Its length comes first, on two bytes.
+    let key = leaf.encryption_key().tls_serialize_detached().unwrap_or_default();
+    key.get(2..).is_some_and(|key| takes(p, key))
 }
 impl Identity<'_> {
     /// `position` is the log digest computed through `change` by the caller.

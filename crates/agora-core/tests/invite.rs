@@ -1,31 +1,34 @@
 //! Who can be let in, with which key package, and what each package is good for.
 mod common;
+mod liar;
 use agora_awslc::AwsLc;
 use agora_contract::{
     directory::Target,
     frame::{Detail, Envelope, Header, Point},
     ids::{DeviceId, LogId},
     policy::{Class, Policy, Rejected, Writers},
-    relay::{Audience, Chain, Entry, Position},
+    relay::{Audience, Chain, Entry, Kind, Position},
 };
 use agora_core::{
     directory::{By, Ledger},
     frame::Author,
-    group::{Error, Group, Identity, LIFE, Snapshot},
+    group::{Error, Group, Identity, LIFE, Snapshot, Verdict},
     keys::Seed,
 };
 use common::{Grown, clock, kept, request};
+use liar::Liar;
 use openmls_memory_storage::MemoryStorage;
 use openmls_traits::OpenMlsProvider;
+use std::sync::atomic::Ordering::Relaxed;
 
 #[derive(Default)]
-struct Provider(MemoryStorage);
+struct Provider(MemoryStorage, Liar);
 impl OpenMlsProvider for Provider {
-    type CryptoProvider = AwsLc;
+    type CryptoProvider = Liar;
     type RandProvider = AwsLc;
     type StorageProvider = MemoryStorage;
-    fn crypto(&self) -> &AwsLc {
-        &AwsLc
+    fn crypto(&self) -> &Liar {
+        &self.1
     }
     fn rand(&self) -> &AwsLc {
         &AwsLc
@@ -82,7 +85,10 @@ impl<'a> Room<'a> {
         Self { g, chain: Chain::start(&log), log, p, group }
     }
     fn post(&mut self, detail: Detail, content: Vec<u8>) -> (Entry, Position) {
-        let (id, request) = (alice(self.g), request());
+        self.post_by(&alice(self.g), detail, content)
+    }
+    fn post_by(&mut self, id: &Identity, detail: Detail, content: Vec<u8>) -> (Entry, Position) {
+        let request = request();
         let cites = self.chain.position();
         let env = Envelope { log: &self.log, device: id.device, request: &request, cites };
         let header = Header { directory: Grown::point(&self.g.ledger), detail };
@@ -297,4 +303,42 @@ fn a_package_that_cannot_serve_is_refused_before_it_is_kept() {
     let same = unusable(good, &bob.pair.seed, 3);
     assert_eq!(judge(&room, &same), Ok(()));
     room.invite(&[(bob.device, &same)]).unwrap();
+}
+
+/// Bob, a plain member, lets the agent in by a client that lies. What the change says of the
+/// key of a member is signed, and does not make it a key.
+#[test]
+fn a_change_that_brings_a_key_that_is_not_one_counts_for_nobody() {
+    let g = Grown::new();
+    let (bob, agent) = (bob(&g), agent(&g));
+    let try_it = |his: u64, theirs: u64| {
+        let mut room = Room::new(&g);
+        let (b, c) = (Provider::default(), Provider::default());
+        let way = room.let_in(&[(bob.device, &bob.package(&b, clock(), false).unwrap())]);
+        let mut group = room.join(&bob, &b, &way).unwrap();
+        c.1.pair.store(theirs, Relaxed);
+        let package = agent.package(&c, clock(), false).unwrap();
+        b.1.pair.store(his, Relaxed);
+        b.1.seal.store(true, Relaxed);
+        let to = [(agent.device, &package[..])];
+        let (change, _) = group.invite(&b, &bob, now(&g.ledger), &to).unwrap();
+        let (change, _) = room.post_by(&bob, Detail::Change, change);
+        let judged = room.group.apply_change(&room.p, &g.ledger, &change);
+        (judged, b.1.pair.load(Relaxed) == 0)
+    };
+    assert_eq!(try_it(0, 0).0, Ok(()));
+    // The second key of a package is the one of the leaf.
+    assert_eq!(try_it(0, 2).0, Err(Error::Identity));
+    // Each key that his own change draws: those of the tree above him, then his own.
+    let mut whys = vec![];
+    for nth in 1.. {
+        let (judged, lied) = try_it(nth, 0);
+        if !lied {
+            assert_eq!(judged, Ok(()));
+            break;
+        }
+        whys.push(judged.unwrap_err());
+    }
+    assert!(whys.contains(&Error::Identity), "{whys:?}");
+    assert_eq!(Error::Identity.verdict(Kind::Change), Verdict::Worthless);
 }

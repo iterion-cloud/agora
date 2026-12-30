@@ -16,8 +16,8 @@ const DAY: u64 = 24 * 3600;
 const STOCK: usize = 16;
 /// The most of them that this device keeps. A relay that always asks for more gets no more.
 const KEPT: usize = 64;
-/// How long the relay may hand a package out. The welcome made with one taken on the last
-/// day then has 56 days left to be read.
+/// How long the relay may hand a package out. One taken on the last day serves for 56 more:
+/// whoever took it has to use it, and the welcome has to be read.
 const OFFERED: u64 = 28 * DAY;
 /// After that long, a new package of last resort takes the place of the one before.
 const RENEWED: u64 = 14 * DAY;
