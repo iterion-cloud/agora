@@ -38,7 +38,8 @@ jobs:
   # Once the eight parts of the list have passed, a run whose inputs have the
   # same digest does not play them again. A pull request reads what `main` has
   # recorded, and `main` reads only its own. The record holds the address of the
-  # run that passed. To play the list again: `gh cache delete <key>`.
+  # run that passed. To play the list again: `gh cache delete <key>`,
+  # then run the workflow again.
   mutants-known:
     runs-on: ubuntu-24.04
     timeout-minutes: 5

@@ -12,7 +12,8 @@ that three runs can go side by side. `--only directory` keeps the rules of one
 source file.
 
 `--inputs` runs nothing: it prints the digest of the files that decide the
-verdict. CI does not play the list again for a digest that it has seen pass.
+verdict. CI skips the list when a run whose record it can read has passed for the
+same digest.
 """
 import functools, hashlib, os, pathlib, re, subprocess, sys, tempfile, tomllib
 
@@ -766,7 +767,7 @@ VECTORS = ["-p", "agora-contract", "--test", "vectors", "--no-fail-fast", "--", 
 CHECKS = ["-p", "agora-conformance", "--test", "reference", "--", "the_reference_passes"]
 
 
-# The copy holds these and nothing else of the repository. A test that opens one more file fails there, so none is left out of the digest unseen.
+# The copy holds these and nothing else of the repository. A test of the list that opens one more file fails there, so none is left out of the digest unseen.
 CRATES = ("agora-conformance", "agora-contract")
 PAGES = ("config", "directory", "frame", "harness", "message", "policy", "relay")
 # What says which part of the list runs, and with which tools. Nothing fails when one is missing from this line.
