@@ -16,8 +16,8 @@ const DAY: u64 = 24 * 3600;
 const STOCK: usize = 16;
 /// The most of them that this device keeps. A relay that always asks for more gets no more.
 const KEPT: usize = 64;
-/// How long the relay may hand a package out. The welcome made with one taken on the last
-/// day then has 56 days left to be read.
+/// How long the relay may hand a package out. One taken on the last day serves for 56 more:
+/// whoever took it has to use it, and the welcome has to be read.
 const OFFERED: u64 = 28 * DAY;
 /// After that long, a new package of last resort takes the place of the one before.
 const RENEWED: u64 = 14 * DAY;
@@ -98,7 +98,9 @@ impl Arrivals {
             None => state.make(id, now, true)?,
         }
         let once = |kept: &&Kept| !kept.offer.last_resort;
-        let waiting = state.kept.iter().filter(once).filter(|kept| !kept.published).count();
+        // The relay takes no package that is out of its time.
+        let unsent = |kept: &&Kept| !kept.published && now < kept.offer.expires.get();
+        let waiting = state.kept.iter().filter(once).filter(unsent).count();
         let there = usize::try_from(stock.available.get()).unwrap_or(STOCK);
         let missing = STOCK.saturating_sub(there.saturating_add(waiting));
         let room = KEPT.saturating_sub(state.kept.iter().filter(once).count());
@@ -108,7 +110,7 @@ impl Arrivals {
         self.store.commit(&state)?;
 
         // The answer to an earlier attempt may be lost: the relay counts each one once.
-        let unsent = state.kept.iter().enumerate().filter(|(_, kept)| !kept.published);
+        let unsent = state.kept.iter().enumerate().filter(|(_, kept)| unsent(kept));
         let sizes = unsent.map(|(i, kept)| (i, kept.offer.package.as_bytes().len()));
         let (unsent, sizes): (Vec<_>, Vec<_>) = sizes.unzip();
         let largest = sizes.into_iter().max().unwrap_or(1);

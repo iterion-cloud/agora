@@ -10,9 +10,9 @@ use agora_contract::{
     frame::{Envelope, Point},
     ids::{DeviceId, EntryNumber, LogId, Payload},
     policy::{InForce, Invited, Rejected},
-    relay::{Append, Entry, Kind},
+    relay::{Append, Entry, Kind, Position},
 };
-use openmls::prelude::*;
+use openmls::prelude::{tls_codec::Serialize as _, *};
 use openmls_traits::{
     OpenMlsProvider,
     crypto::OpenMlsCrypto,
@@ -30,8 +30,7 @@ const EXTENSIONS: [ExtensionType; 2] =
 /// How many notes of one sender may be missing in an epoch, and how late one may come.
 /// A note leaves again after newer ones when the relay did not take it as it said.
 const MISSING: u32 = 1_000;
-/// How long a key package can let its device in, in seconds: 84 days, the most that MLS
-/// accepts here.
+/// How long a key package can let its device in, in seconds: 84 days.
 pub const LIFE: u64 = 84 * 24 * 3600;
 /// The clocks of two devices may differ by that much.
 const SKEW: u64 = 3600;
@@ -164,6 +163,13 @@ impl<'a> Snapshot<'a> {
             Sight::There if ledger.settled() => Ok(Self { ledger, point }),
             other => Err(Error::Directory(other)),
         }
+    }
+    /// As far as this device has read it.
+    pub fn last(ledger: &'a Ledger) -> Result<Self, Error> {
+        let Position { number, digest } = ledger.position();
+        // Nothing is read yet.
+        let number = number.get().try_into().map_err(|_| Error::Directory(Sight::Ahead))?;
+        Self::new(ledger, Point { number, digest })
     }
     pub fn point(&self) -> Point {
         self.point
@@ -479,6 +485,13 @@ impl Group {
             Err(Error::Rejected(Rejected::Adds))
         }
     }
+    /// Whether the welcome of these devices can still leave: each one is a member, and
+    /// nothing shut it out since the change that let it in. With a directory that `check_told`
+    /// accepts, a device that the log shut out is revoked there.
+    pub fn may_welcome(&self, snapshot: Snapshot<'_>, to: &[DeviceId]) -> Result<(), Error> {
+        let is_in = |device: &DeviceId| self.has(device) && snapshot.revoked(device).is_none();
+        if to.iter().all(is_in) { Ok(()) } else { Err(Error::Revoked) }
+    }
     /// Whether `invite` can use this key package for that device now. The relay hands it
     /// out, and is not trusted for it.
     pub fn check_package(
@@ -518,6 +531,12 @@ impl Group {
         {
             return Err(Error::Identity);
         }
+        if !takes(p, package.hpke_init_key().as_slice()) || !can_stay(p, leaf) {
+            return Err(Error::Mls("validate package"));
+        }
+        // What `invite` would refuse for the whole list.
+        let group = self.inner.public_group();
+        group.validate_key_package_for_add(&package).map_err(|_| Error::Mls("validate package"))?;
         Ok(package)
     }
     /// Stage one change that lets all these devices in, each with a key package of its
@@ -547,6 +566,17 @@ impl Group {
         Ok((commit, welcome))
     }
 }
+/// Whether something can be encrypted to this key.
+fn takes(p: &impl OpenMlsProvider, key: &[u8]) -> bool {
+    p.crypto().hpke_seal(SUITE.hpke_config(), key, &[], &[], &[]).is_ok()
+}
+/// Whether the others can encrypt to the key of this leaf. With a member for whom they cannot,
+/// nobody could change the group any more.
+fn can_stay(p: &impl OpenMlsProvider, leaf: &LeafNode) -> bool {
+    // Its length comes first, on two bytes.
+    let key = leaf.encryption_key().tls_serialize_detached().unwrap_or_default();
+    key.get(2..).is_some_and(|key| takes(p, key))
+}
 impl Identity<'_> {
     /// `position` is the log digest computed through `change` by the caller.
     pub fn join(
@@ -555,7 +585,7 @@ impl Identity<'_> {
         log: &LogId,
         ledger: &Ledger,
         change: &Entry,
-        position: agora_contract::relay::Position,
+        position: Position,
         welcome: &Entry,
     ) -> Result<Group, Error> {
         use agora_contract::frame::Detail;

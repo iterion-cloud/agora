@@ -3,7 +3,6 @@
 #[path = "../../agora-core/tests/common/mod.rs"]
 mod common;
 mod pair;
-use agora_awslc::AwsLc;
 use agora_client::{Error, Transport};
 use agora_contract::{
     Fields,
@@ -13,11 +12,14 @@ use agora_contract::{
     relay::{Chain, Code, Entry, Kind, Page, Progress, Slot},
 };
 use agora_core::{
-    directory::{Ledger, Sight},
+    directory::Sight,
     group::{self, Snapshot},
 };
 use common::Grown;
-use pair::{Host, Link, Peer, both, changed, declined, now, people, post, refused, revoke, turned};
+use pair::{
+    Host, Link, Peer, another_directory, both, changed, declined, now, only_group, people, post,
+    refused, revoke, turned,
+};
 use std::{fs, sync::atomic::Ordering::Relaxed};
 
 const FAR: u64 = (1 << 53) - 1;
@@ -756,8 +758,11 @@ fn a_device_that_cannot_go_on_stops_and_keeps_its_place() {
     bob.fetch(&link);
     let stopped = bob.consume();
     assert!(matches!(stopped, Err(Error::Stopped(group::Error::Directory(Sight::Another { .. })))));
-    let held = bob.flush_one(&link);
-    assert!(matches!(held, Err(Error::Pending)));
+    let posts = link.posts.get();
+    let mine = bob.ledger.position().digest;
+    let another = group::Error::Directory(Sight::Another { mine });
+    assert_eq!(bob.flush_one(&link).map_err(only_group), Err(another));
+    assert_eq!(link.posts.get(), posts);
     // The directory is mended: nothing was lost.
     bob.ledger = g.ledger.clone();
     assert_eq!(bob.consume().unwrap().unwrap(), "kept");
@@ -772,18 +777,6 @@ fn a_device_that_cannot_go_on_stops_and_keeps_its_place() {
     let cut = bob.consume();
     assert!(matches!(cut, Err(Error::Stopped(group::Error::Mls(_)))));
 }
-/// This one came with another time on its last line.
-fn another_directory(g: &Grown, tip: &Ledger) -> Ledger {
-    let mut ledger = Ledger::new(*g.ledger.organisation(), g.log.clone());
-    for mut line in g.world.page(&g.member.id, &g.log, 0).unwrap() {
-        if line.number == Grown::point(tip).number {
-            line.time = number(1);
-        }
-        _ = ledger.read(&line, &AwsLc);
-    }
-    ledger
-}
-
 /// Its author cited a directory that nobody else has.
 #[test]
 fn a_change_of_this_device_that_the_owner_skips_is_let_go() {
@@ -806,8 +799,8 @@ fn a_change_of_this_device_that_the_owner_skips_is_let_go() {
     // It gave this device another directory before: which one is right is for the owner.
     let other = alice.queue(b"goes on");
     assert!(matches!(other, Err(Error::Group(group::Error::Directory(Sight::Another { .. })))));
-    alice.client().forget().unwrap();
-    alice.read(&link);
+    let right = Grown::point(&alice.ledger);
+    alice.client().change_directory(right).unwrap();
     alice.queue(b"goes on").unwrap();
 }
 
@@ -868,11 +861,10 @@ fn a_queued_note_waits_until_the_revoked_device_is_out() {
     // The removal cites a later directory. An older one no longer tells who may read.
     alice.read(&link);
     alice.queue(b"later").unwrap();
-    let old = Snapshot::new(&alice.ledger, old).unwrap();
     // The group knows it by itself.
-    alice.client.as_mut().unwrap().forget().unwrap();
-    while alice.client.as_mut().unwrap().pull(&link).unwrap() != Progress::CaughtUp {}
     let client = alice.client.as_mut().unwrap();
+    client.change_directory(old).unwrap();
+    let old = Snapshot::new(&alice.ledger, old).unwrap();
     let removed = client.remove(&alice.id, old, &g.member.id);
     let queued = client.queue(&alice.id, old, b"no");
     let announced = client.announce(&alice.id, old).map(|_| note.clone());
@@ -940,12 +932,12 @@ fn no_note_leaves_for_a_device_that_the_directory_revokes() {
     revoke(&other, &mut theirs, &other.machine.id);
     let another = group::Error::Directory(Sight::Another { mine: theirs.position().digest });
     // The group knows its own, whatever the client remembers.
-    alice.client().forget().unwrap();
-    alice.read(&link);
+    alice.client().change_directory(Grown::point(&theirs)).unwrap();
     for _ in 0..2 {
         let elsewhere = alice.client().flush_one(now(&theirs), &link);
         assert_eq!(elsewhere.map_err(only_group).as_ref(), Err(&another));
     }
+    alice.client().change_directory(Grown::point(&bob.ledger)).unwrap();
 
     revoke(&g, &mut alice.ledger, &g.member.id);
     let is_held = |alice: &mut Host| {
@@ -1036,12 +1028,6 @@ fn every_member_that_the_directory_revokes_is_announced() {
     }
     assert_eq!(alice.announce().unwrap(), None);
     assert_eq!(alice.client().shut_out().unwrap().len(), 2);
-}
-fn only_group(error: Error) -> group::Error {
-    match error {
-        Error::Group(why) => why,
-        other => panic!("{other:?}"),
-    }
 }
 
 /// Every member may announce the same line, and one is enough. An announcement is not a

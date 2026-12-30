@@ -23,6 +23,8 @@ pub(crate) struct Invitations {
     taken: Vec<Taking>,
     staged: Option<Staged>,
     asking: BTreeSet<DeviceId>,
+    /// The members that this device let in, and whose welcome it gave up.
+    unwelcomed: BTreeSet<DeviceId>,
     /// The largest payload that the relay takes, as it said last.
     pub entry_bytes: u64,
 }
@@ -45,6 +47,9 @@ struct Staged {
     change: Option<Point>,
 }
 impl Invitations {
+    pub fn unwelcome(&mut self, devices: Vec<DeviceId>) {
+        self.unwelcomed.extend(devices);
+    }
     /// The change of this device, or none, counts for nothing. Nobody saw its welcome, so
     /// its packages can serve again.
     pub fn lost(&mut self, request: &RequestId, why: Option<&group::Error>) {
@@ -77,6 +82,7 @@ impl Invitations {
                 }
                 let members: BTreeSet<_> = group.members().collect();
                 self.asking.retain(|device| !members.contains(device));
+                self.unwelcomed.retain(|device| members.contains(device));
                 self.taken.retain(|taking| !members.contains(&taking.device));
             }
             _ => (),
@@ -94,8 +100,7 @@ impl Client {
         snapshot: Snapshot<'_>,
         to: &DeviceId,
     ) -> Result<(), Error> {
-        let mut state = self.ready(id, snapshot)?;
-        let (p, group) = state.load(&self.log)?;
+        let (mut state, p, group) = self.ready(id, snapshot)?;
         // Before a package is spent.
         group.may_invite(id, snapshot, to)?;
         let check =
@@ -160,11 +165,10 @@ impl Client {
         snapshot: Snapshot<'_>,
         to: &[DeviceId],
     ) -> Result<RequestId, Error> {
-        let mut state = self.ready(id, snapshot)?;
+        let (mut state, p, mut group) = self.ready(id, snapshot)?;
         if state.invitations.staged.is_some() {
             return Err(Error::Pending);
         }
-        let (p, mut group) = state.load(&self.log)?;
         let mut packages = vec![];
         for device in to {
             let taken = state.invitations.taken.iter().find(|taking| taking.device == *device);
@@ -179,14 +183,16 @@ impl Client {
         let number = EntryNumber::try_from(1).map_err(|_| Error::Protocol)?;
         let change = Point { number, digest: state.settled.digest };
         let detail = Detail::Welcome { to: to.to_vec(), change };
-        let sample = self.sign(id, snapshot, state.settled, detail, welcome.clone())?;
+        // It cites that change: the log may still be empty.
+        let cites = Position { number: number.into(), digest: change.digest };
+        let sample = self.sign(id, snapshot, cites, detail, welcome.clone())?;
         let largest = append.payload.as_bytes().len().max(sample.payload.as_bytes().len() + DIGITS);
         if u64::try_from(largest).map_or(true, |size| size > state.invitations.entry_bytes) {
             return Err(Error::TooLarge);
         }
         let request = append.request.clone();
         state.invitations.staged = Some(Staged { request, to: to.to_vec(), welcome, change: None });
-        self.keep(state, append, &p, &group)
+        self.keep(state, snapshot, append, &p, &group)
     }
     /// Sign the welcome of the last invitation, once `consume` settled its change, and keep
     /// it until the log shows it. Nothing when none is owed. The same one is given again.
@@ -195,7 +201,7 @@ impl Client {
         id: &Identity<'_>,
         snapshot: Snapshot<'_>,
     ) -> Result<Option<RequestId>, Error> {
-        let mut state = self.ready(id, snapshot)?;
+        let (mut state, p, group) = self.ready(id, snapshot)?;
         if let Some(out) = state.outbox.iter().find(|out| out.is(Kind::Welcome)) {
             return Ok(Some(out.append.request.clone()));
         }
@@ -206,13 +212,18 @@ impl Client {
         };
         let detail = Detail::Welcome { to, change };
         let append = self.sign(id, snapshot, state.settled, detail, welcome)?;
-        let (p, group) = state.load(&self.log)?;
-        self.keep(state, append, &p, &group).map(Some)
+        self.keep(state, snapshot, append, &p, &group).map(Some)
     }
-    /// The devices that asked to come in, and that are not in. A request that came before
-    /// this device did is not among them.
-    pub fn asking(&self) -> Result<Vec<DeviceId>, Error> {
-        Ok(self.store.read()?.invitations.asking.into_iter().collect())
+    /// The devices that asked to come in, that are not in, and that this directory does not
+    /// revoke. A request that came before this device did is not among them.
+    pub fn asking(&self, ledger: &Ledger) -> Result<Vec<DeviceId>, Error> {
+        let asking = self.store.read()?.invitations.asking.into_iter();
+        Ok(asking.filter(|device| ledger.revoked(device).is_none()).collect())
+    }
+    /// The members that this device let in and whose welcome it gave up, by `withdraw` or
+    /// `abandon`. They read nothing: `remove` each, then invite again those still wanted.
+    pub fn unwelcomed(&self) -> Result<Vec<DeviceId>, Error> {
+        Ok(self.store.read()?.invitations.unwelcomed.into_iter().collect())
     }
     /// Who reads what is written here: the devices of the group.
     pub fn members(&self) -> Result<Vec<DeviceId>, Error> {

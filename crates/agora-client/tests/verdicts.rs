@@ -221,6 +221,38 @@ fn another(ledger: &Ledger) -> group::Error {
     group::Error::Directory(Sight::Another { mine: ledger.position().digest })
 }
 
+/// A change cites at least the lines that the last one did, and so does whoever announces a
+/// revocation.
+#[test]
+fn the_directory_of_the_last_change_is_the_least_that_counts() {
+    let crowd = Crowd::new();
+    let (mut alice, mut bob) = start(&crowd);
+    let link = Link::new(&crowd.g, &crowd.g.member.id);
+    let mut laptop = alice.let_in(crowd.id(LAPTOP));
+    let older = Grown::point(&laptop.ledger);
+    let renames = |member: &mut Member, by, name: &str| {
+        let policy = changed(by, &member.group, |policy| {
+            policy.name = name.to_owned().try_into().unwrap();
+        });
+        let Member { group, p, id, ledger, .. } = member;
+        group.change_policy(p, id, now(ledger), &policy).unwrap()
+    };
+    // A device that is not in this channel.
+    revoke(&crowd.g, &mut alice.ledger, &crowd.tablet.id);
+    let change = renames(&mut alice, &crowd.g.admin, "later");
+    alice.post(&alice.sign(Detail::Change, change));
+    assert_eq!(alice.last(), Judged::Counts(None));
+    laptop.read();
+    let before = group::Snapshot::new(&laptop.ledger, older).unwrap();
+    let announced = laptop.group.unannounced(&laptop.id, before);
+    assert_eq!(announced, Err(group::Error::OlderDirectory));
+    // It administers too, and nothing else is wrong with its change.
+    let change = renames(&mut laptop, &crowd.laptop, "older");
+    laptop.post(&laptop.sign_at(older, Detail::Change, change));
+    assert_eq!(alice.last(), worthless("OlderDirectory"));
+    assert_eq!(bob.read(&link).1.last().unwrap(), "OlderDirectory");
+}
+
 /// Carol comes in after the laptop was shut out, and has not read that.
 #[test]
 fn a_device_shut_out_writes_for_nobody_and_makes_nobody_wait() {

@@ -9,7 +9,8 @@ use agora_client::{Error, Provider};
 use agora_contract::{
     frame::{Detail, Envelope, Frame, Header},
     ids::{DeviceId, LogId},
-    relay::{Access, Chain, Code, Entry, Grant, KeyPackage, Publish, Role, Stock, Taken},
+    policy::Class,
+    relay::{Access, Chain, Code, Entry, Grant, KeyPackage, Kind, Publish, Role, Stock, Taken},
 };
 use agora_core::{
     frame::Author,
@@ -17,7 +18,7 @@ use agora_core::{
 };
 use common::{Grown, clock, request};
 use crowd::{AGENT, CAROL, Crowd, LAPTOP, Member};
-use pair::{Host, Link, Pair, declined, pair, revoke};
+use pair::{Host, Link, Pair, declined, made, pair, revoke};
 use std::sync::atomic::Ordering::Relaxed;
 
 /// Alice administers, without the client. Bob has it. Nobody else can read the log.
@@ -88,6 +89,102 @@ fn restart(host: &mut Host, link: &Link) {
     host.read(link);
 }
 
+/// Its log is empty: nothing can be cited yet.
+#[test]
+fn the_first_change_of_a_channel_can_be_an_invitation() {
+    let crowd = Crowd::new();
+    let g = &crowd.g;
+    let (log, chain, p, group) = made(g, Class::Internal);
+    let mut alice = pair::host(g, crowd.id(0), log.clone(), &chain, p, group);
+    let link = Link::new(g, &g.admin.id);
+    let carol = Newcomer::new(&crowd, CAROL);
+    let to = [carol.publish().id.device.clone()];
+    alice.read(&link);
+    alice.take(&link, &to[0]).unwrap();
+    alice.invite(&to).unwrap();
+    alice.flush(&link);
+    assert_eq!(alice.read(&link).1, ["change"]);
+    alice.welcome().unwrap().unwrap();
+    alice.queue(b"hello").unwrap();
+    alice.flush(&link);
+    assert_eq!(carol.enter(&log).unwrap(), [b"hello"]);
+}
+
+/// It would open every note since the change that let it in.
+#[test]
+fn no_welcome_leaves_for_a_device_that_is_out() {
+    for out in ["revoked", "removed"] {
+        let crowd = Crowd::new();
+        let (mut alice, mut bob) = start(&crowd);
+        let link = Link::new(&crowd.g, &crowd.g.member.id);
+        let (agent, carol) = (Newcomer::new(&crowd, AGENT), Newcomer::new(&crowd, CAROL));
+        let both = [agent.id.device.clone(), carol.id.device.clone()];
+        for newcomer in [&agent, &carol] {
+            bob.take(&link, newcomer.publish().id.device).unwrap();
+        }
+        bob.invite(&both).unwrap();
+        bob.flush(&link);
+        bob.read(&link);
+        // It is signed first, and the rest comes before it leaves.
+        let welcome = bob.welcome().unwrap().unwrap();
+        alice.read();
+        if out == "revoked" {
+            revoke(&crowd.g, &mut bob.ledger, &both[0]);
+        } else {
+            alice.remove(&both[0]);
+            bob.read(&link);
+        }
+        let posts = link.posts.get();
+        for _ in 0..2 {
+            let held = bob.flush_one(&link);
+            let is_held = matches!(&held, Err(Error::Unwelcome(request)) if *request == welcome);
+            assert!(is_held, "{out}: {held:?}");
+        }
+        assert_eq!(link.posts.get(), posts);
+        // The log may have it, from before.
+        assert!(matches!(bob.client().withdraw(&welcome), Err(Error::Pending)));
+        bob.read(&link);
+        bob.client().withdraw(&welcome).unwrap();
+        assert_eq!(bob.welcome().unwrap(), None);
+        // Nothing of that invitation is in the way of the next one.
+        assert!(matches!(bob.invite(&both), Err(Error::NotTaken(device)) if device == both[0]));
+    }
+}
+
+/// The directory that the owner went back to does not have the line by which the log shut the
+/// newcomer out.
+#[test]
+fn no_welcome_leaves_by_a_directory_that_misses_a_revocation() {
+    let crowd = Crowd::new();
+    let (mut alice, mut bob) = start(&crowd);
+    let link = Link::new(&crowd.g, &crowd.g.member.id);
+    let carol = Newcomer::new(&crowd, CAROL);
+    let to = [carol.publish().id.device.clone()];
+    bob.take(&link, &to[0]).unwrap();
+    bob.invite(&to).unwrap();
+    bob.flush(&link);
+    bob.read(&link);
+    let welcome = bob.welcome().unwrap().unwrap();
+    alice.read();
+    revoke(&crowd.g, &mut alice.ledger, &to[0]);
+    alice.announce();
+    let right = alice.ledger.clone();
+    let before = std::mem::replace(&mut bob.ledger, right.clone());
+    bob.read(&link);
+    bob.ledger = before;
+    let point = Grown::point(&bob.ledger);
+    bob.client().change_directory(point).unwrap();
+    let posts = link.posts.get();
+    for _ in 0..2 {
+        let held = bob.flush_one(&link);
+        assert!(matches!(&held, Err(Error::Group(group::Error::OlderDirectory))), "{held:?}");
+    }
+    bob.ledger = right;
+    let held = bob.flush_one(&link);
+    assert!(matches!(&held, Err(Error::Unwelcome(request)) if *request == welcome), "{held:?}");
+    assert_eq!(link.posts.get(), posts);
+}
+
 #[test]
 fn devices_come_in_whatever_interrupts_the_host() {
     let crowd = Crowd::new();
@@ -137,9 +234,15 @@ fn devices_come_in_whatever_interrupts_the_host() {
     all.sort();
     seen.sort();
     assert_eq!((all.len(), seen), (4, all));
-    // It is in: it takes a new package to let it in again.
+    // It is in: no package is spent to know it.
     let again = bob.take(&link, carol.id.device);
     assert!(matches!(again, Err(Error::Group(group::Error::Invitation))));
+    assert_eq!(carol.left(), 1);
+    // Once it is out, it takes a new package to let it in again.
+    alice.remove(carol.id.device);
+    bob.read(&link);
+    let served = bob.invite(std::slice::from_ref(carol.id.device));
+    assert!(matches!(served, Err(Error::NotTaken(_))));
 }
 
 /// The welcome of a change that lost was seen by nobody.
@@ -207,6 +310,22 @@ fn a_package_that_cannot_serve_is_not_kept() {
     bob.invite(std::slice::from_ref(agent.id.device)).unwrap();
 }
 
+/// The relay gives the same answer again to the same request.
+#[test]
+fn a_package_that_cannot_serve_is_not_asked_for_again() {
+    let crowd = Crowd::new();
+    let (_, mut bob) = start(&crowd);
+    let link = Link::new(&crowd.g, &crowd.g.member.id);
+    let (agent, carol) = (Newcomer::new(&crowd, AGENT), Newcomer::new(&crowd, CAROL));
+    let packages = vec![carol.package(), agent.package()];
+    let body = serde_json::to_vec(&Publish { packages }).unwrap();
+    let (world, path) = (&crowd.g.world, "/v0/key-packages");
+    assert_eq!(world.send(agent.id.device, "POST", path, Some(&body)).unwrap().status, 200);
+    let theirs = bob.take(&link, agent.id.device);
+    assert!(matches!(theirs, Err(Error::Group(group::Error::Identity))));
+    bob.take(&link, agent.id.device).unwrap();
+}
+
 #[test]
 fn an_invitation_takes_no_role_away() {
     let crowd = Crowd::new();
@@ -219,6 +338,53 @@ fn an_invitation_takes_no_role_away() {
     assert_eq!(world.send(&crowd.g.admin.id, "PUT", &path, Some(&grant)).unwrap().status, 204);
     bob.take(&link, agent.publish().id.device).unwrap();
     assert_eq!(role(&crowd.g, &bob.log, "account-2"), Some(Role::Administrator));
+}
+
+/// The whole organisation reads a public channel: its list says who administers the log.
+#[test]
+fn nobody_is_added_to_the_list_of_a_public_channel() {
+    let crowd = Crowd::new();
+    let (g, link) = (&crowd.g, Link::new(&crowd.g, &crowd.g.admin.id));
+    let agent = Newcomer::new(&crowd, AGENT);
+    for (class, place) in [(Class::Public, None), (Class::Internal, Some(Role::Member))] {
+        let (log, chain, p, group) = made(g, class);
+        let mut alice = pair::host(g, crowd.id(0), log.clone(), &chain, p, group);
+        alice.read(&link);
+        alice.take(&link, agent.publish().id.device).unwrap();
+        assert_eq!(role(g, &log, "account-2"), place);
+    }
+}
+
+/// The numbers in the header of a welcome are not known when it is weighed.
+#[test]
+fn an_invitation_leaves_room_for_the_header_of_its_welcome() {
+    let crowd = Crowd::new();
+    let (_, mut bob) = start(&crowd);
+    let link = Link::new(&crowd.g, &crowd.g.member.id);
+    let agent = Newcomer::new(&crowd, AGENT);
+    let to = [agent.id.device.clone()];
+    bob.take(&link, agent.publish().id.device).unwrap();
+    bob.invite(&to).unwrap();
+    bob.flush(&link);
+    bob.read(&link);
+    bob.welcome().unwrap().unwrap();
+    bob.flush(&link);
+    let entries = crowd.g.world.page(bob.id.device, &bob.log, 0).unwrap();
+    let welcome = entries.last().unwrap();
+    assert_eq!(welcome.kind, Kind::Welcome);
+    let size = welcome.payload.as_bytes().len() as u64;
+
+    let crowd = Crowd::new();
+    let (_, mut bob) = start(&crowd);
+    let link = Link::new(&crowd.g, &crowd.g.member.id);
+    let agent = Newcomer::new(&crowd, AGENT);
+    let to = [agent.id.device.clone()];
+    link.entry_bytes.set(Some(size + 40));
+    bob.take(&link, agent.publish().id.device).unwrap();
+    assert!(matches!(bob.invite(&to), Err(Error::TooLarge)));
+    link.entry_bytes.set(Some(size + 80));
+    bob.read(&link);
+    bob.invite(&to).unwrap();
 }
 
 /// Once the change counts, its devices are in the group, and only the welcome lets them read.
@@ -258,14 +424,19 @@ fn a_request_to_come_in_ends_when_the_device_is_in_or_revoked() {
     bob.reopen();
     let mut both = devices.map(|id| id.device.clone());
     both.sort();
-    assert_eq!(bob.client().asking().unwrap(), both);
+    assert_eq!(bob.asking(), both);
     revoke(&crowd.g, &mut alice.ledger, &crowd.g.machine.id);
+    let carol: &DeviceId = &crowd.carol.id;
+    // The directory is enough, before the log says it, and the log is enough without it.
+    let before = std::mem::replace(&mut bob.ledger, alice.ledger.clone());
+    assert_eq!(bob.asking(), std::slice::from_ref(carol));
     alice.read();
     alice.announce();
     bob.read(&link);
-    let carol: &DeviceId = &crowd.carol.id;
-    assert_eq!(bob.client().asking().unwrap(), std::slice::from_ref(carol));
+    let after = std::mem::replace(&mut bob.ledger, before);
+    assert_eq!(bob.asking().iter().collect::<Vec<_>>(), [carol]);
+    bob.ledger = after;
     alice.let_in(crowd.id(CAROL));
     bob.read(&link);
-    assert!(bob.client().asking().unwrap().is_empty());
+    assert!(bob.asking().is_empty());
 }

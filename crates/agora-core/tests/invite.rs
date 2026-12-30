@@ -1,30 +1,34 @@
 //! Who can be let in, with which key package, and what each package is good for.
 mod common;
+mod liar;
 use agora_awslc::AwsLc;
 use agora_contract::{
     directory::Target,
     frame::{Detail, Envelope, Header, Point},
     ids::{DeviceId, LogId},
     policy::{Class, Policy, Rejected, Writers},
-    relay::{Audience, Chain, Entry, Position},
+    relay::{Audience, Chain, Entry, Kind, Position},
 };
 use agora_core::{
     directory::{By, Ledger},
     frame::Author,
-    group::{Error, Group, Identity, LIFE, Snapshot},
+    group::{Error, Group, Identity, LIFE, Snapshot, Verdict},
+    keys::Seed,
 };
 use common::{Grown, clock, kept, request};
+use liar::Liar;
 use openmls_memory_storage::MemoryStorage;
 use openmls_traits::OpenMlsProvider;
+use std::sync::atomic::Ordering::Relaxed;
 
 #[derive(Default)]
-struct Provider(MemoryStorage);
+struct Provider(MemoryStorage, Liar);
 impl OpenMlsProvider for Provider {
-    type CryptoProvider = AwsLc;
+    type CryptoProvider = Liar;
     type RandProvider = AwsLc;
     type StorageProvider = MemoryStorage;
-    fn crypto(&self) -> &AwsLc {
-        &AwsLc
+    fn crypto(&self) -> &Liar {
+        &self.1
     }
     fn rand(&self) -> &AwsLc {
         &AwsLc
@@ -81,7 +85,10 @@ impl<'a> Room<'a> {
         Self { g, chain: Chain::start(&log), log, p, group }
     }
     fn post(&mut self, detail: Detail, content: Vec<u8>) -> (Entry, Position) {
-        let (id, request) = (alice(self.g), request());
+        self.post_by(&alice(self.g), detail, content)
+    }
+    fn post_by(&mut self, id: &Identity, detail: Detail, content: Vec<u8>) -> (Entry, Position) {
+        let request = request();
         let cites = self.chain.position();
         let env = Envelope { log: &self.log, device: id.device, request: &request, cites };
         let header = Header { directory: Grown::point(&self.g.ledger), detail };
@@ -232,4 +239,111 @@ fn who_can_be_let_in_is_known_before_a_package_is_spent() {
     room.group.drop_change(&room.p).unwrap();
     kept(line, &g.world, &mut tip, &g.admin.id);
     assert_eq!(may(&room, bob.device, now(&tip)), Err(Error::Identity));
+}
+
+const KEM: usize = 1568;
+const SIGNATURE: usize = 4627;
+/// `SignWithLabel` of RFC 9420.
+fn sign(seed: &Seed, label: &str, content: &[u8]) -> Vec<u8> {
+    let mut all = vec![];
+    for part in [format!("MLS 1.0 {label}").as_bytes(), content] {
+        match u16::try_from(part.len()).unwrap() {
+            n @ 0..64 => all.push(n.to_be_bytes()[1]),
+            n => all.extend((n | 0x4000).to_be_bytes()),
+        }
+        all.extend(part);
+    }
+    seed.sign(&AwsLc, &all).unwrap()
+}
+/// The device itself signs a package that cannot serve. In the first two, one key is not a key:
+/// no coefficient is under the modulus. One opens the welcome, the other is the key of the leaf.
+/// The third one comes from a client that does not know an extension that the group requires.
+fn unusable(mut package: Vec<u8>, seed: &Seed, which: usize) -> Vec<u8> {
+    // The type of the message, the version, the suite, then each key after its length.
+    let init_key = 4 + 4 + 2;
+    let leaf = init_key + KEM;
+    // From the end: the signature, an empty list of extensions, the signature of the leaf.
+    let outer = package.len() - SIGNATURE;
+    let inner = outer - 2 - 1 - SIGNATURE;
+    for at in [init_key, leaf + 2] {
+        assert_eq!(package[at - 2..at], (KEM as u16 | 0x4000).to_be_bytes());
+    }
+    if let Some(at) = [init_key, leaf + 2].get(which) {
+        package[*at..at + KEM].fill(0xff);
+    }
+    if which == 2 {
+        let known = package.windows(4).position(|two| two == [0xfa, 0x60, 0xfa, 0x61]).unwrap();
+        package[known + 3] = 0x62;
+    }
+    let signature = sign(seed, "LeafNodeTBS", &package[leaf..inner - 2]);
+    package[inner..inner + SIGNATURE].copy_from_slice(&signature);
+    let signature = sign(seed, "KeyPackageTBS", &package[4..outer - 2]);
+    package[outer..].copy_from_slice(&signature);
+    package
+}
+
+/// With such a key in the group, nobody could change it any more, not even to take that device
+/// out. Without the extension, the whole list would be refused, and nothing would say for whom.
+#[test]
+fn a_package_that_cannot_serve_is_refused_before_it_is_kept() {
+    let g = Grown::new();
+    let mut room = Room::new(&g);
+    let (bob, p) = (bob(&g), Provider::default());
+    let good = bob.package(&p, clock(), false).unwrap();
+    let judge = |room: &Room, package: &[u8]| {
+        room.group.check_package(&room.p, &alice(&g), now(&g.ledger), bob.device, package)
+    };
+    for which in 0..3 {
+        let package = unusable(good.clone(), &bob.pair.seed, which);
+        assert_eq!(judge(&room, &package), Err(Error::Mls("validate package")), "{which}");
+        let invited = room.invite(&[(bob.device, &package)]).map(|_| ());
+        assert_eq!(invited, Err(Error::Mls("validate package")), "{which}");
+    }
+    // Signed again as it was, it is still good.
+    let same = unusable(good, &bob.pair.seed, 3);
+    assert_eq!(judge(&room, &same), Ok(()));
+    room.invite(&[(bob.device, &same)]).unwrap();
+}
+
+/// Bob, a plain member, lets the agent in by a client that lies. What the change says of the
+/// key of a member is signed, and does not make it a key.
+#[test]
+fn a_change_that_brings_a_key_that_is_not_one_counts_for_nobody() {
+    let g = Grown::new();
+    let (bob, agent) = (bob(&g), agent(&g));
+    let try_it = |his: u64, theirs: u64| {
+        let mut room = Room::new(&g);
+        let (b, c) = (Provider::default(), Provider::default());
+        let way = room.let_in(&[(bob.device, &bob.package(&b, clock(), false).unwrap())]);
+        let mut group = room.join(&bob, &b, &way).unwrap();
+        c.1.pair.store(theirs, Relaxed);
+        let package = agent.package(&c, clock(), false).unwrap();
+        b.1.pair.store(his, Relaxed);
+        b.1.seal.store(true, Relaxed);
+        let to = [(agent.device, &package[..])];
+        let (change, _) = group.invite(&b, &bob, now(&g.ledger), &to).unwrap();
+        let (change, _) = room.post_by(&bob, Detail::Change, change);
+        let judged = room.group.apply_change(&room.p, &g.ledger, &change);
+        if judged.is_ok() {
+            // Whatever the lie was, the group can go on.
+            let at = now(&g.ledger);
+            room.group.remove(&room.p, &alice(&g), at, agent.device).unwrap();
+        }
+        (judged, b.1.pair.load(Relaxed) == 0)
+    };
+    assert_eq!(try_it(0, 0).0, Ok(()));
+    // The second key of a package is the one of the leaf.
+    assert_eq!(try_it(0, 2).0, Err(Error::Identity));
+    // Each key that his own change draws: his own is among them, and not all are in the change.
+    let mut all = vec![];
+    for nth in 1.. {
+        let (judged, lied) = try_it(nth, 0);
+        if !lied {
+            assert_eq!(judged, Ok(()));
+            break;
+        }
+        all.push(judged);
+    }
+    assert!(all.contains(&Err(Error::Identity)), "{all:?}");
+    assert_eq!(Error::Identity.verdict(Kind::Change), Verdict::Worthless);
 }

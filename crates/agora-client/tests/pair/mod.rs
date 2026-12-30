@@ -10,7 +10,7 @@ use agora_contract::{
     frame::{Detail, Envelope, Header, Point},
     ids::{DeviceId, LogId, RequestId},
     policy::{Class, Policy, Writers},
-    relay::{Appended, Chain, Code, Entry, Page, Position, Progress, Relay},
+    relay::{Appended, Chain, Code, Entry, Page, Position, Progress, Relay, Slot},
 };
 use agora_core::{
     directory::{By, Ledger, Sight},
@@ -41,14 +41,19 @@ pub struct Link<'a> {
     pub taken: Cell<bool>,
     /// Done to the next page of the log.
     twist: Cell<Option<Twist<'a>>>,
+    /// How many pages come before that one.
+    before: Cell<usize>,
     /// The largest payload, in place of what the relay says.
     pub entry_bytes: Cell<Option<u64>>,
+    /// The retention took the entries up to this one.
+    pub emptied: Cell<u64>,
 }
 impl<'a> Link<'a> {
     pub fn new(g: &'a Grown, device: &'a DeviceId) -> Self {
         let (lose, posts, instead) = (Cell::default(), Cell::default(), Cell::default());
         let (taken, twist, entry_bytes) = (Cell::default(), Cell::default(), Cell::default());
-        Self { g, device, lose, posts, instead, taken, twist, entry_bytes }
+        let (emptied, before) = (Cell::default(), Cell::default());
+        Self { g, device, lose, posts, instead, taken, twist, before, entry_bytes, emptied }
     }
     /// Nothing false is said any more.
     pub fn heal(&self) {
@@ -67,7 +72,15 @@ impl<'a> Link<'a> {
         told
     }
     pub fn twist(&self, how: impl FnOnce(&mut Page) + 'a) {
+        self.twist_after(0, how);
+    }
+    pub fn twist_after(&self, pages: usize, how: impl FnOnce(&mut Page) + 'a) {
+        self.before.set(pages);
         self.twist.set(Some(Box::new(how)));
+    }
+    /// Whether the false page was given.
+    pub fn twisted(&self) -> bool {
+        self.twist.take().is_none()
     }
 }
 impl Transport for Link<'_> {
@@ -90,11 +103,16 @@ impl Transport for Link<'_> {
         if post && self.lose.replace(false) {
             return Err(Error::Transport);
         }
-        if path.contains("/entries?after=")
-            && let Some(twist) = self.twist.take()
-        {
-            let mut page = serde_json::from_slice(&answer.body).unwrap();
-            twist(&mut page);
+        if path.contains("/entries?after=") && answer.status == 200 {
+            let mut page: Page = serde_json::from_slice(&answer.body).unwrap();
+            let emptied = self.emptied.get();
+            for slot in page.entries.iter_mut().filter(|slot| slot.number().get() <= emptied) {
+                *slot = Slot::Emptied(slot.number());
+            }
+            match self.before.get() {
+                0 => self.twist.take().into_iter().for_each(|twist| twist(&mut page)),
+                pages => self.before.set(pages - 1),
+            }
             return Ok((200, serde_json::to_vec(&page).unwrap()));
         }
         if let ("/v0/relay", Some(most)) = (path, self.entry_bytes.get()) {
@@ -137,6 +155,24 @@ pub fn revoke(g: &Grown, ledger: &mut Ledger, target: &DeviceId) {
     kept(line, &g.world, ledger, &g.admin.id);
 }
 
+/// This one came with another time on its last line.
+pub fn another_directory(g: &Grown, tip: &Ledger) -> Ledger {
+    let mut ledger = Ledger::new(*g.ledger.organisation(), g.log.clone());
+    for mut line in g.world.page(&g.member.id, &g.log, 0).unwrap() {
+        if line.number == Grown::point(tip).number {
+            line.time = 1_u64.try_into().unwrap();
+        }
+        _ = ledger.read(&line, &AwsLc);
+    }
+    ledger
+}
+pub fn only_group(error: Error) -> group::Error {
+    match error {
+        Error::Group(why) => why,
+        other => panic!("{other:?}"),
+    }
+}
+
 /// A channel where Alice let Bob in, read by both up to the same entry.
 pub struct Pair {
     pub log: LogId,
@@ -146,15 +182,14 @@ pub struct Pair {
     pub b: Provider,
     pub second: Group,
 }
-pub fn pair(g: &Grown) -> Pair {
-    let (log, mut chain) = g.channel();
-    let (a, b) = (Provider::default(), Provider::default());
-    let (alice, bob) = people(g);
+/// A channel that Alice has just made: its log is empty.
+pub fn made(g: &Grown, class: Class) -> (LogId, Chain, Provider, Group) {
+    let ((log, chain), a) = (g.channel(), Provider::default());
     let bytes = Policy {
         channel: log.clone(),
         name: "team".to_owned().try_into().unwrap(),
         home: None,
-        class: Class::Internal,
+        class,
         writers: Writers::Everyone,
         admins: vec![g.admin_person.clone()],
         by: g.admin.id.clone(),
@@ -163,7 +198,13 @@ pub fn pair(g: &Grown) -> Pair {
     .write()
     .unwrap();
     let policy = g.admin.authority().policy(&AwsLc, &bytes).unwrap();
-    let mut first = alice.create(&a, &log, now(&g.ledger), &policy).unwrap();
+    let first = people(g).0.create(&a, &log, now(&g.ledger), &policy).unwrap();
+    (log, chain, a, first)
+}
+pub fn pair(g: &Grown) -> Pair {
+    let (log, mut chain, a, mut first) = made(g, Class::Internal);
+    let b = Provider::default();
+    let (alice, bob) = people(g);
     let package = bob.package(&b, clock(), false).unwrap();
     let (change, welcome) =
         first.invite(&a, &alice, now(&g.ledger), &[(bob.device, &package)]).unwrap();
@@ -360,6 +401,9 @@ impl Host<'_> {
     }
     pub fn invite(&mut self, to: &[DeviceId]) -> Result<RequestId, Error> {
         self.client.as_mut().unwrap().invite(&self.id, now(&self.ledger), to)
+    }
+    pub fn asking(&mut self) -> Vec<DeviceId> {
+        self.client.as_mut().unwrap().asking(&self.ledger).unwrap()
     }
     pub fn welcome(&mut self) -> Result<Option<RequestId>, Error> {
         self.client.as_mut().unwrap().welcome(&self.id, now(&self.ledger))
