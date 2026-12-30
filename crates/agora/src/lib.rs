@@ -5,6 +5,7 @@
 pub mod link;
 pub mod mcp;
 mod peer;
+pub mod room;
 pub mod say;
 pub mod server;
 pub mod watch;
