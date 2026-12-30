@@ -5,7 +5,7 @@ from html.parser import HTMLParser
 from urllib.parse import urlsplit
 from xml.etree import ElementTree as ET
 
-from build import EN, FR, OUTPUT, ROOT
+from build import EN, FR, GUIDE_REV, HERE, OUTPUT, ROOT
 
 
 class Page(HTMLParser):
@@ -47,11 +47,17 @@ def check():
                 raise ValueError(f"{path.name}: broken link {link!r}")
     assets = {"app.js", "theme.js", "style.css", "logo.svg", ".nojekyll"}
     references = {file.stem for file in (ROOT / "docs").glob("*.md")}
+    sources = {line.split()[1] for line in (HERE / "matrix/links.md").read_text().splitlines()
+               if line.startswith("[")}
+    if any("/agora/blob/" in url and f"/blob/{GUIDE_REV}/" not in url for url in sources):
+        raise ValueError("Check the comparison's code links against the reviewed revision")
     for folder, chapters in [(OUTPUT, FR), (OUTPUT / "en", EN)]:
+        if missing := sources.difference(pages[folder / "matrix.html"].links):
+            raise ValueError(f"{folder}: missing comparison sources: {sorted(missing)}")
         index = folder / "search.js"
         assets.add(index.relative_to(OUTPUT).as_posix())
         entries = json.loads(index.read_text().removeprefix("const pages = ").strip().removesuffix(";"))
-        slugs = chapters.keys() | references
+        slugs = chapters.keys() | {"matrix"} | references
         if {entry[0] for entry in entries} != slugs or len(entries) != len(slugs):
             raise ValueError(f"{index}: search does not cover every page exactly once")
         for slug in slugs:

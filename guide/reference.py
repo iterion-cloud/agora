@@ -1,4 +1,4 @@
-"""Render Agora's Markdown reference pages with Pandoc 3."""
+"""Render Agora's Markdown pages with Pandoc 3."""
 
 import re
 import subprocess
@@ -15,13 +15,15 @@ TAGS = set("""
 ATTRIBUTES = {"id", "class", "type", "start", "title", "href"}
 
 
-def _render(path: Path) -> ET.Element:
-    if path.is_symlink() or not re.fullmatch(r"[a-z0-9_-]+", path.stem):
-        raise ValueError(f"{path}: expected a regular Markdown file")
+def _render(path: Path, *definitions: Path) -> ET.Element:
+    sources = (path, *definitions)
+    for source in sources:
+        if source.is_symlink() or not re.fullmatch(r"[a-z0-9_-]+", source.stem):
+            raise ValueError(f"{source}: expected a regular Markdown file")
     html = subprocess.check_output(
         ["pandoc", "--sandbox", "--quiet", "--from=gfm", "--to=html5",
          "--no-highlight", "--wrap=none"],
-        input=path.read_text(encoding="utf-8"), encoding="utf-8",
+        input="\n\n".join(p.read_text(encoding="utf-8") for p in sources), encoding="utf-8",
     )
     root = ET.fromstring(f"<article>{html}</article>")
     for node in root.iter():
@@ -32,6 +34,28 @@ def _render(path: Path) -> ET.Element:
     if len(root.findall(".//h1")) != 1 or root[0].tag != "h1":
         raise ValueError(f"{path}: expected a single leading H1")
     return root
+
+
+def comparison(folder: Path, lang: str):
+    """Keep row and column headings associated with each answer on narrow screens."""
+    page = _render(folder / f"{lang}.md", folder / "links.md")
+    title = "".join(page[0].itertext())
+    if "][" in "".join(page.itertext()):
+        raise ValueError(f"{lang}: unresolved comparison link")
+    page.tag = "div"
+    page.set("class", "comparison")
+    page.find("p").set("class", "lead")
+    headers = page.findall("table/thead/tr/th")
+    if len(headers) != 3:
+        raise ValueError(f"{lang}: expected a question and two comparison columns")
+    for header in headers:
+        header.set("scope", "col")
+    for row in page.findall("table/tbody/tr"):
+        row[0].tag = "th"
+        row[0].set("scope", "row")
+        for cell, header in zip(row[1:], headers[1:], strict=True):
+            cell.set("data-label", header.text)
+    return title, ET.tostring(page, encoding="unicode", method="html")
 
 
 def read_docs(folder: Path) -> dict[str, tuple[str, str, list[tuple[str, str]]]]:

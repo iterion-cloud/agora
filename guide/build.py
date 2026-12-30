@@ -12,14 +12,14 @@ from chapters import FR
 from diagrams import draw
 from english import EN
 from icons import icon
-from reference import read_docs
+from reference import comparison, read_docs
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 OUTPUT = ROOT / "target/pages"
 REPO = "https://github.com/iterion-cloud/agora"
-# Update this only when checking the diagrams against a newer implementation.
-DIAGRAM_REV = "9624de007c312d7a047c593e8c40ea8c7444cda0"
+# Update this only when checking the diagrams and comparison against a newer implementation.
+GUIDE_REV = "9624de007c312d7a047c593e8c40ea8c7444cda0"
 # Optional short labels, in navigation order. New pages follow in filename order.
 REFS = {
     "harness": ("Outils MCP", "MCP tools"), "daemon": ("Démon", "Daemon"),
@@ -99,23 +99,24 @@ def reference(slug, page, t, source):
 <article lang="en"><h1>{escape(title)}</h1>{contents}{body}</article>'''
 
 
-def layout(slug, title, body, chapters, lang, t, labels, source):
+def layout(slug, title, description, body, guide_labels, lang, t, labels, source):
     path = "" if lang == "fr" else "../"
     other = "en/" if lang == "fr" else "../"
     label = t("Guide visuel", "Visual guide")
     refs = t("Référence", "Reference")
-    group = label if slug in chapters else refs
-    revision = DIAGRAM_REV if slug in chapters else source
-    revision_label = t("Schémas vérifiés sur", "Diagrams checked against") if slug in chapters else "Source"
+    group = label if slug in guide_labels else refs
+    revision = GUIDE_REV if slug in guide_labels else source
+    revision_label = t("Version étudiée", "Revision reviewed") if slug in guide_labels else "Source"
 
     def item(key, name):
         active = ' aria-current="page"' if key == slug else ""
-        glyph = icon(key) if key in chapters else ""
+        glyph = icon(key) if key in guide_labels else ""
         return f'<a href="{key}.html"{active}>{glyph}{escape(name)}</a>'
 
-    nav = ''.join(item(k, v.name) for k, v in chapters.items())
+    nav = ''.join(item(k, v) for k, v in guide_labels.items())
     technical = ''.join(item(k, v) for k, v in labels.items())
-    items = list(chapters) + list(labels)
+    names = guide_labels | labels
+    items = list(names)
     idx = items.index(slug)
 
     def adjacent(direction):
@@ -123,7 +124,7 @@ def layout(slug, title, body, chapters, lang, t, labels, source):
         if not 0 <= j < len(items):
             return "<span></span>"
         key = items[j]
-        name = chapters[key].name if key in chapters else labels[key]
+        name = names[key]
         arrow = icon("left" if direction < 0 else "right")
         return f'<a href="{key}.html">{arrow if direction<0 else ""}{escape(name)}{arrow if direction>0 else ""}</a>'
 
@@ -134,7 +135,7 @@ def layout(slug, title, body, chapters, lang, t, labels, source):
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{escape(title)} · Agora</title>
-<meta name="description" content="{escape(chapters[slug].lead if slug in chapters else title)}">
+<meta name="description" content="{escape(description)}">
 <link rel="icon" href="{path}logo.svg" type="image/svg+xml">
 <script src="{path}theme.js"></script>
 <link rel="stylesheet" href="{path}style.css">
@@ -165,7 +166,7 @@ def layout(slug, title, body, chapters, lang, t, labels, source):
 </nav></aside>
 <main id="content">
 <div class="crumb"><span>{icon("book")} {group}</span>{icon("right")}
-<span>{escape(chapters[slug].name if slug in chapters else labels[slug])}</span></div>
+<span>{escape(names[slug])}</span></div>
 {body}
 <nav class="pager" aria-label="Pages">{adjacent(-1)}{adjacent(1)}</nav>
 <footer><span>Agora · <a href="{REPO}/blob/{source}/LICENSE">MIT</a></span>
@@ -185,21 +186,27 @@ def edition(out, lang, chapters, docs, source):
         return fr if lang == "fr" else en
 
     out.mkdir(exist_ok=True)
+    guide_labels = {key: chapter.name for key, chapter in chapters.items()}
+    guide_labels["matrix"] = t("Agora et Matrix", "Agora and Matrix")
     labels = {key: t(*pair) for key, pair in REFS.items() if key in docs}
     for key, (title, _, _) in docs.items():
         labels.setdefault(key, title)
     search = []
-    for slug in [*chapters, *labels]:
+    for slug in [*guide_labels, *labels]:
         if slug in chapters:
             c = chapters[slug]
             title = c.title
             body = guide(slug, c, t, out, labels)
             search_text = " ".join([c.name, c.lead, c.caption, c.limit, *(" ".join(s) for s in c.steps)])
+        elif slug == "matrix":
+            title, body = comparison(HERE / "matrix", lang)
+            search_text = unescape(re.sub("<[^>]+>", "", body))
         else:
             title = docs[slug][0]
             body = reference(slug, docs[slug], t, source)
             search_text = labels[slug] + " " + unescape(re.sub("<[^>]+>", "", docs[slug][1]))
-        html = layout(slug, title, body, chapters, lang, t, labels, source)
+        description = chapters[slug].lead if slug in chapters else title
+        html = layout(slug, title, description, body, guide_labels, lang, t, labels, source)
         (out / f"{slug}.html").write_text(html)
         search.append([slug, title, " ".join(search_text.replace("`", "").split())])
     (out / "search.js").write_text("const pages = " + json.dumps(search, ensure_ascii=False) + ";\n")
@@ -209,7 +216,7 @@ def build():
     if list(FR) != list(EN):
         raise ValueError("Missing visual guide chapter")
     docs = read_docs(ROOT / "docs")
-    if collisions := FR.keys() & docs.keys():
+    if collisions := (FR.keys() | {"matrix"}) & docs.keys():
         raise ValueError(f"Reference names reserved for the guide: {sorted(collisions)}")
     source = source_revision()
     OUTPUT.parent.mkdir(exist_ok=True)

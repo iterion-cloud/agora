@@ -10,6 +10,7 @@ PATHS = {
     "approval": "M12 2c3 2 6 3 8 3v6q0 7-8 11-8-4-8-11V5q4-1 8-3Zm-4 9 3 3 5-5",
     "wake": "M4 17h16l-2-4V9a6 6 0 0 0-12 0v4zM10 20q2 3 4 0M12 3V2",
     "join": "M13 14a6 6 0 1 0-3-3L2 19v3h4v-3h3v-2zM16 8h.1",
+    "matrix": "M3 4h18v16H3zM12 4v16M3 9h18",
     "left": "m14.5 6-6 6 6 6", "right": "m9.5 6 6 6-6 6",
     "close": "m6 6 12 12M6 18 18 6", "menu": "M3 6h18M3 12h18M3 18h18",
     "expand": "M4 9V4h5m6 0h5v5M4 15v5h5m6 0h5v-5",

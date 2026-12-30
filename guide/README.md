@@ -1,9 +1,10 @@
 # Agora visual guide
 
 Read the [English edition](https://iterion-cloud.github.io/agora/en/) or the
-[French edition](https://iterion-cloud.github.io/agora/). Each chapter has a
+[French edition](https://iterion-cloud.github.io/agora/). Each diagram has a
 standalone SVG, a smaller layout for narrow screens and a step-by-step view.
-The two editions share the original English reference pages.
+Both editions compare Agora and Matrix for agent harnesses and share
+the original English reference pages.
 
 ## Build and check
 
@@ -22,12 +23,15 @@ motion preferences. The build replaces the generated directory. Keep edits in
 
 ## Keep the guide current
 
-- When you verify the diagrams against a newer implementation, update
-  `DIAGRAM_REV` in `build.py`. Each reference page links separately to
+- When you verify the diagrams and comparison against a newer implementation,
+  update `GUIDE_REV` in `build.py` and the code links in `matrix/links.md`.
+  Each reference page links separately to
   the Markdown at the revision used to build the site.
 - Update `chapters.py` and `english.py` together. The step numbers match
   the groups in `diagrams.py`, including its compact views. The overview
   reuses drawings from `art.svg`.
+- Edit `matrix/fr.md` and `matrix/en.md` together. Both tables use the same
+  link definitions from `matrix/links.md`. The first column holds the questions.
 - Add a reference as `docs/<name>.md` with one leading H1. Use lowercase
   letters, digits, hyphens and underscores and avoid visual chapter names.
   Both editions include it in navigation and search. Optional labels in
