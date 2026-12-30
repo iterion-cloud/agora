@@ -81,7 +81,8 @@ pub trait Service: Sync {
     fn inbox(&self, caller: &Caller, inbox: Inbox) -> Result<Waiting, Fault>;
     fn read(&self, caller: &Caller, read: Read) -> Result<Letter, Fault>;
     /// The program has the letter that it asked for: its message waits no more, and its
-    /// `read` receipt leaves. This never comes for a letter that was lost on its way.
+    /// `read` receipt leaves. This does not come for a letter that was lost on its way, and can
+    /// come for a call that was cancelled in its last milliseconds.
     fn got(&self, caller: &Caller, read: Read);
     /// The watch has printed the event that `next` gave with this position. This never comes
     /// for one that a watch had no time to print.
@@ -208,8 +209,8 @@ fn serve(stream: &UnixStream, service: &impl Service) {
     }
 }
 
-/// Nothing for a program of another account, or for one that never asks. `letter` is what
-/// asked for the letter that this answer holds.
+/// Nothing for a program of another account, or for one that never asks. `held` is what the
+/// program will say that it has, once this answer reached it.
 fn answer(stream: &UnixStream, service: &impl Service, held: &mut Option<Held>) -> Option<Reply> {
     peer::same_account(stream).ok()?;
     let folder = peer::folder(stream);
