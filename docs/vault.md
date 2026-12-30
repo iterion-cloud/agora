@@ -32,7 +32,7 @@ The way is written in the header. `Vault::way_of` reads it, so that you know wha
 | Way | What opens it | Protects against | Does not protect against |
 |---|---|---|---|
 | `Keyring` | A random key in the Secret Service of the desktop, or in the login keychain of macOS | A copy of the disk or of the directory, as well as the keyring itself is protected | On Linux, any program of the same account while the keyring is open |
-| `Passphrase` | Argon2id, 64 MiB, 3 passes, 4 lanes | A copy of the disk, as far as the passphrase is hard to guess | A weak passphrase; a program that reads it as it is typed |
+| `Passphrase` | 64 MiB of Argon2id, 3 passes, 4 lanes | A copy of the disk, as far as the passphrase is hard to guess | A weak passphrase; a program that reads it as it is typed |
 | `Given` | 32 random bytes from the caller, for instance a systemd credential | A copy of the directory without the key | Whoever reads the place where you keep the key |
 
 None of them protects against an administrator of the machine, or against a program that reads the memory of yours.
