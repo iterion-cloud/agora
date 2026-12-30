@@ -486,11 +486,10 @@ impl Group {
         }
     }
     /// Whether the welcome of these devices can still leave: each one is a member, and
-    /// nothing shut it out since the change that let it in.
+    /// nothing shut it out since the change that let it in. With a directory that `check_told`
+    /// accepts, a device that the log shut out is revoked there.
     pub fn may_welcome(&self, snapshot: Snapshot<'_>, to: &[DeviceId]) -> Result<(), Error> {
-        let is_in = |device: &DeviceId| {
-            self.has(device) && self.allowed(device).is_ok() && snapshot.revoked(device).is_none()
-        };
+        let is_in = |device: &DeviceId| self.has(device) && snapshot.revoked(device).is_none();
         if to.iter().all(is_in) { Ok(()) } else { Err(Error::Revoked) }
     }
     /// Whether `invite` can use this key package for that device now. The relay hands it

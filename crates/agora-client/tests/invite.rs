@@ -113,7 +113,7 @@ fn the_first_change_of_a_channel_can_be_an_invitation() {
 /// It would open every note since the change that let it in.
 #[test]
 fn no_welcome_leaves_for_a_device_that_is_out() {
-    for out in ["revoked", "removed", "announced"] {
+    for out in ["revoked", "removed"] {
         let crowd = Crowd::new();
         let (mut alice, mut bob) = start(&crowd);
         let link = Link::new(&crowd.g, &crowd.g.member.id);
@@ -128,21 +128,11 @@ fn no_welcome_leaves_for_a_device_that_is_out() {
         // It is signed first, and the rest comes before it leaves.
         let welcome = bob.welcome().unwrap().unwrap();
         alice.read();
-        match out {
-            "revoked" => revoke(&crowd.g, &mut bob.ledger, &both[0]),
-            "removed" => {
-                alice.remove(&both[0]);
-                bob.read(&link);
-            }
-            // The log shut it out, by a line that is not in the directory any more.
-            _ => {
-                revoke(&crowd.g, &mut alice.ledger, &both[0]);
-                alice.announce();
-                let before = std::mem::replace(&mut bob.ledger, alice.ledger.clone());
-                bob.read(&link);
-                bob.ledger = before;
-                bob.client().forget_directory().unwrap();
-            }
+        if out == "revoked" {
+            revoke(&crowd.g, &mut bob.ledger, &both[0]);
+        } else {
+            alice.remove(&both[0]);
+            bob.read(&link);
         }
         let posts = link.posts.get();
         for _ in 0..2 {
@@ -159,6 +149,40 @@ fn no_welcome_leaves_for_a_device_that_is_out() {
         // Nothing of that invitation is in the way of the next one.
         assert!(matches!(bob.invite(&both), Err(Error::NotTaken(device)) if device == both[0]));
     }
+}
+
+/// The directory that the owner went back to does not have the line by which the log shut the
+/// newcomer out.
+#[test]
+fn no_welcome_leaves_by_a_directory_that_misses_a_revocation() {
+    let crowd = Crowd::new();
+    let (mut alice, mut bob) = start(&crowd);
+    let link = Link::new(&crowd.g, &crowd.g.member.id);
+    let carol = Newcomer::new(&crowd, CAROL);
+    let to = [carol.publish().id.device.clone()];
+    bob.take(&link, &to[0]).unwrap();
+    bob.invite(&to).unwrap();
+    bob.flush(&link);
+    bob.read(&link);
+    let welcome = bob.welcome().unwrap().unwrap();
+    alice.read();
+    revoke(&crowd.g, &mut alice.ledger, &to[0]);
+    alice.announce();
+    let right = alice.ledger.clone();
+    let before = std::mem::replace(&mut bob.ledger, right.clone());
+    bob.read(&link);
+    bob.ledger = before;
+    let point = Grown::point(&bob.ledger);
+    bob.client().change_directory(point).unwrap();
+    let posts = link.posts.get();
+    for _ in 0..2 {
+        let held = bob.flush_one(&link);
+        assert!(matches!(&held, Err(Error::Group(group::Error::OlderDirectory))), "{held:?}");
+    }
+    bob.ledger = right;
+    let held = bob.flush_one(&link);
+    assert!(matches!(&held, Err(Error::Unwelcome(request)) if *request == welcome), "{held:?}");
+    assert_eq!(link.posts.get(), posts);
 }
 
 #[test]
