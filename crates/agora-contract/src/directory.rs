@@ -432,6 +432,11 @@ impl Directory {
         self.people.get(id)
     }
 
+    /// The devices of a person and the machines of their agents, revoked or not.
+    pub fn devices(&self, of: &PersonId) -> impl Iterator<Item = (&DeviceId, &Device)> {
+        self.devices.iter().filter(move |(_, device)| device.owner.person() == of)
+    }
+
     /// The devices that stopped counting with this line.
     pub fn revoked_by(&self, line: EntryNumber) -> impl Iterator<Item = &DeviceId> {
         self.devices.iter().filter(move |(_, d)| d.revoked == Some(line)).map(|(id, _)| id)

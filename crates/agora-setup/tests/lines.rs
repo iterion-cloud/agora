@@ -107,6 +107,8 @@ fn of_two_lines_that_differ_none_is_taken() {
         format!("{other}\n{INVITE} merci"),
         format!("{}\n{other}", &INVITE[..300]),
         format!("{INVITE}\n{other}\n{INVITE}"),
+        // One that this version cannot read is a line all the same.
+        format!("{}\n{other}", INVITE.replacen(":0", ":1", 1)),
     ] {
         assert_eq!(Invitation::read(&text), Err(Misread::Several), "{text}");
     }
