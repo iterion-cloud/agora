@@ -174,7 +174,7 @@ impl Ledger {
     }
 
     /// The line that revoked this device, among those read so far.
-    pub(crate) fn revoked(&self, id: &DeviceId) -> Option<EntryNumber> {
+    pub fn revoked(&self, id: &DeviceId) -> Option<EntryNumber> {
         let last = EntryNumber::try_from(self.position().number.get()).ok()?;
         self.directory.enrolled(id, last)?.revoked
     }

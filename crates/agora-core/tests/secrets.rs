@@ -171,6 +171,7 @@ fn a_password_is_seen_however_it_is_written() {
             "\u{1b}[01;31m\u{1b}[Kcle_api = ",
             "{\".env\": \"PORT=8080\\ncle_api=",
             "b'PORT=8080\\r\\ncle_privee=",
+            "PORT=8080\\rcle_privee=",
             "\\tcle_secrete = ",
             "Secret keys: ",
             "Le “mot de passe” : ",

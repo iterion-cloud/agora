@@ -21,16 +21,8 @@ use agora_core::{
     group,
     keys::{Organisation, Pair as Keys},
 };
-use common::{Grown, kept, request};
+use common::{Grown, clock, kept, request};
 use crowd::{AGENT, CAROL, Crowd, Invitation, Judged, LAPTOP, Member, NAMES};
-use openmls::prelude::{
-    BasicCredential, Capabilities, CredentialType, CredentialWithKey, ExtensionType, KeyPackage,
-    Lifetime, MlsMessageOut,
-};
-use openmls_traits::{
-    signatures::{Signer, SignerError},
-    types::SignatureScheme,
-};
 use pair::{Dice, Host, Link, Pair, changed, now, pair, revoke};
 use std::{collections::BTreeMap, sync::atomic::Ordering::Relaxed};
 
@@ -89,15 +81,6 @@ fn the_client_lets_go_of_its_own_change_when_it_counts_for_nothing() {
     host.queue(b"goes on").unwrap();
 }
 
-struct Signing<'a>(&'a agora_core::keys::Pair);
-impl Signer for Signing<'_> {
-    fn sign(&self, data: &[u8]) -> Result<Vec<u8>, SignerError> {
-        self.0.seed.sign(&AwsLc, data).map_err(|_| SignerError::SigningError)
-    }
-    fn signature_scheme(&self) -> SignatureScheme {
-        SignatureScheme::MLDSA87
-    }
-}
 /// A member that never makes a change keeps the key it came in with.
 #[test]
 fn an_old_member_keeps_nobody_out() {
@@ -105,25 +88,10 @@ fn an_old_member_keeps_nobody_out() {
     let (mut alice, _) = start(&crowd);
     // The key of the laptop is valid for a moment, and the relay takes the change in time.
     let (p, laptop) = (Provider::default(), crowd.id(LAPTOP));
-    let clock = || std::time::UNIX_EPOCH.elapsed().unwrap().as_secs();
     let end = clock() + 3;
-    let credential = CredentialWithKey {
-        credential: BasicCredential::new(laptop.device.as_str().as_bytes().to_vec()).into(),
-        signature_key: laptop.pair.key.as_bytes().to_vec().into(),
-    };
-    let capabilities = Capabilities::builder()
-        .ciphersuites(vec![group::SUITE])
-        .extensions([0xfa60, 0xfa61].map(ExtensionType::Unknown).to_vec())
-        .credentials(vec![CredentialType::Basic])
-        .build();
-    let package = KeyPackage::builder()
-        .leaf_node_capabilities(capabilities)
-        .key_package_lifetime(Lifetime::init(end - 3600, end))
-        .build(group::SUITE, &p, &Signing(laptop.pair), credential)
-        .unwrap();
-    let package = MlsMessageOut::from(package.into_key_package()).to_bytes().unwrap();
-    let at = now(&alice.ledger);
-    let (change, _) = alice.group.invite(&alice.p, &alice.id, at, laptop.device, &package).unwrap();
+    let package = laptop.package(&p, end - group::LIFE, false).unwrap();
+    let (at, to) = (now(&alice.ledger), [(laptop.device, &package[..])]);
+    let (change, _) = alice.group.invite(&alice.p, &alice.id, at, &to).unwrap();
     crowd.g.world.faults().ahead.store(-1800, Relaxed);
     alice.post(&alice.sign(Detail::Change, change));
     crowd.g.world.faults().ahead.store(0, Relaxed);
@@ -251,6 +219,38 @@ fn a_channel_keeps_the_directory_that_it_was_made_under() {
 }
 fn another(ledger: &Ledger) -> group::Error {
     group::Error::Directory(Sight::Another { mine: ledger.position().digest })
+}
+
+/// A change cites at least the lines that the last one did, and so does whoever announces a
+/// revocation.
+#[test]
+fn the_directory_of_the_last_change_is_the_least_that_counts() {
+    let crowd = Crowd::new();
+    let (mut alice, mut bob) = start(&crowd);
+    let link = Link::new(&crowd.g, &crowd.g.member.id);
+    let mut laptop = alice.let_in(crowd.id(LAPTOP));
+    let older = Grown::point(&laptop.ledger);
+    let renames = |member: &mut Member, by, name: &str| {
+        let policy = changed(by, &member.group, |policy| {
+            policy.name = name.to_owned().try_into().unwrap();
+        });
+        let Member { group, p, id, ledger, .. } = member;
+        group.change_policy(p, id, now(ledger), &policy).unwrap()
+    };
+    // A device that is not in this channel.
+    revoke(&crowd.g, &mut alice.ledger, &crowd.tablet.id);
+    let change = renames(&mut alice, &crowd.g.admin, "later");
+    alice.post(&alice.sign(Detail::Change, change));
+    assert_eq!(alice.last(), Judged::Counts(None));
+    laptop.read();
+    let before = group::Snapshot::new(&laptop.ledger, older).unwrap();
+    let announced = laptop.group.unannounced(&laptop.id, before);
+    assert_eq!(announced, Err(group::Error::OlderDirectory));
+    // It administers too, and nothing else is wrong with its change.
+    let change = renames(&mut laptop, &crowd.laptop, "older");
+    laptop.post(&laptop.sign_at(older, Detail::Change, change));
+    assert_eq!(alice.last(), worthless("OlderDirectory"));
+    assert_eq!(bob.read(&link).1.last().unwrap(), "OlderDirectory");
 }
 
 /// Carol comes in after the laptop was shut out, and has not read that.

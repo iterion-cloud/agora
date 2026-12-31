@@ -1,4 +1,7 @@
 //! The socket, by the side of the daemon.
+//!
+//! No test starts a program here: until it runs, a process that begins holds the files of this
+//! one, and the lock of a daemon that ended with them.
 
 mod fake;
 

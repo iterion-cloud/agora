@@ -3,6 +3,7 @@
 //! See `docs/daemon.md` and `docs/harness.md`.
 
 pub mod book;
+pub mod connect;
 pub mod daemon;
 pub mod link;
 pub mod mail;
@@ -14,5 +15,6 @@ pub mod say;
 pub mod server;
 pub mod watch;
 mod wire;
+pub mod yaml;
 
 pub use wire::FORMAT;
