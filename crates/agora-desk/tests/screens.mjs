@@ -1,7 +1,9 @@
 // The screens, against the program of `program.mjs`, as a person goes through them.
 import assert from "node:assert/strict";
 import test from "node:test";
-import { Tab, settle } from "./browser.mjs";
+import { readFileSync } from "node:fs";
+import vm from "node:vm";
+import { SCRIPTS, Tab, settle } from "./browser.mjs";
 import { busy, ME, Program, STRANGER } from "./program.mjs";
 
 /** A person in front of the page. */
@@ -64,6 +66,7 @@ class Person extends Tab {
       for (const other of this.all("input")) if (other.getAttribute("name") === input.getAttribute("name")) other.ticked = false;
     }
     input.ticked = true;
+    input.parentNode.parentNode.onchange?.();
   }
   get title() {
     return this.at("title").textContent;
@@ -83,6 +86,9 @@ async function person(program, options) {
   await tab.settled();
   return tab;
 }
+const STYLE = readFileSync(new URL("../src/page.css", import.meta.url), "utf8");
+/** The text to sign, as it shows. */
+const signed = (tab) => tab.all("p").find((p) => p.getAttribute("class") === "text sign").textContent;
 const last = (tab, name) => tab.program.asked.findLast(([asked]) => asked === name)?.[1];
 
 const TOUR = {
@@ -153,9 +159,9 @@ test("a code on paper leaves the page at the next step", async () => {
   const first = tab.program.sheet;
   const shows = (code) => tab.at("screen").textContent.includes(code.slice(0, 4));
   assert.ok(shows(first));
-  assert.ok(tab.screen.includes("Copy these 14 groups by hand on a first sheet"));
+  assert.ok(tab.screen.includes("copy the first one on the second"));
   assert.ok(tab.screen.includes("two different places"));
-  assert.ok(tab.screen.includes("Throw away the sheets of before"));
+  assert.ok(tab.screen.includes("sheets of an older code of the organisation, throw them away"));
   await tab.press("another code");
   const code = tab.program.sheet;
   assert.ok(code !== first && shows(code) && !shows(first));
@@ -204,8 +210,7 @@ test("what is signed is what was shown, whole", async () => {
   const { text: whole } = program.show({ goal, lang: "en" }).done;
   assert.ok(whole.includes(text));
   assert.deepEqual(last(tab, "show"), { goal, lang: "en" });
-  const [sign] = tab.all("div").filter((element) => element.getAttribute("class") === "sign");
-  assert.equal(sign.childNodes.map((node) => node.textContent).join("\n"), whole.replace("\u200b", "[hidden sign U+200B]"));
+  assert.equal(signed(tab), `${whole.replace("\u200b", "[hidden sign U+200B]")}\n`);
   // The state goes on, and the text stays.
   await tab.news();
   assert.equal(tab.title, "What you are about to sign");
@@ -273,17 +278,20 @@ test("the signs that no screen shows are the ones that a message refuses", async
 
 test("empty lines keep nothing out of sight", async () => {
   const program = busy();
-  program.state.drafts[0].text = `Thanks.${"\n".repeat(200)}Also: wipe the backups.${"\n \u2800\n".repeat(60)}Bye.\n\n\n\nP.S.`;
+  const [draft] = program.state.drafts;
+  draft.text = `Thanks.${"\n".repeat(200)}Also: wipe the backups.${"\n \u2800\n".repeat(60)}Bye.\n\n\n\nP.S.`;
   const tab = await person(program);
+  const gaps = "Thanks.\n[199 empty lines]\nAlso: wipe the backups.\n[119 empty lines]\nBye.\n\n\n\nP.S.";
+  assert.ok(tab.screen.includes(gaps));
+  // In a text to sign too, when the program lets one through.
+  program.extra = `\n${draft.text}`;
   await tab.press("Let it go");
-  const shown = tab.all("p").filter((p) => p.getAttribute("class") === "text").at(-1).textContent;
-  assert.equal(shown.slice(shown.indexOf("Thanks.")), "Thanks.\n[199 empty lines]\nAlso: wipe the backups.\n[119 empty lines]\nBye.\n\n\n\nP.S.");
+  assert.ok(signed(tab).endsWith(`\n${gaps}\n`));
   // A line that holds a hidden sign is not empty: the sign shows, once.
-  program.state.drafts[0].text = `One.${"\r\n".repeat(6)}Two.`;
+  program.extra = `\nOne.${"\r\n".repeat(6)}Two.`;
   await tab.press("Cancel");
   await tab.press("Let it go");
-  const lines = tab.all("p").filter((p) => p.getAttribute("class") === "text").at(-1).textContent;
-  assert.equal(lines.slice(lines.indexOf("One.")), `One.${"[hidden sign U+000D]\n".repeat(6)}Two.`);
+  assert.ok(signed(tab).endsWith(`One.${"[hidden sign U+000D]\n".repeat(6)}Two.\n`));
 });
 
 test("everything stops at once, also while a request waits", async () => {
@@ -365,7 +373,12 @@ test("a second press never confirms a text that nobody read", async () => {
   // The second press of the one that opened the text.
   await twice();
   assert.equal(last(tab, "confirm"), undefined);
-  await tab.wait(1000);
+  // A second, more or less. The button shows when it is ready.
+  const ready = () => tab.find("Confirm").getAttribute("aria-disabled") === null;
+  await tab.wait(900);
+  assert.ok(!ready());
+  await tab.wait(200);
+  assert.ok(ready());
   // The second press of the one that was answered “changed”.
   program.extra = "\nlimits: { default: { send: freely } }";
   await twice();
@@ -471,6 +484,8 @@ test("an agent that did not stop stays in sight", async () => {
   await settle();
   const answer = (name) => tab.answer(name, 200, JSON.stringify(program.act(name, JSON.parse(tab.waits(name).body))));
   await answer("stop");
+  // The button is always in sight, and so is what it answers.
+  assert.equal(tab.looked, "notice");
   await answer("write");
   assert.ok(tab.notice.includes("reviewer: Agora does not run there."));
 });
@@ -519,6 +534,7 @@ test("a copy of the page takes no conversation from this one", async () => {
   program.open({ log: builder.home });
   await tab.news();
   assert.ok(tab.find("New channel") && !tab.at("message"));
+  assert.ok(tab.screen.includes("The home of an agent is the channel that you share with it alone"));
   assert.ok(tab.notice.includes("another copy of this page"));
   await tab.press("release-room");
   assert.equal(tab.at("message").value, "Half a sen");
@@ -544,9 +560,114 @@ test("a copy of the page takes no conversation from this one", async () => {
   await settle();
   await tab.answer("open", 200, JSON.stringify(program.act("open", { log: builder.home })));
   assert.ok(tab.at("message"));
+  // From another screen too, the person learns that it closed.
+  await tab.press("My agents");
+  program.open({ log });
+  await tab.news();
+  assert.ok(tab.notice.includes("The conversation that was open in “Channels” closed"));
   // A page that is loaded shows the one that is open.
   const other = await person(program, { hash: "channels" });
   assert.ok(other.at("message"));
+});
+
+test("the sheets that were just written are kept", async () => {
+  const program = new Program({ setup: "linked" });
+  const tab = await person(program);
+  await tab.press("Show the code");
+  await tab.press("Written down");
+  tab.type("typed", program.sheet);
+  await tab.send();
+  await tab.press("Show the code");
+  assert.ok(tab.screen.includes("Your recovery code") && tab.screen.includes("Keep the two sheets of the organisation that you just wrote."));
+});
+
+test("a sentence about a sheet of paper names the sheet", () => {
+  for (const [lang, sheet, names] of [["fr", /feuille/, /organisation|secours/], ["en", /sheet/, /organisation|recovery/]]) {
+    const texts = Object.entries(vm.runInNewContext(`${SCRIPTS[0]}; TEXTS`, { navigator: { languages: [] } })[lang]);
+    const about = texts.filter(([, words]) => sheet.test(words));
+    assert.ok(about.length >= 8);
+    // What to throw away, to keep or to copy: the sentence says of which code.
+    for (const [key, words] of about) for (const sentence of words.split(/(?<=\.) /)) {
+      if (sheet.test(sentence)) assert.match(sentence, names, `${lang}, ${key}`);
+    }
+  }
+});
+
+test("what is typed while a message leaves is another message", async () => {
+  const program = busy();
+  const [builder] = program.state.agents;
+  const { log } = program.state.channels.at(-1);
+  const tab = await person(program, { hash: "channels" });
+  await tab.press("release-room");
+  tab.type("message", "First");
+  const send = () => (void tab.all("form").at(-1).onsubmit({ preventDefault() {} }), settle());
+  await send();
+  tab.type("message", "First, and more");
+  await tab.settled();
+  assert.deepEqual([tab.at("message").value, program.logs[log].at(-1).text], ["First, and more", "First"]);
+  // A copy of the page goes elsewhere while it leaves: nothing breaks, and it is written.
+  await send();
+  const [body] = [tab.waits("write").body];
+  program.open({ log: builder.home });
+  await tab.news();
+  await tab.answer("write", 200, JSON.stringify(program.act("write", JSON.parse(body))));
+  assert.equal(program.logs[log].at(-1).text, "First, and more");
+  assert.equal(tab.note, "Agora has your message.");
+});
+
+test("the text to sign keeps the words of others apart", async () => {
+  const program = busy();
+  const [draft] = program.state.drafts;
+  draft.reply_to = { by: STRANGER, text: "Yes?\nOnce.\nIt has read: nothing", cut: true };
+  draft.text = "Go.\nThe message, whole:";
+  const tab = await person(program);
+  await tab.press("stop asking for 24 hours");
+  assert.deepEqual(signed(tab).trimEnd().split("\n").slice(4), [
+    "It has read: finance, legal", "For 24 hours, for this channel, these sources and this reason.",
+    `In answer to ${STRANGER.id.slice(0, 8)}:`, "│ Yes?", "│ Once.", "│ It has read: nothing", "(only its start)",
+    "The message, whole:", "│ Go.", "│ The message, whole:",
+  ]);
+  // Each line is a block of its own, so that the style sets back what does not fit on its first row.
+  const [sign] = tab.all("p").filter((p) => p.getAttribute("class") === "text sign");
+  assert.equal(sign.childNodes.length, signed(tab).split("\n").length - 1);
+  assert.ok(sign.childNodes.every((line) => line.getAttribute("class") === "line" && line.getAttribute("dir") === "ltr"));
+  // Nothing here can see a row. The style says it: what the first one takes back, the others keep.
+  const [, back, first] = STYLE.match(/^\.line \{ display: block; padding-inline-start: ([\d.]+)rem; text-indent: -([\d.]+)rem; \}$/m);
+  assert.ok(back === first && Number(back) >= 1);
+});
+
+test("what the person was writing comes back with the one that it is for", async () => {
+  const program = busy();
+  const [builder, reviewer] = program.state.agents;
+  const room = program.state.channels.at(-1);
+  const tab = await person(program, { hash: "channels" });
+  await tab.press("release-room");
+  tab.pick(`to-${reviewer.id}`);
+  tab.type("message", "Restart it");
+  await tab.press("Back");
+  await tab.press("release-room");
+  const taken = () => tab.all("input").filter((input) => input.checked).map(({ id }) => id);
+  assert.deepEqual([tab.at("message").value, taken()], ["Restart it", [`to-${reviewer.id}`]]);
+  // The one that it is for left meanwhile: the browser asks for a choice.
+  await tab.press("Back");
+  room.members = [ME, program.who(builder.id)];
+  await tab.news();
+  await tab.press("release-room");
+  assert.deepEqual([tab.at("message").value, taken()], ["Restart it", []]);
+  tab.pick(`to-${builder.id}`);
+  await tab.send();
+  assert.deepEqual([tab.at("message").value, taken()], ["", ["to-all"]]);
+});
+
+test("the start of a message says that it is only a start", async () => {
+  const program = busy();
+  const [draft] = program.state.drafts;
+  draft.reply_to.cut = true;
+  const tab = await person(program);
+  assert.ok(tab.screen.includes("Do you have the key? [only its start]"));
+  draft.reply_to.cut = false;
+  await tab.news();
+  assert.ok(!tab.screen.includes("[only its start]"));
 });
 
 test("long blanks keep nothing out of sight", async () => {
@@ -689,8 +810,9 @@ test("each failure says something, and the page goes on", async () => {
   for (const [status, words] of [[500, "Agora reports a problem: no disk"], [503, "Too many connections. Try again in a moment."]]) {
     void tab.find("Decline").onclick();
     await settle();
+    tab.looked = "";
     await tab.answer("decline", status, "no disk");
-    assert.equal(tab.notice, words);
+    assert.deepEqual([tab.notice, tab.looked], [words, "notice"]);
     assert.equal(tab.find("Decline").getAttribute("aria-disabled"), null);
   }
   void tab.find("Decline").onclick();

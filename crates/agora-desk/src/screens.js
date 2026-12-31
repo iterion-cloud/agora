@@ -47,6 +47,8 @@ function fill(parent, kids) {
       const value = kid.props[name];
       if (name === "key" || value === before[name]) continue;
       if (name.startsWith("on")) node[name] = value ?? null;
+      // Not as an attribute: the caret then stands at the end of the words that come back.
+      else if (name === "value") node.value = value ?? "";
       else if (value === undefined || value === null || value === false) node.removeAttribute(name);
       else node.setAttribute(name, value === true ? "" : String(value));
     }
@@ -79,6 +81,16 @@ function seen(words) {
   }
   return [...kids, words.slice(from)];
 }
+/** The lines of a text to sign, each one a block, whose rows after the first are set back: a long line
+ * does not look like two. From left to right whatever they say, or a row could reach the edge. */
+function lines(words) {
+  const rows = [[]];
+  for (const kid of seen(words).flat()) {
+    if (typeof kid === "object") rows.at(-1).push(kid);
+    else kid.split("\n").forEach((part, i) => (i ? rows.push([part]) : rows.at(-1).push(part)));
+  }
+  return rows.map((row) => h("span", { class: "line", dir: "ltr" }, row, "\n"));
+}
 const exact = (words) => h("p", { class: "text", dir: "auto" }, seen(words));
 /** What the program says, in the language of the page. */
 const said = (words) => words && seen(words[lang]);
@@ -109,16 +121,16 @@ function form(key, label, act, ...kids) {
   };
   return h("form", { key, onsubmit }, kids, h("button", { type: "submit", "aria-disabled": ui.busy && "true" }, label));
 }
-const field = (id, label, hint, props, words) => [
+const field = (id, label, hint, props) => [
   h("label", { for: id }, label),
   hint && h("p", { id: `${id}-hint`, class: "quiet" }, hint),
-  h(props?.tag ?? "input", { id, required: true, autocomplete: "off", spellcheck: "false", "aria-describedby": hint && `${id}-hint`, ...props }, words),
+  h(props?.tag ?? "input", { id, required: true, autocomplete: "off", spellcheck: "false", "aria-describedby": hint && `${id}-hint`, ...props }),
 ];
 /** Choices of one kind, each with what it means. The first one is taken at the start. */
-const choices = (type, name, legend, options) =>
-  h("fieldset", null, h("legend", null, legend), options.map(([value, [label, help], off], i) =>
+const choices = (type, name, legend, options, taken = options[0]?.[0], onchange) =>
+  h("fieldset", { onchange }, h("legend", null, legend), options.map(([value, [label, help], off]) =>
     h("label", { key: value, class: "choice", for: `${name}-${value}` },
-      h("input", { type, name, id: `${name}-${value}`, required: type === "radio", checked: type === "radio" && i === 0, disabled: off }),
+      h("input", { type, name, id: `${name}-${value}`, required: type === "radio", checked: type === "radio" && value === taken, disabled: off }),
       h("span", null, label, help && h("span", { class: "quiet" }, help)))));
 const chosen = (name, values) => values.filter((value) => at(`${name}-${value}`)?.checked);
 
@@ -160,6 +172,8 @@ async function ask(name, fields = {}) {
 function notice(wrong = "", done = "") {
   fill(at("notice"), [ui.failed ?? [], wrong].flat());
   at("note").textContent = done;
+  // The person may be far below, in a long conversation.
+  if (wrong.length) at("notice").scrollIntoView({ block: "nearest" });
 }
 
 async function stop(agent) {
@@ -167,6 +181,7 @@ async function stop(agent) {
   if (!done) return;
   ui.failed = done.failed.map(({ id, words }) => [agentName(id), ": ", said(words), " "]).flat(9);
   notice("", text.stopped(done.here.length) + text.told(done.told.length));
+  if (done.failed.length) at("notice").scrollIntoView({ block: "nearest" });
 }
 /** Shows what would be signed, for a goal or for the rest of a gesture. */
 async function review(what) {
@@ -225,10 +240,9 @@ function channel(log) {
 }
 
 function signing({ text: words }) {
-  const [effect, ...rest] = words.split("\n");
   return [
     h("p", { class: "quiet" }, text.signHelp),
-    h("div", { class: "sign" }, h("p", { class: "text effect", dir: "auto" }, seen(effect)), exact(rest.join("\n"))),
+    h("p", { class: "text sign" }, lines(words)),
     h("div", { class: "row" }, button(text.confirm, confirm, { class: "act", "aria-disabled": (ui.busy || !ui.panel.ready) && "true" }), button(text.cancel, () => open(null))),
   ];
 }
@@ -275,7 +289,7 @@ function setup() {
   };
   const steps = {
     draw: () => [h("p", null, text[`${kind}Help`]), kind === "organisation" && h("p", null, text.existing), button(text.draw, reveal, { class: "act" })],
-    copy: () => [h("p", null, text.older), h("p", null, text[`${kind}Copy`]),
+    copy: () => [h("p", null, text[`${kind}Older`]), h("p", null, text[`${kind}Copy`]),
       h("ol", { class: "code", "aria-label": text[kind] }, code.split("-").map((group) => h("li", null, group))),
       h("div", { class: "row" }, button(text.copied, () => move({ kind, step: "type" }), { class: "act" }), button(text.another, reveal))],
     type: () => [form("typed", text.check, check, field("typed", text[kind], text[`${kind}Type`], { autocapitalize: "characters" })), button(text.another, reveal)],
@@ -290,7 +304,7 @@ const pending = () => held().length + state.alerts.length + waiting().length;
 
 /** The kind of a message is a word of its author: one that this page does not know has a frame. */
 const kindOf = (kind) => (Object.hasOwn(text.kind, kind) ? text.kind[kind] : theirs(kind));
-const answered = (to) => to && [who(to.by), " · ", to.text ? h("q", { dir: "auto" }, seen(to.text)) : text.unknown];
+const answered = (to) => to && [who(to.by), " · ", to.text ? h("q", { dir: "auto" }, seen(to.text)) : text.unknown, to.cut && [" ", text.onlyStart]];
 function draft({ id, agent, channel: log, kind, to, text: words, why, sources, day, reply_to: reply, state: now, stays }) {
   const go = (scope) => () => review({ goal: { draft: { id, scope } } });
   return h("article", { key: id },
@@ -338,6 +352,8 @@ function gather() {
 function conversation() {
   const { log, messages, more } = ui.past;
   const room = state.channels.find((channel) => channel.log === log);
+  const kept = ui.typed[log] ?? {};
+  const keep = (what) => (ui.typed[log] = { ...ui.typed[log], ...what });
   const earlier = async () => {
     const { done } = await ask("earlier", { log, before: messages[0].number });
     // More came meanwhile than one state holds: these ones no longer touch what shows.
@@ -352,11 +368,14 @@ function conversation() {
     const { done } = await ask("write", { ...what, key: ui.sent.key });
     if (!done) return;
     ui.sent = null;
-    ui.draft += 1;
-    ui.typed[log] = "";
+    // What was typed since then is another message.
+    if ((ui.typed[log]?.words ?? what.text) === what.text) {
+      ui.draft += 1;
+      delete ui.typed[log];
+    }
     notice("", text.sent);
     draw();
-    at("message").focus();
+    if (ui.log === log) at("message")?.focus();
   };
   const message = ({ number, time, by, session, kind, to, text: words, reply_to: reply }) => h("li", { key: number },
     h("p", { class: "quiet" }, who(by), session && [", ", text.session, " ", theirs(session)], to.length > 0 && [" → ", list(to.map(who))], " · ", kindOf(kind), ` · ${date(time)}`),
@@ -366,9 +385,11 @@ function conversation() {
     terms([text.stands[room.stands], room.why ? said(room.why) : text.channelClass[room.class][0]], [text.members, list(room.members.map(who))], [text.enteredBy, who(room.by)]),
     more && button(text.earlier, earlier),
     messages.length ? h("ol", { class: "messages" }, messages.map(message)) : h("p", null, text.noMessage),
+    // What the person was writing comes back with the one that it is for.
     room.stands !== "over" && form(`write ${log} ${ui.draft}`, text.send, send,
-      field("message", text.message, null, { tag: "textarea", rows: 3, oninput: () => (ui.typed[log] = at("message").value) }, ui.typed[log]),
-      choices("radio", "to", text.draftTo, [["all", [text.everyone]], ...room.members.filter(({ agent }) => agent).map(({ id, name }) => [id, [name ?? id.slice(0, 8)]])])),
+      field("message", text.message, null, { tag: "textarea", rows: 3, value: kept.words, oninput: () => keep({ words: at("message").value }) }),
+      choices("radio", "to", text.draftTo, [["all", [text.everyone]], ...room.members.filter(({ agent }) => agent).map(({ id, name }) => [id, [name ?? id.slice(0, 8)]])],
+        kept.to, () => keep({ to: chosen("to", ["all", ...room.members.map(({ id }) => id)])[0] }))),
     h("p", { class: "quiet" }, text.legend)];
 }
 const NAME = { pattern: "[a-z][a-z0-9\\-]*", autocapitalize: "none" };
@@ -454,7 +475,7 @@ function tell(next) {
   if (lost) ui.log = null;
   gather();
   draw();
-  if (lost && screen() === "channels") notice(text.elsewhere);
+  if (lost) notice(text.elsewhere);
   if (pending() > before) at("note").textContent = text.pending(pending());
 }
 

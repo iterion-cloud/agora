@@ -101,6 +101,9 @@ class Element extends Node {
   addEventListener(kind, act) {
     this[`on${kind}`] = act;
   }
+  scrollIntoView() {
+    this.tab.looked = this.id;
+  }
   /** A browser gives the focus to nothing that is hidden, nor to a text without `tabindex`. */
   focus() {
     const takes = ["input", "textarea", "button", "a", "summary"].includes(this.tag);

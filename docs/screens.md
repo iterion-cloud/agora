@@ -23,8 +23,8 @@ Everything is JSON in UTF-8. `words` is a text of the program for the person: `{
 | `gestures` | `id`, `goal` (`found`, `agent`, `channel` or `settings`), `name`, `steps`, `next`, `why` (words) |
 | `alerts` | `words`, `channel` (a log), `owner` when it waits for a decision of the person |
 
-- **`reply_to`** is null, or the message that this one answers: `by` (who) and the first 200 signs of its `text`. Without `text`, the program does not have that message.
-- **A draft that is released stays in the state until the same message of the same agent shows in its channel**, or for a day when this computer does not see it there. When the agent has to ask again, another draft takes its place.
+- **`reply_to`** is null, or the message that this one answers: `by` (who), the first 200 signs of its `text`, and `cut` when there are more. Without `text`, the program does not have that message.
+- **A draft that is released stays in the state until the same message of the same agent shows in its channel, written after the person agreed.** When this computer does not see it there within a day, an alert takes its place, and says that nobody saw it leave. When the agent has to ask again, another draft takes its place.
 - **A `kind` that the program does not know is `other`.** Its author chose the word, so the program does not pass it on.
 - **Who** is `id`, `name`, `mine`, `agent`. **`name` is there only when the person gave it.** The name of a channel, a session and a source were chosen by someone else: the page puts a frame around them.
 - **`step`, `state` and `next` are those of the notebook, which keeps the gestures under way**: `machine`, `line`, `make`, `open`, `enter` (with `who`) and `configure`; `ahead`, `asked` and `done`; `confirm`, `unlock`, `approve`, `start`, `later` and `refused`. A gesture that is done leaves the state.
@@ -52,7 +52,7 @@ The body is one object. The answer is `{"done": …}`, or `{"refused": {"code", 
 | `stop` | `agent`, or nothing for all | `here` and `told` (identifiers), `failed` (`id`, `words`) | |
 
 - **A goal is what the person chose**, and the program makes the real one of it: `{"found": {}}`, `{"agent": {"name", "preset"}}`, `{"channel": {"name", "class", "writers", "guests"}}`, `{"settings": {"agent"}}`, `{"draft": {"id", "scope"}}`.
-- **The goal `found` is made once**, and kept from `show` to `confirm`: it holds what is drawn at random, so another one would always answer `changed`.
+- **A goal is made once**, and kept from `show` to `confirm`. `found` and `channel` hold what is drawn at random, so another one would always answer `changed`.
 - **No request waits for the network.** It writes, comes back within two seconds, and the rest comes with the news. The page sends one at a time. `stop` and `close` do not wait for their turn.
 - **A stop makes each gesture under way for that agent ask again**: whatever its step, a gesture `agent` or `settings` gets the `next` `confirm`, and nothing more is signed for it before the person confirms again. A stop that was typed in a terminal does the same.
 - `lang` is `en` or `fr`, and the program refuses anything else. A gesture keeps its own.
@@ -65,12 +65,16 @@ The body is one object. The answer is `{"done": …}`, or `{"refused": {"code", 
 - **The page shows this text and nothing else.** It changes two things: a sign that no screen shows appears as its code, such as `[hidden sign U+200B]`, and more than three empty lines in a row appear as their number, such as `[199 empty lines]`.
 - For a draft: the SHA-384 of the message that carries it, the `scope`, and the text shown.
 
-**After the effect, the text says what the person needs to judge it**, before any word that someone else wrote:
+**After the effect, the text says what the person needs to judge it. No line of someone else passes for one of the program:**
+
+- **A line that the program did not word itself starts with `│ `**: a message, the start of the one that it answers, a setting of the file, a folder. The program says before them how many come under each title. What it adds itself between them is a title, or a note between parentheses.
+- **A line of the program starts at the edge.** The page makes a block of each line, and sets back the rows that follow the first one: a long line does not look like two, whatever the width. So the program cuts no line.
+- More than three empty lines in a row are one line of the program, such as `(199 empty lines)`.
 
 | Goal | What the text says, in this order |
 |---|---|
-| `draft` | The agent, the channel, whom the message is for, the message that it answers with its author and its start, the sources, and the scope: once, or 24 hours for this channel, these sources and this reason. Then the message, whole |
-| `settings`, and the rest of an `agent` | What the agent does now, and since when: a stopped one starts again. The lines that change since the last confirmation. What each name of the file means, and the folders that are not there. Then the file, whole |
+| `draft` | The agent, the channel, whom the message is for, the sources, and the scope: once, or 24 hours for this channel, these sources and this reason. Then the message that it answers, with its author and its start, and `(only its start)`, a line of the program, when it is cut. Then the message, whole |
+| `settings`, and the rest of an `agent` | What the agent does now, and since when: a stopped one starts again. Each stop and each configuration changes this line, also two in the same minute. What each name of the file means, and the folders that are not there. Then what changes since the last confirmation, with `+ ` or `- ` after the border. Then all that Agora understood of the file, one setting on each line: this is what is signed |
 
 **The page lets one second go by before "Confirm" acts**, from the moment when the text shows or changes. Otherwise the second press of two would sign a text that nobody read.
 

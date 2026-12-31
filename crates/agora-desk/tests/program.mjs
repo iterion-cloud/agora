@@ -21,6 +21,7 @@ export class Program {
   /** The text that a goal shows. A test can change it. */
   extra = "";
   asked = [];
+  stops = 0;
   constructor(state = {}) {
     const device = { account: "account-1", server: "https://server.example", level: "shared", token_ends: 1798761600 };
     this.state = { setup: "link", device, agents: [], channels: [], open: null, drafts: [], gestures: [], alerts: [], ...state };
@@ -42,20 +43,24 @@ export class Program {
       settings: words(`${known?.name} follows these settings.`, `${known?.name} suit ces réglages.`),
       draft: words("This message leaves.", "Ce message part."),
     }[kind][lang];
+    const border = (text) => text.replace(/\n{5,}/g, (gap) => `\n\0${gap.length - 1}\n`).split("\n")
+      .map((line) => (line.startsWith("\0") ? `(${line.slice(1)} ${say("empty lines", "lignes vides")})` : `│ ${line}`));
     const name = ({ id, name: own }) => own ?? id.slice(0, 8);
     const about = draft ? [
       `${say("From", "De")}: ${name(draft.agent)}`,
       `${say("In", "Dans")}: ${this.state.channels.find(({ log }) => log === draft.channel).name}`,
       `${say("To", "Pour")}: ${draft.to.map(name).join(", ") || say("the whole channel", "tout le canal")}`,
-      draft.reply_to && `${say("In answer to", "En réponse à")} ${name(draft.reply_to.by)}: ${draft.reply_to.text}`,
       `${say("It has read", "Il a lu")}: ${draft.sources.join(", ")}`,
       given.scope === "day" ? say("For 24 hours, for this channel, these sources and this reason.", "Pendant 24 heures, pour ce canal, ces sources et cette raison.") : say("Once.", "Une fois."),
-      "", draft.text,
+      ...(draft.reply_to ? [`${say("In answer to", "En réponse à")} ${name(draft.reply_to.by)}:`, ...border(draft.reply_to.text)] : []),
+      draft.reply_to?.cut && say("(only its start)", "(le début seulement)"),
+      say("The message, whole:", "Le message entier :"), ...border(draft.text),
     ] : known ? [
-      known.runs === "stopped" ? say("It is stopped since 08:00. It starts again.", "Il est arrêté depuis 08:00. Il repart.") : say("It runs since 08:00.", "Il est en marche depuis 08:00."),
-      `${say("What changes", "Ce qui change")}: ${known.settings.changed ? "+ limits" : say("nothing", "rien")}`,
-      "", known.settings.text,
-    ] : [JSON.stringify(given, null, 2)];
+      known.runs === "stopped" ? say(`It is stopped since 08:00 (stop ${this.stops}). It starts again.`, `Il est arrêté depuis 08:00 (arrêt ${this.stops}). Il repart.`) : say("It runs since 08:00.", "Il est en marche depuis 08:00."),
+      say("The file names no channel and no folder.", "Le fichier ne nomme ni canal ni dossier."),
+      ...(known.settings.changed ? [say("What changes:", "Ce qui change :"), "│ + limits: { default: { send: ask } }"] : [say("Nothing changes.", "Rien ne change.")]),
+      say("What Agora understood of your file:", "Ce qu’Agora a compris de ton fichier :"), ...border(known.settings.text.trim()),
+    ] : border(JSON.stringify(given, null, 2));
     return `${[effect, ...about.filter((line) => typeof line === "string")].join("\n")}${this.extra}`;
   }
   show({ goal, gesture, lang }) {
@@ -145,6 +150,7 @@ export class Program {
     return { done: this.page(log, before) };
   }
   stop({ agent }) {
+    this.stops += 1;
     const agents = this.state.agents.filter(({ id }) => !agent || id === agent);
     const absent = agents.filter(({ runs }) => runs === "absent");
     for (const one of agents) if (one.runs === "yes") one.runs = "stopped";
