@@ -1,62 +1,5 @@
 "use strict";
 
-// What the person reads. Every text of the page goes through `textContent`, never as HTML.
-const TEXTS = {
-  fr: {
-    linking: "Connexion…",
-    linked: "Relié",
-    cut: "Coupé",
-    busy: "Trop de connexions. La page réessaie.",
-    full: "Trop de connexions. Réessaie dans un instant.",
-    trouble: (why) => `Agora signale un problème : ${why}`,
-    close: "Fermer la séance",
-    menu: "Menu",
-    open: "La page est ouverte",
-    empty: "Il n’y a encore rien ici.",
-    locked: "Ouvre ta page",
-    phrase: "Ta phrase",
-    hint: "Celle que tu as choisie sur cet ordinateur.",
-    unlock: "Ouvrir",
-    opening: "Ouverture…",
-    leaving: "Fermeture de la séance",
-    left: "La séance n’est peut-être pas fermée. Réessaie.",
-    ended: "La séance est fermée. Donne ta phrase pour continuer.",
-    wrong: "Ce n’est pas la bonne phrase.",
-    wait: (time) => `Trop d’erreurs. Réessaie dans ${time}.`,
-    failed: (why) => `La page n’a pas pu s’ouvrir : ${why}`,
-    gone: "Agora ne répond pas. Lance « agora desk » dans un terminal.",
-    seconds: (n) => (n > 1 ? `${n} secondes` : "1 seconde"),
-    minutes: (n) => `${n} minutes`,
-  },
-  en: {
-    linking: "Connecting…",
-    linked: "Connected",
-    cut: "Cut off",
-    busy: "Too many connections. The page tries again.",
-    full: "Too many connections. Try again in a moment.",
-    trouble: (why) => `Agora reports a problem: ${why}`,
-    close: "Close the session",
-    menu: "Menu",
-    open: "The page is open",
-    empty: "There is nothing here yet.",
-    locked: "Open your page",
-    phrase: "Your passphrase",
-    hint: "The one you chose on this computer.",
-    unlock: "Open",
-    opening: "Opening…",
-    leaving: "Closing the session",
-    left: "The session may still be open. Try again.",
-    ended: "The session is closed. Give your passphrase to go on.",
-    wrong: "This is not the right passphrase.",
-    wait: (time) => `Too many errors. Try again in ${time}.`,
-    failed: (why) => `The page could not open: ${why}`,
-    gone: "Agora does not answer. Run “agora desk” in a terminal.",
-    seconds: (n) => (n > 1 ? `${n} seconds` : "1 second"),
-    minutes: (n) => `${n} minutes`,
-  },
-};
-const lang = navigator.languages.map((l) => l.slice(0, 2).toLowerCase()).find((l) => TEXTS[l]) ?? "en";
-const text = TEXTS[lang];
 const at = (id) => document.getElementById(id);
 
 /** How long the page rests before it asks again, when it has no session or no answer. */
@@ -108,12 +51,13 @@ function say(words) {
 /** Each view, its title, and where the focus goes. */
 const VIEWS = {
   lock: ["locked", "phrase"],
-  room: ["open", "title"],
+  room: ["waiting", "title"],
   leaving: ["leaving", "shut"],
 };
 function view(shown) {
   for (const id of Object.keys(VIEWS)) at(id).hidden = id !== shown;
   at("close").hidden = shown === "lock";
+  at("stop").hidden = true;
   const [title, focus] = VIEWS[shown];
   document.title = `${text[title]} · Agora`;
   at(focus).focus();
@@ -123,13 +67,14 @@ function view(shown) {
 function turn(words = "") {
   say(words);
   view(token === null ? "lock" : "room");
+  draw();
 }
 
 function forget(words) {
   token = null;
   kept?.removeItem("session");
   // The next session shows nothing of this one, not even for a moment.
-  at("screen").replaceChildren();
+  empty();
   turn(words);
 }
 
@@ -215,6 +160,7 @@ async function listen() {
       if (answer.ok) {
         mark = next;
         rest = false;
+        if (said !== "") tell(JSON.parse(said));
       } else if (answer.status === 401 && used !== null) {
         forget(text.ended);
       }
@@ -237,6 +183,9 @@ for (const part of document.querySelectorAll("[data-text]")) {
 at("menu").setAttribute("aria-label", text.menu);
 at("form").addEventListener("submit", unlock);
 at("close").addEventListener("click", close);
+at("stop").addEventListener("click", () => stop());
+addEventListener("hashchange", () => go());
 show("linking");
+empty();
 turn();
 listen();

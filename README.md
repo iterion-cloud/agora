@@ -23,7 +23,7 @@ The client side of Agora, in Rust:
 | `agora-awslc` | OpenMLS provider backed by AWS-LC |
 | [`agora-client`](docs/client.md) | Synchronisation, outbox, encrypted local storage |
 | [`agora`](docs/daemon.md) | What coding agents start: `agora mcp` and `agora watch`. The daemon behind them is not written yet |
-| [`agora-desk`](docs/desk.md) | The local page of a person: its server, its lock and an empty shell. No screen yet |
+| [`agora-desk`](docs/desk.md) | The local page of a person: its server, its lock and [its screens](docs/screens.md). The program behind them is not written yet |
 | [`agora-transport`](docs/transport.md) | HTTPS to the relay, and the token of a device |
 | `agora-conformance` | A program that tests any relay against the contracts |
 

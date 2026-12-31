@@ -1,0 +1,77 @@
+# The screens and their program
+
+What the screens of [the page of a person](desk.md) and the program behind them say to each other. The screens are in `crates/agora-desk/src/screens.js`. The program is not written yet: `crates/agora-desk/tests/program.mjs` stands in for it. `node crates/agora-desk/tests/program.mjs` serves the page with it, to look at: every passphrase opens, and nothing is signed or sent.
+
+They serve one person, on one computer, with their agents. The screen of people and a second computer are not there yet.
+
+Everything is JSON in UTF-8. `words` is a text of the program for the person: `{"en": …, "fr": …}`. The page ignores a field that it does not know.
+
+## What `news` gives
+
+**The whole state, each time that something changes**, under a mark that goes forward from 1. So nothing has to be put together again after a cut.
+
+| Field | |
+|---|---|
+| `setup` | `link`, then `linked`, `founding` and `ready`. Before `ready`, the page shows nothing but the setup |
+| `device` | `account`, `server`, `level` (`shared` or `own`), `token_ends` in seconds since 1970, or null |
+| `agents` | `id`, `name`, `runs` (`yes`, `stopped` or `absent`), `why` (words), `home` (its log, or null), `guest` (it can be let in a channel), `settings` |
+| `settings` | `path` and `text` of the file, `wrong` (words) when it cannot be read, `changed` when it is not the one that was last confirmed |
+| `channels` | `log`, `name`, `class`, `writers`, `stands` (`follows`, `warns`, `away`, `paused` or `over`), `why` (words), `by` and `members` (who). The homes are among them |
+| `open` | Null, or the channel that the page has opened: `log`, the last 50 `messages`, and `more` when there are earlier ones |
+| `messages` | `number`, `time`, `by` (who), `session`, `kind`, `to` (who), `text`. The oldest first |
+| `drafts` | `id`, `agent` (who), `channel` (a log), `kind`, `to` (who), `text`, `why`, `sources` (names of channels), `day` when a day can be given |
+| `gestures` | `id`, `goal` (`found`, `agent`, `channel` or `settings`), `name`, `steps`, `next`, `why` (words) |
+| `alerts` | `words`, `channel` (a log), `owner` when it waits for a decision of the person |
+
+- **Who** is `id`, `name`, `mine`, `agent`. **`name` is there only when the person gave it.** The name of a channel, a session and a source were chosen by someone else: the page puts a frame around them.
+- **`step`, `state` and `next` are those of the notebook, which keeps the gestures under way**: `machine`, `line`, `make`, `open`, `enter` (with `who`) and `configure`; `ahead`, `asked` and `done`; `confirm`, `approve`, `start`, `later` and `refused`. A gesture that is done leaves the state.
+- **"To decide" is no field**: the page makes it of the drafts, the alerts, and the gestures whose `next` is not `later`.
+- **Never in the state**: a code on paper, a token, the address of an approval.
+- In a channel where nobody wrote, the page says so, and proposes to write the first message.
+
+## What `do` asks
+
+The body is one object. The answer is `{"done": …}`, or `{"refused": {"code", "words"}}`: the page shows the words. A status 500 is a failure, with its text.
+
+| Name | Fields | `done` holds | Refusals of its own |
+|---|---|---|---|
+| `link` | `server` | `address` | `address` |
+| `code` | `kind`: `organisation` or `recovery` | `code`, given once. Asked again, it is another one | `founded` |
+| `typed` | `kind`, `code` | | `paper`, `other_sheet` |
+| `show` | `goal` or `gesture`, `lang` | `text`, `digest` | `codes`, `name_taken`, `configuration`, `gone` |
+| `confirm` | the same, and `digest` | | `changed`, with the new `text` and `digest`; `under_way`, `full`, `configuration` |
+| `approve` | `gesture` | `address` | `gone` |
+| `forget` | `gesture` | `left`: words that say what is done, and what may still happen | `gone` |
+| `decline` | `draft` | | `gone` |
+| `write` | `log`, `to`, `text`, `key` | | `not_allowed`, `text` |
+| `open` | `log`, or null | | `gone` |
+| `earlier` | `log`, `before` | 50 `messages` at most, and `more` | `gone` |
+| `stop` | `agent`, or nothing for all | `here` and `told` (identifiers), `failed` (`id`, `words`) | |
+
+- **A goal is what the person chose**, and the program makes the real one of it: `{"found": {}}`, `{"agent": {"name", "preset"}}`, `{"channel": {"name", "class", "writers", "guests"}}`, `{"settings": {"agent"}}`, `{"draft": {"id", "scope"}}`.
+- **No request waits for the network.** It writes, comes back within two seconds, and the rest comes with the news. The page sends one at a time. `stop` and `close` do not wait for their turn.
+- `lang` is `en` or `fr`, and the program refuses anything else. A gesture keeps its own.
+- `key` is the same when the page sends the same message again after a cut: the program writes it once.
+- **An address starts with `https:`**, or with `http://127.0.0.1:` for a test. The program checks it, and so does the page. It opens by a link that the person presses, never by the command line of a browser.
+
+## What the digest covers
+
+- **The goal that the program made, whole, and the text that was shown**, byte for byte: `Goal::digest`. The first line of the text says the effect. The rest shows all that will be signed.
+- **The page shows this text and nothing else.** It changes one thing: a sign that no screen shows appears as its code, such as `[hidden sign U+200B]`.
+- For a draft: the SHA-384 of the message that carries it, the `scope`, and the text shown.
+
+## A code on paper
+
+- The page holds it in the memory of the script and in the document, only while the person copies it. The next step takes it out of both. It never goes in `sessionStorage`, and the field where it is typed again is `autocomplete="off"`.
+- **The code of the organisation lives on two sheets, in two places.** The person copies the first one from the screen, the second one from the first, and types it from the second: so one check covers both. The page offers neither to print nor to save.
+- A page that is loaded again starts with new codes: nothing was signed with the others.
+
+## What waits for a button
+
+**An alert with `owner` waits for a decision that this version cannot take.** The page says so, and that nothing settles by itself. They are: a directory that differs from the one of another member, a directory that the relay shows anew after a restore, a member who was revoked and is still in a channel, a device that has stopped in a channel, an agent in two homes, and a token that ends soon.
+
+Nor can the page change the passphrase, replace the recovery code, take someone out, or change the rules of a channel.
+
+## Bounds of the tests
+
+`task test:page` runs the scripts against a false browser: it follows the focus, the names, what is hidden and what is asked. It sees neither the layout nor the colours, and it is no screen reader.

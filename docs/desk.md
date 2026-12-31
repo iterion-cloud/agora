@@ -1,13 +1,13 @@
 # The page of a person
 
-`agora-desk` serves a small page to the browser of the same machine. It has the server, the lock and an empty shell so far: no screen, nothing to confirm, nothing to sign. Agora is experimental: keep synthetic data only.
+`agora-desk` serves a small page to the browser of the same machine. It has the server, the lock and [the screens](screens.md). The program behind the screens is not written yet, so nothing is signed. Agora is experimental: keep synthetic data only.
 
 ```rust
 let Some(page) = Page::open(dir, browser)? else { return Ok(()) }; // Already served: reopened.
 page.serve(&vault, &program, browser)?;
 ```
 
-`cargo run -p agora-desk --example shell -- DIRECTORY` shows the shell, with a passphrase that its source gives.
+`cargo run -p agora-desk --example shell -- DIRECTORY` shows the lock, with a passphrase that its source gives. Behind it, no program gives a state. To look at the screens, see [their page](screens.md).
 
 **The browser runs on the same system and under the same account as `agora desk`.** On Linux, one of another account is refused without a word. That includes a browser of Windows in front of a program in WSL, and one in a container.
 
@@ -69,7 +69,7 @@ A failure to welcome a connection, as on a machine without a free descriptor, do
 
 ## What an approval is worth
 
-**The passphrase is asked once, when the session opens. Each approval is then a click.** No screen approves anything yet, but this decides what its signature will prove: that it comes from this page, opened with the passphrase. **It does not prove that a person clicked.** While a session is open, whatever drives the browser can approve, an agent included.
+**The passphrase is asked once, when the session opens. Each approval is then a click.** This decides what its signature will prove: that it comes from this page, opened with the passphrase. **It does not prove that a person clicked.** While a session is open, whatever drives the browser can approve, an agent included.
 
 So close the session with the button before an agent uses this browser, and whenever you leave. Closing the tab is not enough.
 
@@ -95,11 +95,11 @@ So close the session with the button before an agent uses this browser, and when
 
 ## Writing a screen
 
-- Put every text in both languages of the table in `page.js`, and in the document through `textContent`.
+- Put every text in both languages of the table in `texts.js`, and in the document through `textContent`.
 - A state shows by a word or a shape, never by its colour alone. The text keeps a contrast of 4.5 to 1, and an edge 3 to 1, in light and in dark.
-- `task test:page` runs `page.js` against a false document and a false server. It does not see the layout, the colours or what a screen reader says: look at those.
+- `task test:page` runs the scripts against a false browser and a false program. It does not see the layout, the colours or what a screen reader says: look at those.
 - **One long request at a time**, besides the wait for news. A browser opens about six connections to one address: more requests that last would hold back the button that closes the session.
-- A screen draws inside `#screen`, which is emptied when the session ends.
+- A screen is drawn whole by `draw`, from the state and from what the person does. It keeps the elements that were there, with the focus and what was typed. Give a `key` to what comes in a list, or a button takes the place of another one under the finger. All of it goes when the session ends.
 - Everything works with the keyboard. When a view takes the place of another, the focus goes to its title or to its first field.
 
 ## Dependencies

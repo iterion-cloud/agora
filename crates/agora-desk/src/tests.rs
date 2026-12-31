@@ -219,6 +219,8 @@ fn the_page_is_served_under_a_strict_policy() {
         ("/", "text/html; charset=utf-8", "<!doctype html>"),
         ("/page.css", "text/css; charset=utf-8", ":root"),
         ("/page.js", "text/javascript; charset=utf-8", "\"use strict\""),
+        ("/texts.js", "text/javascript; charset=utf-8", "\"use strict\""),
+        ("/screens.js", "text/javascript; charset=utf-8", "\"use strict\""),
     ] {
         let port = desk.port;
         let heard =

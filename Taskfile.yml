@@ -36,8 +36,8 @@ tasks:
     cmds: ['cargo test --locked --workspace']
 
   test:page:
-    desc: Run the script of the local page against a false document and a false server
-    cmds: ['node --test crates/agora-desk/tests/page.mjs']
+    desc: Run the scripts of the local page against a false browser and a false program
+    cmds: ['node --test crates/agora-desk/tests/page.mjs crates/agora-desk/tests/screens.mjs']
 
   vectors:
     desc: Write the test vectors again
