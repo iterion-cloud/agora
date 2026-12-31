@@ -322,7 +322,7 @@ pub fn remove(alice: &mut Player<'_>, target: &DeviceId) {
     alice.keeper = None;
     let place = home.place.clone();
     let device = home.machine.id.clone();
-    let mut client = Client::open(&place.root, place.key, device, place.log.clone()).unwrap();
+    let mut client = Client::open(&place.root, *place.key, device, place.log.clone()).unwrap();
     client.pull(&alice.way).unwrap();
     client.remove(&id, now(&home.follow.ledger()), target).unwrap();
     drop(client);

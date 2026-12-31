@@ -25,6 +25,7 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
+use zeroize::Zeroizing;
 
 /// Without news, the log is read again after that long.
 pub const REREAD: Duration = Duration::from_secs(5 * 60);
@@ -45,7 +46,8 @@ const IDLE: u32 = 4;
 pub struct Place {
     pub log: LogId,
     pub root: PathBuf,
-    pub key: [u8; 32],
+    /// It wipes itself. The client keeps its own copy, that does too.
+    pub key: Zeroizing<[u8; 32]>,
 }
 
 /// What to do after a turn.
@@ -394,7 +396,7 @@ impl<'a> Keeper<'a> {
     fn open(&mut self) -> Result<(), Error> {
         if self.client.is_none() {
             let Place { log, root, key } = &self.place;
-            self.client = Some(Client::open(root, *key, self.machine.id.clone(), log.clone())?);
+            self.client = Some(Client::open(root, **key, self.machine.id.clone(), log.clone())?);
             // The client does not store these answers: it asks the relay again.
             self.refused = None;
         }

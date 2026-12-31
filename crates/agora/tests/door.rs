@@ -288,7 +288,7 @@ fn nothing_is_made_of_a_log_before_a_welcome() {
     write_first(&crowd, &crowd.carol.id, &log, first);
     let home = Home::new(&crowd, 0, &log);
     let (place, device) = (&home.place, home.machine.id.clone());
-    drop(Client::create(&place.root, place.key, device, chain.position(), p, group).unwrap());
+    drop(Client::create(&place.root, *place.key, device, chain.position(), p, group).unwrap());
     invite(&mut inside(g, &home), me);
     agent.run(|control| {
         until("it is in", || {

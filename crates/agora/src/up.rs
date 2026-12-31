@@ -31,6 +31,7 @@ use std::{
     thread::{self, Scope, ScopedJoinHandle},
     time::{Duration, Instant, SystemTime},
 };
+use zeroize::Zeroizing;
 
 /// The entries of the vault that enrolment writes: the seed of the device, its public key,
 /// and the token that the relay knows it by.
@@ -510,16 +511,19 @@ struct Stores<'a> {
 }
 impl Stores<'_> {
     /// The key of a store, drawn and kept before anything is written under it.
-    fn key(&mut self, entry: &str) -> Result<[u8; 32], agora_vault::Error> {
+    fn key(&mut self, entry: &str) -> Result<Zeroizing<[u8; 32]>, agora_vault::Error> {
         let mut vault = match self.vault.take() {
             Some(vault) => vault,
             None => Vault::open(&self.state.join("vault"), &self.name, self.key)?,
         };
         let key = match vault.get(entry) {
-            Ok(Some(key)) => key[..].try_into().map_err(|_| agora_vault::Error::Format),
+            Ok(Some(key)) => {
+                key[..].try_into().map(Zeroizing::new).map_err(|_| agora_vault::Error::Format)
+            }
             Ok(None) => {
                 let key: [u8; 32] = AwsLc.random_array().map_err(|_| agora_vault::Error::Random)?;
-                vault.put(entry, &key).map(|()| key)
+                let key = Zeroizing::new(key);
+                vault.put(entry, &key[..]).map(|()| key)
             }
             Err(e) => Err(e),
         };
@@ -532,8 +536,8 @@ impl Stores<'_> {
         let (key, root) = (self.key(ARRIVALS)?, self.state.join("arrivals"));
         folder(&root)?;
         // A store that is there is never made again, whatever its opening says.
-        match Arrivals::create(&root, key, device.clone()) {
-            Err(Error::Exists) => Arrivals::open(&root, key, device.clone()),
+        match Arrivals::create(&root, *key, device.clone()) {
+            Err(Error::Exists) => Arrivals::open(&root, *key, device.clone()),
             made => made,
         }
         .map_err(Down::Arrivals)
@@ -879,7 +883,7 @@ impl<'s, T: Relay> Door<'s, '_, T> {
             let nth = self.nth(log);
             let place = self.stores.place(log, nth, self.stores.waiting(log, nth))?;
             let (id, arrivals) = (identity(machine), self.arrivals()?);
-            let found = arrivals.enter(relay, &id, &ledger, log, &place.root, place.key);
+            let found = arrivals.enter(relay, &id, &ledger, log, &place.root, *place.key);
             match found {
                 // The one that waits there does not open, or another welcome made it: it is left.
                 Err(Error::Exists | Error::Authentication | Error::StorageFormat)

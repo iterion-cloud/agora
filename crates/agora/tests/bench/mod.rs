@@ -475,7 +475,7 @@ impl Home {
             machine: Machine { id: device.clone(), key: pair.clone() },
             follow: Follow::open(&root(), organisation, crowd.g.log.clone()).unwrap(),
             arrivals: (root(), key()),
-            place: Place { log: log.clone(), root: root(), key: key() },
+            place: Place { log: log.clone(), root: root(), key: key().into() },
         }
     }
 }
@@ -573,7 +573,7 @@ impl<'a> Player<'a> {
         place.root = self.root.clone().unwrap_or(place.root);
         let Place { log, root, key } = &place;
         for _ in 0..9 {
-            match arrivals.enter(&self.way, &id, &ledger, log, root, *key) {
+            match arrivals.enter(&self.way, &id, &ledger, log, root, **key) {
                 Ok(Arrival::In { client, .. }) => {
                     let keeper = Keeper::with(&home.machine, &home.follow, place, *client);
                     self.keeper = Some(keeper);
@@ -646,7 +646,7 @@ pub fn homes(crowd: &Crowd) -> [Home; 2] {
         let home = Home::new(crowd, who, &log);
         let Place { root, key, .. } = &home.place;
         let device = home.machine.id.clone();
-        drop(Client::create(root, *key, device, chain.position(), p, group).unwrap());
+        drop(Client::create(root, **key, device, chain.position(), p, group).unwrap());
         home
     })
 }

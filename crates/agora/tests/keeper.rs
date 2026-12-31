@@ -51,7 +51,7 @@ fn by_hand<T>(player: &mut Player, how: impl FnOnce(&mut Client, Snapshot<'_>) -
     player.keeper = None;
     let place = &player.home.place;
     let device = player.device().clone();
-    let mut client = Client::open(&place.root, place.key, device, place.log.clone()).unwrap();
+    let mut client = Client::open(&place.root, *place.key, device, place.log.clone()).unwrap();
     while client.pull(&player.way).unwrap() != agora_contract::relay::Progress::CaughtUp {}
     let ledger = player.home.follow.ledger();
     let done = how(&mut client, now(&ledger));
@@ -1027,7 +1027,7 @@ fn a_store_that_does_not_open_is_told() {
     let [_a, b] = homes(&crowd);
     let mut bob = inside(&crowd.g, &b);
     let mut place = b.place.clone();
-    place.key = [7; 32];
+    *place.key = [7; 32];
     bob.keeper = Some(Keeper::new(&b.machine, &b.follow, place));
     assert_eq!(bob.settle(), Next::Stop);
     assert_eq!(bob.why(), "the store of this channel does not open with the key of this device");
