@@ -43,6 +43,8 @@ pub struct Guard<D> {
     folder: PathBuf,
     stir: Stir,
     held: Mutex<Held>,
+    /// Itself, for the thread that writes the stop down.
+    me: Weak<Self>,
 }
 
 #[derive(Default)]
@@ -65,8 +67,8 @@ impl<D: Halts + 'static> Guard<D> {
         folder: PathBuf,
         stir: impl Fn(&LogId) + Send + Sync + 'static,
     ) -> Arc<Self> {
-        let held = Mutex::default();
-        let guard = Arc::new(Self { desk, folder, stir: Box::new(stir), held });
+        let (stir, held) = (Box::new(stir), Mutex::default());
+        let guard = Arc::new_cyclic(|me| Self { desk, folder, stir, held, me: me.clone() });
         if is_ordered(&guard.folder).unwrap_or(true) {
             guard.stop();
         }
@@ -83,18 +85,21 @@ impl<D: Halts + 'static> Guard<D> {
     }
 
     /// It returns at once. From then on nothing leaves, but a note that a keeper had begun to send.
-    pub fn stop(self: &Arc<Self>) {
+    pub fn stop(&self) {
         let mut held = self.held();
         held.raised = true;
         held.orders += 1;
-        if let Some(works) = &held.works {
+        match &held.works {
             // One word is enough: it reads the count again.
-            _ = works.try_send(());
-            return;
+            Some(works) => _ = works.try_send(()),
+            None => self.begins(&mut held),
         }
-        let (tells, hears) = sync_channel(1);
-        let guard = Arc::downgrade(self);
-        // Without a thread, the stop holds as long as this program runs.
+    }
+
+    /// Has a thread write the stop down. When the account has none left, the stop holds all the
+    /// same, and the next keeper that asks tries again.
+    fn begins(&self, held: &mut Held) {
+        let ((tells, hears), guard) = (sync_channel(1), self.me.clone());
         let works = thread::Builder::new().spawn(move || Self::writes(&guard, &hears));
         held.works = works.is_ok().then_some(tells);
     }
@@ -142,21 +147,22 @@ impl<D: Halts + 'static> Guard<D> {
             rest = RESTS.1.min(rest * 2);
         }
     }
-}
 
-impl<D: Halts> Guard<D> {
     /// How many orders came, when none holds now. The keeper of this channel waits otherwise.
     fn passes(&self, log: Option<&LogId>) -> Option<u64> {
-        let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
-        if held.raised {
-            held.waits.extend(log.cloned());
-            return None;
+        let mut held = self.held();
+        if !held.raised {
+            return Some(held.orders);
         }
-        Some(held.orders)
+        held.waits.extend(log.cloned());
+        if held.works.is_none() {
+            self.begins(&mut held);
+        }
+        None
     }
 }
 
-impl<D: Halts> Desk for Guard<D> {
+impl<D: Halts + 'static> Desk for Guard<D> {
     fn entered(&self, room: Room<'_>, by: &DeviceId, at: Position) -> io::Result<()> {
         self.desk.entered(room, by, at)
     }

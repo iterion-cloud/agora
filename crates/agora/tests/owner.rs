@@ -14,7 +14,7 @@ use std::{
     fs::{self, File, Permissions},
     io::{Read, Write},
     os::{
-        fd::AsRawFd,
+        fd::{AsRawFd, OwnedFd},
         unix::{
             fs::PermissionsExt,
             net::{UnixListener, UnixStream},
@@ -137,17 +137,44 @@ fn an_order_of_another_form_counts() {
 
 /// As when a program took all the threads of the account.
 #[cfg(target_os = "linux")]
+fn stop_without_a_thread(home: &Home) -> Command {
+    let mut command = Command::new("prlimit");
+    command.args(["--nproc=1:1", env!("CARGO_BIN_EXE_agora"), "stop"]);
+    command.env("HOME", home.path()).current_dir(home.path());
+    command
+}
+
+#[cfg(target_os = "linux")]
 #[test]
 fn a_stop_needs_no_thread() {
     let home = Home::new();
     let first = home.serve_as("first");
-    let mut command = Command::new("prlimit");
-    command.args(["--nproc=1:1", env!("CARGO_BIN_EXE_agora"), "stop"]);
-    command.env("HOME", home.path()).current_dir(home.path());
-    let (code, out, said) = says(command);
+    let (code, out, said) = says(stop_without_a_thread(&home));
     assert_eq!(code, Some(0), "{said}");
     assert!(out.starts_with("first: stopped\n"), "{out}");
     assert!(first.stops.load(Relaxed) == 1 && home.folder_of("first").join("stop").exists());
+}
+
+/// The first daemon holds the command for as long as it likes. The next start of the second agent is
+/// stopped all the same.
+#[cfg(target_os = "linux")]
+#[test]
+fn without_a_thread_every_order_is_written_first() {
+    let home = Home::new();
+    let _stuck = stuck(&home, "first");
+    home.agent("second");
+    let mut stop = stop_without_a_thread(&home);
+    let mut stop = stop.stdin(Stdio::null()).stdout(Stdio::null()).spawn().unwrap();
+    let (order, start) = (home.folder_of("second").join("stop"), Instant::now());
+    while !order.exists() && start.elapsed() < fake::SOON {
+        sleep(Duration::from_millis(5));
+    }
+    let is_held = stop.try_wait().unwrap().is_none();
+    // Nothing else ends it.
+    stop.kill().unwrap();
+    stop.wait().unwrap();
+    assert!(order.exists(), "the second has no order");
+    assert!(is_held, "nothing held the command");
 }
 
 #[test]
@@ -214,15 +241,20 @@ fn a_daemon_that_is_silent_is_not_waited_for() {
 }
 
 /// It does not even take the connection, and the kernel holds whoever asks.
-#[test]
-fn a_daemon_that_takes_no_connection_is_not_waited_for() {
-    let home = Home::new();
-    home.agent("helper");
-    let place = home.folder_of("helper").join("daemon.sock");
+fn stuck(home: &Home, agent: &str) -> (OwnedFd, UnixStream) {
+    home.agent(agent);
+    let place = home.socket_of(agent);
     let socket = socket(AddressFamily::Unix, SockType::Stream, SockFlag::empty(), None).unwrap();
     bind(socket.as_raw_fd(), &UnixAddr::new(&place).unwrap()).unwrap();
     listen(&socket, Backlog::new(0).unwrap()).unwrap();
-    let _first = UnixStream::connect(&place).unwrap();
+    let first = UnixStream::connect(&place).unwrap();
+    (socket, first)
+}
+
+#[test]
+fn a_daemon_that_takes_no_connection_is_not_waited_for() {
+    let home = Home::new();
+    let _stuck = stuck(&home, "helper");
     let mut stop = home.bare(&["stop"]);
     let mut stop = stop.stdin(Stdio::null()).stderr(Stdio::piped()).spawn().unwrap();
     let start = Instant::now();
@@ -301,11 +333,14 @@ fn a_status_says_what_the_owner_has_to_know() {
     let (code, out) = told(&status);
     assert_eq!(code, Some(0));
     assert!(out.contains("not in its book yet. The next start is stopped too"), "{out}");
+    assert!(out.contains("its other machines do not know yet"), "{out}");
     // It runs as if nobody had asked it to stop.
     let plain = Status { stopped: false, unsaved: false, ..status };
     let plain = Status { channels: vec![], troubles: vec![], token_ends: None, ..plain };
     let (code, out) = told(&plain);
-    assert!(code == Some(1) && out.contains("an order to stop waits"), "{out}");
+    // It may have heard that order: the page can have let the agent go on since.
+    let waits = "\n  an order to stop waits on the disk: its next start is stopped. To stop it";
+    assert!(code == Some(1) && out.contains(waits), "{out}");
     fs::remove_file(order).unwrap();
 
     // Nothing is said of a token that lasts, and one that ends soon is no error yet.

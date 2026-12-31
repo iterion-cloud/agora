@@ -28,8 +28,8 @@ const SETUP: &str = "setup.json";
 /// The order of the owner to stop, until the daemon has written it in its book.
 const ORDER: &str = "stop";
 
-/// How long the owner waits for one agent to stop, or to say where it stands. The disk can take a
-/// part of it: the socket is asked whatever it does.
+/// How long the owner waits for the daemon of one agent, and for its disk each time: the socket is
+/// asked whatever the disk does.
 const SOON: Duration = Duration::from_secs(1);
 const DISK: Duration = Duration::from_millis(400);
 
@@ -74,18 +74,28 @@ pub fn is_here(agent: &Nickname) -> io::Result<bool> {
 }
 
 /// Whether a daemon runs there. It holds the lock of its folder for as long as it does, whatever
-/// became of its settings and of its socket.
-fn is_held(folder: &Path) -> bool {
+/// became of its settings and of its socket. An error when nobody can tell.
+fn is_held(folder: &Path) -> io::Result<bool> {
     // Shared: two commands do not take each other for a daemon.
-    let lock = File::open(folder).map(|folder| folder.try_lock_shared());
-    matches!(lock, Ok(Err(TryLockError::WouldBlock)))
+    let lock = File::open(folder).map_err(TryLockError::Error);
+    match lock.and_then(|folder| folder.try_lock_shared()) {
+        Ok(()) => Ok(false),
+        Err(TryLockError::WouldBlock) => Ok(true),
+        Err(TryLockError::Error(e)) if e.kind() == ErrorKind::NotFound => Ok(false),
+        Err(TryLockError::Error(e)) => {
+            Err(io::Error::new(e.kind(), format!("nobody can tell whether it runs: {e}")))
+        }
+    }
 }
 
 /// Whether the owner has something to ask there: an agent that is set up, or a daemon that runs
-/// without its settings. A folder that does not answer soon is asked all the same.
+/// without its settings.
 pub(crate) fn is_there(agent: &Nickname) -> io::Result<bool> {
     let agent = agent.clone();
-    let look = move || Ok(is_here(&agent)? || is_held(&folder(&agent)?));
+    or_asked(move || Ok(is_here(&agent)? || is_held(&folder(&agent)?)?))
+}
+/// A folder that does not answer soon is asked all the same: an agent may run there.
+fn or_asked(look: impl FnOnce() -> io::Result<bool> + Send + 'static) -> io::Result<bool> {
     match within(DISK, look) {
         Err(e) if e.kind() == ErrorKind::TimedOut => Ok(true),
         is => is,
@@ -224,7 +234,7 @@ fn ask_owner(
             Err(Broken::Unreachable(e))
                 if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::ConnectionRefused) =>
             {
-                if is_held(&folder) {
+                if is_held(&folder)? {
                     let why = format!("it runs, and its socket is out of reach: {e}");
                     return Err(io::Error::other(why));
                 }
@@ -235,12 +245,16 @@ fn ask_owner(
     })
 }
 
-/// Stops the agent in this folder, within a second. The order is left on the disk first: when its
-/// daemon does not run, or ends now, the next one finds it.
-pub fn stop(folder: &Path) -> Stopped {
-    let (start, place) = (Instant::now(), folder.to_owned());
-    let written = within(DISK, move || order(&place));
-    let heard = match ask_owner(folder, STOP, SOON.saturating_sub(start.elapsed())) {
+/// Leaves the order to stop on the disk, before anyone is asked: when the daemon does not run, or
+/// ends now, the next one finds it.
+pub fn write_order(folder: &Path) -> io::Result<()> {
+    let folder = folder.to_owned();
+    within(DISK, move || order(&folder))
+}
+
+/// Stops the agent in this folder, within a second. `written` comes from [`write_order`].
+pub fn stop(folder: &Path, written: io::Result<()>) -> Stopped {
+    let heard = match ask_owner(folder, STOP, SOON) {
         Ok(Some(_)) => Heard::Now,
         Ok(None) => Heard::Off,
         Err(why) => Heard::Silent(why.to_string()),
@@ -358,5 +372,33 @@ impl Link {
             Reply::Failed(why) => Err(Broken::Failed(why)),
             Reply::TooLong => Err(Broken::TooLong),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{fs::Permissions, os::unix::fs::PermissionsExt};
+
+    #[test]
+    fn a_folder_that_does_not_answer_is_asked_all_the_same() {
+        let (start, slow) = (Instant::now(), Duration::from_secs(5));
+        let look = move || {
+            thread::sleep(slow);
+            Ok(false)
+        };
+        assert!(or_asked(look).unwrap(), "an agent is left out without a word");
+        assert!(start.elapsed() < slow / 2, "it holds the command");
+    }
+
+    /// As on a disk without locks.
+    #[test]
+    fn a_lock_that_nobody_can_look_at_does_not_say_that_nothing_runs() {
+        let folder = tempfile::tempdir().unwrap();
+        let shut = |mode| fs::set_permissions(folder.path(), Permissions::from_mode(mode)).unwrap();
+        shut(0o300);
+        let status = status(folder.path());
+        shut(0o700);
+        assert!(status.unwrap_err().to_string().contains("nobody can tell whether it runs"));
     }
 }

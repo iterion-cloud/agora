@@ -49,6 +49,8 @@ sysinfo = { version = "0.40", default-features = false, features = ["system"] }
 
 [dev-dependencies]
 agora-conformance = { path = "../agora-conformance" }
+# An account without a thread left.
+nix = { version = "0.31", default-features = false, features = ["resource"] }
 # The TLS server of the tests of `agora-transport`.
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "crypto"] }
 rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "std"] }

@@ -133,7 +133,9 @@ stopped.
 
 **The order is a file, `stop`, in the folder of the agent.** The command writes it first, then asks the
 daemon. The daemon takes it away once its book says that the agent is stopped, so a crash at any moment
-leaves the order in one or the other.
+leaves the order in one or the other. **When the account has no thread left**, the command writes the
+orders of all the agents, then asks one after the other. Nothing bounds that time: a daemon that takes no
+connection holds the next ones, and their order waits on the disk.
 
 `Guard`, in `crates/agora/src/halt.rs`, stands between the keepers and the desk:
 
@@ -142,7 +144,8 @@ leaves the order in one or the other.
 - Meanwhile a thread has the desk write the stop down, by `Halts::halt`. Once it is written, the desk
   holds the notes by itself, the file goes, and the keepers that were told to wait ask again.
 - When the disk refuses, the stop holds as long as the daemon runs. It is tried again, after 1 second,
-  then more rarely, up to a minute, and at once when the owner asks again. `agora status` says so.
+  then more rarely, up to a minute, and at once when the owner asks again. `agora status` says so. When no
+  thread is left to write it, the next keeper that asks tries again, within a minute.
 - A daemon that starts looks at the file. If it is there, or if nobody can tell, it starts stopped.
   **It listens on its socket before it looks**, so an order is never between the two.
 
@@ -154,10 +157,14 @@ leaves the order in one or the other.
 | NOT known to be stopped | The daemon runs, and gives no answer or lost its socket. End it: its next start is stopped |
 | NOT stopped | The same, and the disk refused the order |
 
+On a disk without locks, nobody can tell whether a daemon runs. No daemon starts there, and the answer is
+`NOT known to be stopped` all the same.
+
 `agora status` ends with an error for an agent that fell or waits for its owner, a token that has ended, a
-stop that lasts only as long as `agora up` runs, an order that the daemon did not hear, and a folder that
-nobody can read. For an agent that is off it does not: its book may have a stop, and only its daemon reads
-it.
+stop that lasts only as long as `agora up` runs, an order on the disk while the agent goes on, and a folder
+that nobody can read. Two things are said without an error. When the order is on the disk and the book does
+not have the stop yet, the other machines of the agent do not know yet. When the agent is off, its book may
+have a stop, and only its daemon reads it.
 
 `Owner::stop` and `Owner::status` return at once: they wait for neither the disk, nor the relay, nor a
 lock that a call holds meanwhile.
@@ -347,6 +354,8 @@ and this device comes in no new one. Put the right copy of the vault back, or en
 An agent and the page of its owner are each a device, with a folder and a vault. `Host`, in
 `crates/agora/src/host.rs`, runs one from there.
 
+- **`~/.local/state/agora/` holds the folders of agents, and nothing else.** The folder of the page is
+  elsewhere: the page locks it, and `agora stop` takes a folder that is locked there for an agent that runs.
 - **The vault goes by the name of its folder**: `agent <name>`, or `page`. It is made before the relay
   has given the device its identifier.
 - **The entry `token` holds the device and its token**: `{"device":…,"token":…}`. `keep_token` writes it.
@@ -425,6 +434,8 @@ hear.** These rules come with the daemon, in the change that also runs them.
   or removed while `agora up` runs, the command no longer knows of this agent. When another folder or
   another socket stands in its place, it says `stopped`, and only the next start is. So end `agora up`
   before you move a folder. A program of the same account can do that too.
+- **An order that stays on the disk stops the next start**, even when the owner let the agent go on since:
+  one that the daemon did not hear, or that it could not take away. `agora status` says that it waits.
 - **A program that asks to stop without end keeps the book busy.** The agent is stopped, and its other
   machines hear of it only once that program ends.
 - **A second order can be lost with the machine**: when the owner let the agent go on while the first was

@@ -11,10 +11,12 @@ use agora_contract::{
 };
 use serde_json::Value;
 use std::{
+    env,
     fs::{self, Permissions},
     io,
     os::unix::fs::PermissionsExt,
     path::Path,
+    process::Command,
     sync::{
         Arc, Condvar, Mutex,
         atomic::{AtomicUsize, Ordering::SeqCst},
@@ -262,6 +264,33 @@ fn an_order_does_not_wait_for_the_rest_of_the_one_before() {
     bench.guard.stop();
     until("the desk has it", || !bench.guard.is_raised());
     assert!(start.elapsed() < 2 * SECOND, "it waited");
+}
+
+/// As when a program took all the threads of the account. The limit is the one of a whole process,
+/// so this one has a process of its own.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_stop_without_a_thread_is_written_once_there_is_one() {
+    let mut alone = Command::new(env::current_exe().unwrap());
+    let output = alone.args(["--exact", "without_a_thread", "--ignored"]).output().unwrap();
+    let said = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success() && said.contains("1 passed"), "{said}");
+}
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "another test starts it"]
+fn without_a_thread() {
+    use nix::sys::resource::{Resource::RLIMIT_NPROC, getrlimit, setrlimit};
+
+    let bench = Bench::new(Disk::Good);
+    let (soft, hard) = getrlimit(RLIMIT_NPROC).unwrap();
+    setrlimit(RLIMIT_NPROC, 1, hard).unwrap();
+    bench.guard.stop();
+    setrlimit(RLIMIT_NPROC, soft, hard).unwrap();
+    assert_eq!(bench.halts(), 0);
+    assert!(!bench.may_leave(), "a note leaves after the stop");
+    until("the desk has it", || !bench.guard.is_raised());
+    assert_eq!(bench.halts(), 1);
 }
 
 /// The owner may have let the agent go on between the two.

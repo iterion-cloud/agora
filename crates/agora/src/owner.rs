@@ -31,20 +31,25 @@ impl Said {
     }
 }
 
-/// Asks for all of them at the same time: one that is slow holds no other.
-fn all(
+/// Asks for all of them at the same time: one that is slow holds no other. `first` needs no daemon.
+fn all<T>(
     names: &[Nickname],
-    ask: impl Fn(&Nickname) -> Option<Answer> + Sync,
+    first: impl Fn(&Nickname) -> T + Sync,
+    ask: impl Fn(&Nickname, T) -> Option<Answer> + Sync,
 ) -> Vec<Option<Answer>> {
+    let both = |name: &Nickname| ask(name, first(name));
     thread::scope(|scope| {
-        let ask = &ask;
-        let apart = |name| thread::Builder::new().spawn_scoped(scope, move || ask(name));
+        let both = &both;
+        let apart = |name| thread::Builder::new().spawn_scoped(scope, move || both(name));
         let asked: Vec<_> = names.iter().map(|name| (name, apart(name))).collect();
+        // The account has no thread left: one after the other, and a daemon can hold the next ones
+        // for as long as it likes. So what needs none comes first, for all of them.
+        let begun = asked.into_iter().map(|(name, one)| (name, one.map_err(|_| first(name))));
+        let begun: Vec<_> = begun.collect();
         let failed = |_| Some(Err("this program failed".to_owned()));
-        let answers = asked.into_iter().map(|(name, one)| match one {
+        let answers = begun.into_iter().map(|(name, one)| match one {
             Ok(one) => one.join().unwrap_or_else(failed),
-            // The account has no thread left: one after the other.
-            Err(_) => ask(name),
+            Err(begun) => ask(name, begun),
         });
         answers.collect()
     })
@@ -52,9 +57,10 @@ fn all(
 
 /// Asks the agent that was named, or every one, then answers in the order of their names. An error
 /// when the owner has something left to do about one of them.
-fn each(
+fn each<T>(
     agent: Option<Nickname>,
-    ask: impl Fn(&Nickname) -> Answer + Sync,
+    first: impl Fn(&Nickname) -> T + Sync,
+    ask: impl Fn(&Nickname, T) -> Answer + Sync,
     last: &str,
 ) -> Result<(), String> {
     let none = match &agent {
@@ -63,14 +69,15 @@ fn each(
     };
     let names = agent.map_or_else(link::names, |agent| Ok(vec![agent]));
     let names = names.map_err(|e| e.to_string())?;
-    let answers = all(&names, |name| match link::is_there(name) {
-        Ok(true) => Some(ask(name)),
+    let begin = |name: &Nickname| match link::is_there(name) {
+        Ok(true) => Some(Ok(first(name))),
         Ok(false) => None,
         Err(why) => {
             let after = "Nothing was asked of it: end `agora up`, if it runs that agent";
             Some(Err(format!("{why}. {after}")))
         }
-    });
+    };
+    let answers = all(&names, begin, |name, begun| Some(begun?.and_then(|begun| ask(name, begun))));
     let answers = names.iter().zip(answers).filter_map(|(name, answer)| Some((name, answer?)));
     let answers: Vec<_> = answers.collect();
     if answers.is_empty() {
@@ -106,11 +113,12 @@ fn show(text: &str) -> Result<(), String> {
 
 /// Stops one agent, or all of them.
 pub fn stop(agent: Option<Nickname>) -> Result<(), String> {
-    let ask = |name: &Nickname| {
+    let first = |name: &Nickname| link::write_order(&link::folder(name)?);
+    let ask = |name: &Nickname, written| {
         let folder = link::folder(name).map_err(|e| e.to_string())?;
-        said(link::stop(&folder))
+        said(link::stop(&folder, written))
     };
-    each(agent, ask, "Only the page lets an agent go on: `agora desk`.")
+    each(agent, first, ask, "Only the page lets an agent go on: `agora desk`.")
 }
 
 /// An error when the owner has something left to do.
@@ -144,7 +152,7 @@ fn said(Stopped { heard, written }: Stopped) -> Answer {
 /// Where one agent stands, or all of them.
 pub fn status(agent: Option<Nickname>) -> Result<(), String> {
     let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |now| now.as_secs());
-    let ask = |name: &Nickname| {
+    let ask = |name: &Nickname, ()| {
         let folder = link::folder(name).map_err(|e| e.to_string())?;
         match link::status_and_order(&folder) {
             Ok((Some(status), order)) => Ok(told(&status, order, now)),
@@ -156,7 +164,7 @@ pub fn status(agent: Option<Nickname>) -> Result<(), String> {
             Err(why) => Err(format!("`agora up` gives no answer: {}", plain(&why.to_string()))),
         }
     };
-    each(agent, ask, "")
+    each(agent, |_| (), ask, "")
 }
 
 fn told(status: &Status, order: Order, now: u64) -> Said {
@@ -175,11 +183,14 @@ fn told(status: &Status, order: Order, now: u64) -> Said {
             lines.push("the stop is not on the disk: it holds as long as `agora up` runs".into());
         }
         _ if status.unsaved => {
-            lines.push("the stop is not in its book yet. The next start is stopped too".into());
+            let why = "the stop is not in its book yet. The next start is stopped too, and its \
+                       other machines do not know yet";
+            lines.push(why.into());
         }
         Order::Waits if !status.stopped => {
             calls = true;
-            let why = "an order to stop waits, and it has not heard it: type `agora stop` again";
+            let why = "an order to stop waits on the disk: its next start is stopped. To stop it \
+                       now, type `agora stop` again";
             lines.push(why.into());
         }
         _ => {}
@@ -224,7 +235,7 @@ mod tests {
         let names = ["first", "second", "third"];
         let agents = names.map(|name| Nickname::try_from(name).unwrap());
         let (asked, start) = (AtomicUsize::new(0), Instant::now());
-        let answers = all(&agents, |name| {
+        let ask = |name: &Nickname, ()| {
             asked.fetch_add(1, SeqCst);
             while asked.load(SeqCst) < names.len() {
                 if start.elapsed() > Duration::from_secs(10) {
@@ -233,7 +244,8 @@ mod tests {
                 thread::sleep(Duration::from_millis(5));
             }
             Some(Ok(Said::well(name.as_str())))
-        });
+        };
+        let answers = all(&agents, |_| (), ask);
         assert_eq!(answers, names.map(|name| Some(Ok(Said::well(name)))));
     }
 }
