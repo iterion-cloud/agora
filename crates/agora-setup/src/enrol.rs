@@ -25,8 +25,9 @@ pub enum Error {
     Unsteady,
     /// The relay lost what an entry held.
     Emptied,
-    /// The relay shows less of the directory than this device has read.
-    Less,
+    /// The relay shows less of the directory than this device has read. This is what it shows:
+    /// after a restore, compare it with a person.
+    Less(Checkpoint),
     /// The relay shows another directory than the one this device has read. This is what it shows:
     /// compare it with the mark.
     Another(Checkpoint),
@@ -96,11 +97,18 @@ impl fmt::Display for Error {
                 let lines = lines.get();
                 return write!(f, "the relay shows another directory: {lines} lines, {digest}");
             }
+            Self::Less(now) => {
+                let Checkpoint { lines, digest } = now;
+                let lines = lines.get();
+                return write!(
+                    f,
+                    "the relay shows less of the directory than before: {lines} lines, {digest}"
+                );
+            }
             Self::Worthless(why) => return write!(f, "the line was sent, but {why}"),
             Self::Unsigned(why) => return write!(f, "nothing was signed: {why}"),
             Self::Unsteady => "the relay never says twice the same: try again",
             Self::Emptied => "the relay has lost a part of what it kept",
-            Self::Less => "the relay shows less of the directory than before",
             Self::Moved => "the directory of this relay is not the one that this device follows",
             Self::Elsewhere => "this line was signed for another directory, and is not in this one",
             Self::Late => "the relay took the line and does not show it yet: try again",
@@ -141,7 +149,7 @@ impl Error {
             Self::Relay(Client::Refused(why)) => {
                 matches!(why.error_code, Code::RateExceeded | Code::Draining)
             }
-            Self::Unsteady | Self::Less | Self::Late | Self::Empty | Self::Unsettled => true,
+            Self::Unsteady | Self::Less(_) | Self::Late | Self::Empty | Self::Unsettled => true,
             _ => false,
         }
     }
@@ -156,7 +164,10 @@ impl Error {
             Self::Unsigned(why) => format!("rien n'a été signé : {why}"),
             Self::Unsteady => "le relais ne dit jamais deux fois la même chose : réessaie".into(),
             Self::Emptied => "le relais a perdu une partie de ce qu'il gardait".into(),
-            Self::Less => "le relais montre moins de l'annuaire qu'avant".into(),
+            Self::Less(Checkpoint { lines, digest }) => {
+                let lines = lines.get();
+                format!("le relais montre moins de l'annuaire qu'avant : {lines} lignes, {digest}")
+            }
             Self::Another(Checkpoint { lines, digest }) => {
                 format!("le relais montre un autre annuaire : {} lignes, {digest}", lines.get())
             }
@@ -350,7 +361,7 @@ fn read(
         return Err(Error::Another(ledger.checkpoint()));
     }
     if ledger.position().number < mark.position.number || digest.is_none() {
-        return Err(Error::Less);
+        return Err(Error::Less(ledger.checkpoint()));
     }
     Ok((ledger, fate))
 }
