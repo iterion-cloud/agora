@@ -142,10 +142,11 @@ counted: rule 5 makes this cover every device shut out before.
    A newcomer has not read those revocations, and would judge without them.
 6. MLS accepts it for the current epoch, and something can be encrypted to each key of the tree
    that it leaves: those of the members, and those above them, which its author draws. A key has
-   1,568 bytes, and each of its coefficients is under 3,329. **None is there twice.** Otherwise nobody could change the group any more, or nobody could come in, and
-   MLS alone does not say so to every member. The lifetime of the key of a device it adds is
-   judged **at the time of the entry**, never at the clock of the reader, and its author judges it
-   too. A member keeps its key past that lifetime.
+   1,568 bytes, and each of its coefficients is under 3,329. **None is there twice.** Otherwise
+   nobody could change the group any more, or nobody could come in, and MLS alone does not say
+   so to every member. The lifetime of the key of a device it adds is judged **at the time of
+   the entry**, never at the clock of the reader, and its author judges it too. A member keeps
+   its key past that lifetime.
 
 **A change that counts and that this device cannot open** has cut it off: its author made it
 so, or the device lost its state. The device stops sending, says so with the author's name,
