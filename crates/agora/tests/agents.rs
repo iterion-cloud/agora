@@ -63,6 +63,9 @@ fn what_has_the_name_of_an_agent_is_one_or_is_said() {
         String::from_utf8(output.stderr).unwrap()
     };
     let told = |why: &str| {
+        assert!(says(&["mcp"]).contains("Say which agent, with --agent"));
+        let said = says(&["connect", "claude-code", "--yes", "--agent", "frist"]);
+        assert!(said.contains("no agent frist here, and"), "{said}");
         for args in [&["mcp"][..], &["mcp", "--agent", "second"], &["watch", "--agent", "second"]] {
             let said = says(args);
             assert!(
@@ -86,4 +89,18 @@ fn what_has_the_name_of_an_agent_is_one_or_is_said() {
     fs::set_permissions(&second, Permissions::from_mode(0o000)).unwrap();
     told("Permission denied");
     fs::set_permissions(&second, Permissions::from_mode(0o700)).unwrap();
+}
+
+/// What is broken beside it does not hold an agent that is named.
+#[test]
+fn a_named_agent_does_not_depend_on_the_others() {
+    let home = Home::new();
+    home.agent("first");
+    fs::write(home.path().join(".local/state/agora/log"), "").unwrap();
+    for args in
+        [&["mcp", "--agent", "first"][..], &["connect", "claude-code", "--yes", "--agent", "first"]]
+    {
+        let output = home.bare(args).stdin(Stdio::null()).output().unwrap();
+        assert!(output.status.success(), "{args:?}: {output:?}");
+    }
 }
