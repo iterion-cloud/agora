@@ -294,6 +294,10 @@ reads another `format` says which one it speaks, and the program has to be start
 - **The book is written whole at each change**, under the lock. With ten channels of 2,000 messages
   that is about 7 MB for each entry that is read, and more with what waits. Every other call waits
   meanwhile, `agora stop` included.
+- **Each keeper asks once a minute whether it has work, and each time the daemon copies the whole
+  book**, under the same lock. With 130 channels of 2,000 messages that takes 15 seconds of each
+  minute, and 34 with 200. Towards the 256 that it can follow, hardly anything else has its turn. A
+  keeper that has none for three minutes counts as silent, and what needs its channel waits.
 - **The book does not count the notes that the others miss.** When the home is paused eleven times
   while the relay takes nothing in a room, 100 notes in hand come back as often: more than the
   [1,000](client.md#limits) that the others can miss there. The keeper, that encrypts them, has to stop first.
