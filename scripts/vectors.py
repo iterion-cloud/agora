@@ -1394,8 +1394,8 @@ def config_cases():
     for k, v in (("kind", "claim"), ("to", "robin"), ("do", "answer"), ("channel", "Release"), ("prefer", ["codex", "codex"]), ("prefer", ["Claude Code"])): yield f"file, Config, a rule with {k} {json.dumps(v)}", "Config", config(wake=[{"do": "keep", k: v}]), bad
     for c in ("a", "a" * 32, "release-room.3f2b", "release-room.3f2b0c9d"): yield f"file, Config, limits of the channel {c!r}", "Config", config(limits={"channels": {c: {}}}), ok
     for c in ("", "a" * 33, "Release", "release-room.3f2", "#release"): yield f"file, Config, limits of no channel {c!r}", "Config", config(limits={"channels": {c: {}}}), bad
-    for f in ("/a", "~/a", "/srv/site 2/.git", "~/été/..a", "~/a..", "/" + "a" * 1023, "/" + "é" * 1023): yield f"file, Config, limits of the folder {f!r}", "Config", config(limits={"projects": {f: {}}}), ok
-    for f in ("", "/", "~", "~/", "a", "a/b", "./a", "~robin/a", "/a/", "//a", "/a//b", "/a/./b", "/a/../b", "/..", "~/a/.", "/a\nb", "/a\u007fb", "/a\u0085b", "/" + "a" * 1024): yield f"file, Config, limits of no folder {f!r}", "Config", config(limits={"projects": {f: {}}}), bad
+    for f in ("/a", "~/a", "/srv/site 2/.git", "~/été/..a", "~/a..", "~/a\u00a0b", "~/\u0645\u06cc\u200c\u062e", "/" + "a" * 1023, "/" + "é" * 1023): yield f"file, Config, limits of the folder {f!r}", "Config", config(limits={"projects": {f: {}}}), ok
+    for f in ("", "/", "~", "~/", "a", "a/b", "./a", "~robin/a", "/a/", "//a", "/a//b", "/a/./b", "/a/../b", "/..", "~/a/.", "/a\nb", "/a\u007fb", "/a\u0085b", "~/a\u200b", "~/a\u00adb", "~/a\u202eb", "~/a\u2028b", "~/a\ufeff", "~/a\U000e0041", "/" + "a" * 1024): yield f"file, Config, limits of no folder {f!r}", "Config", config(limits={"projects": {f: {}}}), bad
 
     def limit(k, v): return config(limits={k: v})
     for k, v in (("send", "freely"), ("send", "never"), ("ask", []), ("ask", ["secret"]), ("deliver_to", []), ("deliver_to", ["a" * 24]), ("channels", []), ("per_hour", 0), ("per_hour", 3600), ("hops", 0), ("hops", 32)):

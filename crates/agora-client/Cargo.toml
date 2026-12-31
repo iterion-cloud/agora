@@ -19,7 +19,6 @@ zeroize.workspace = true
 
 [dev-dependencies]
 agora-conformance = { path = "../agora-conformance" }
-openmls.workspace = true
 
 [lints]
 workspace = true

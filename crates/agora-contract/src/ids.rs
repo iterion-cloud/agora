@@ -1,5 +1,6 @@
 //! Identifiers, digests and numbers: what each may look like.
 
+use crate::message::hidden;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -173,9 +174,9 @@ text!(
 text!(
     /// A folder of the owner's machine, and all that is under it.
     Folder,
-    "a path from `/` or `~/`, without `.`, `..`, empty parts or control characters",
+    "a path from `/` or `~/`, without `.`, `..`, empty parts or characters that do not show",
     |s| s.chars().count() <= 1024
-        && !s.chars().any(char::is_control)
+        && !s.chars().any(|c| c.is_control() || hidden(c))
         && s.strip_prefix('~')
             .unwrap_or(s)
             .strip_prefix('/')
