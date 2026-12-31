@@ -2,7 +2,8 @@
 //! lets an agent go on: only a decision that its owner signs in the page does.
 
 use crate::{
-    link::{self, Heard, Stopped},
+    connect::plainly,
+    link::{self, Heard, Order, Stopped},
     status::{Life, Stands, Status},
 };
 use agora_contract::ids::Nickname;
@@ -16,7 +17,19 @@ const DAY: u64 = 86_400;
 /// How long before its end a token is worth a word, in days.
 const SOON: u64 = 14;
 
-type Answer = Result<String, String>;
+/// What is said of an agent, or why nothing can be.
+type Answer = Result<Said, String>;
+#[derive(Debug, PartialEq)]
+struct Said {
+    text: String,
+    /// The owner has something to do about it.
+    calls: bool,
+}
+impl Said {
+    fn well(text: &str) -> Self {
+        Self { text: text.to_owned(), calls: false }
+    }
+}
 
 /// Asks for all of them at the same time: one that is slow holds no other.
 fn all(
@@ -38,7 +51,7 @@ fn all(
 }
 
 /// Asks the agent that was named, or every one, then answers in the order of their names. An error
-/// when one of them has one, or when nobody can read it.
+/// when the owner has something left to do about one of them.
 fn each(
     agent: Option<Nickname>,
     ask: impl Fn(&Nickname) -> Answer + Sync,
@@ -65,15 +78,22 @@ fn each(
     }
     let mut wrong = vec![];
     for (name, answer) in answers {
-        match answer {
-            Ok(said) => show(&format!("{name}: {said}"))?,
-            Err(why) => wrong.push(format!("{name}: {why}")),
-        }
+        // An output that is full does not hide what is wrong with the others.
+        let shown = answer.and_then(|Said { text, calls }| {
+            show(&format!("{name}: {text}"))?;
+            if calls { Err("it needs you".to_owned()) } else { Ok(()) }
+        });
+        wrong.extend(shown.err().map(|why| format!("{name}: {why}")));
     }
     if !last.is_empty() {
-        show(last)?;
+        wrong.extend(show(last).err());
     }
     if wrong.is_empty() { Ok(()) } else { Err(wrong.join("\nagora: ")) }
+}
+
+/// What came by the socket, on one line and with nothing that a terminal obeys.
+fn plain(text: &str) -> String {
+    plainly(&text.replace('\n', " "))
 }
 
 fn show(text: &str) -> Result<(), String> {
@@ -94,25 +114,29 @@ pub fn stop(agent: Option<Nickname>) -> Result<(), String> {
 }
 
 /// An error when the owner has something left to do.
-fn said(Stopped { heard, written }: Stopped) -> Result<String, String> {
+fn said(Stopped { heard, written }: Stopped) -> Answer {
     match (heard, written) {
-        (Heard::Now, Ok(())) => Ok("stopped".into()),
+        (Heard::Now, Ok(())) => Ok(Said::well("stopped")),
         (Heard::Now, Err(why)) => Err(format!(
             "stopped, as long as `agora up` runs. The order is not on the disk ({why}): look at \
              `agora status` before you end it"
         )),
-        (Heard::Off, Ok(())) => Ok("stopped. `agora up` does not run, and will start it so".into()),
+        (Heard::Off, Ok(())) => {
+            Ok(Said::well("stopped. `agora up` does not run, and will start it so"))
+        }
         (Heard::Off, Err(why)) => Err(format!(
             "`agora up` does not run, so nothing leaves. The order is not on the disk ({why}): \
              the agent goes on at the next `agora up`"
         )),
         (Heard::Silent(silent), Ok(())) => Err(format!(
-            "NOT known to be stopped: `agora up` gives no answer ({silent}). The order is on the \
-             disk for its next start: end `agora up`"
+            "NOT known to be stopped: `agora up` gives no answer ({}). The order is on the \
+             disk for its next start: end `agora up`",
+            plain(&silent)
         )),
         (Heard::Silent(silent), Err(why)) => Err(format!(
-            "NOT stopped: `agora up` gives no answer ({silent}), and the order is not on the disk \
-             ({why}): end `agora up`"
+            "NOT stopped: `agora up` gives no answer ({}), and the order is not on the disk \
+             ({why}): end `agora up`",
+            plain(&silent)
         )),
     }
 }
@@ -122,32 +146,47 @@ pub fn status(agent: Option<Nickname>) -> Result<(), String> {
     let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |now| now.as_secs());
     let ask = |name: &Nickname| {
         let folder = link::folder(name).map_err(|e| e.to_string())?;
-        match link::status(&folder) {
-            Ok(Some(status)) => Ok(told(&status, now)),
-            Ok(None) if link::is_ordered(&folder).unwrap_or(false) => {
-                Ok("off, and stopped. Start `agora up`".into())
+        match link::status_and_order(&folder) {
+            Ok((Some(status), order)) => Ok(told(&status, order, now)),
+            // Its book may have a stop, and only its daemon reads it.
+            Ok((None, Order::Absent)) => {
+                Ok(Said::well("off. Start `agora up`: only then this says whether it is stopped"))
             }
-            Ok(None) => Ok("off. Start `agora up`".into()),
-            Err(why) => Err(format!("`agora up` gives no answer: {why}")),
+            Ok((None, _)) => Ok(Said::well("off, and starts stopped. Start `agora up`")),
+            Err(why) => Err(format!("`agora up` gives no answer: {}", plain(&why.to_string()))),
         }
     };
     each(agent, ask, "")
 }
 
-fn told(status: &Status, now: u64) -> String {
+fn told(status: &Status, order: Order, now: u64) -> Said {
+    let mut calls = !matches!(status.life, Life::Runs);
     let mut lines = vec![match &status.life {
         Life::Runs => "runs".to_owned(),
-        Life::Waits(why) => format!("waits: {}", why.en),
-        Life::Fell(why) => format!("fell, and tries again: {}", why.en),
+        Life::Waits(why) => format!("waits: {}", plain(&why.en)),
+        Life::Fell(why) => format!("fell, and tries again: {}", plain(&why.en)),
     }];
     if status.stopped {
         lines[0] += ", stopped";
     }
-    if status.unsaved {
-        lines.push("the stop is not on the disk: it holds as long as `agora up` runs".into());
+    match order {
+        Order::Absent if status.unsaved => {
+            calls = true;
+            lines.push("the stop is not on the disk: it holds as long as `agora up` runs".into());
+        }
+        _ if status.unsaved => {
+            lines.push("the stop is not in its book yet. The next start is stopped too".into());
+        }
+        Order::Waits if !status.stopped => {
+            calls = true;
+            let why = "an order to stop waits, and it has not heard it: type `agora stop` again";
+            lines.push(why.into());
+        }
+        _ => {}
     }
     match status.token_ends.map(|ends| ends.get()) {
         Some(ends) if ends <= now => {
+            calls = true;
             lines.push("its token has ended: it reads and sends nothing until the next one".into());
         }
         Some(ends) if ends - now <= SOON * DAY => {
@@ -155,7 +194,7 @@ fn told(status: &Status, now: u64) -> String {
         }
         _ => {}
     }
-    lines.extend(status.troubles.iter().map(|why| why.en.clone()));
+    lines.extend(status.troubles.iter().map(|why| plain(&why.en)));
     for channel in &status.channels {
         let stands = match channel.stands {
             Stands::Follows => "follows",
@@ -164,15 +203,16 @@ fn told(status: &Status, now: u64) -> String {
             Stands::Over => "over",
         };
         let home = if channel.is_home { " (home)" } else { "" };
-        let why = channel.why.as_ref().map_or_else(String::new, |why| format!(": {}", why.en));
+        let why = channel.why.as_ref();
+        let why = why.map_or_else(String::new, |why| format!(": {}", plain(&why.en)));
         lines.push(format!("{}{home}: {stands}{why}", channel.label));
     }
-    lines.join("\n  ")
+    Said { text: lines.join("\n  "), calls }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Nickname, all, thread};
+    use super::{Nickname, Said, all, thread};
     use std::{
         sync::atomic::{AtomicUsize, Ordering::SeqCst},
         time::{Duration, Instant},
@@ -192,8 +232,8 @@ mod tests {
                 }
                 thread::sleep(Duration::from_millis(5));
             }
-            Some(Ok(name.to_string()))
+            Some(Ok(Said::well(name.as_str())))
         });
-        assert_eq!(answers, names.map(|name| Some(Ok(name.to_owned()))));
+        assert_eq!(answers, names.map(|name| Some(Ok(Said::well(name)))));
     }
 }

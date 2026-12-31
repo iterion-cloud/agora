@@ -172,7 +172,7 @@ fn hidden(c: char) -> bool {
 }
 
 /// What another program says, with its lines and nothing hidden.
-fn plainly(said: &str) -> String {
+pub(crate) fn plainly(said: &str) -> String {
     let sign = |c: char| match c != '\n' && hidden(c) {
         true => c.escape_unicode().to_string(),
         false => c.to_string(),

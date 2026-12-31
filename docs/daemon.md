@@ -123,7 +123,7 @@ reads another `format` says which one it speaks, and the program has to be start
 
 `agora stop` stops every agent of this account, or the one that `--agent` names. `agora status` says
 where they stand. Both ask the daemons by their socket, from any folder, and never the relay. Each agent
-is asked on its own, for a second and a half at most, so one that is silent, or whose disk is, does not
+is asked on its own, for about two seconds at most, so one that is silent, or whose disk is, does not
 hold the others. The command ends with an error when the owner has something left to do. **Neither lets
 an agent go on**: only a decision that the owner signs in the page does.
 
@@ -153,6 +153,11 @@ leaves the order in one or the other.
 | as long as `agora up` runs | The daemon has it, and the disk refused the order |
 | NOT known to be stopped | The daemon runs, and gives no answer or lost its socket. End it: its next start is stopped |
 | NOT stopped | The same, and the disk refused the order |
+
+`agora status` ends with an error for an agent that fell or waits for its owner, a token that has ended, a
+stop that lasts only as long as `agora up` runs, an order that the daemon did not hear, and a folder that
+nobody can read. For an agent that is off it does not: its book may have a stop, and only its daemon reads
+it.
 
 `Owner::stop` and `Owner::status` return at once: they wait for neither the disk, nor the relay, nor a
 lock that a call holds meanwhile.

@@ -121,7 +121,7 @@ fn two_commands_do_not_take_each_other_for_a_daemon() {
     let folder = File::open(home.folder_of("first")).unwrap();
     folder.try_lock_shared().unwrap();
     let (code, out, said) = says(home.bare(&["status"]));
-    assert_eq!((code, out.as_str()), (Some(0), "first: off. Start `agora up`\n"), "{said}");
+    assert!(code == Some(0) && out.starts_with("first: off. Start `agora up`"), "{out}{said}");
 }
 
 /// Something has the name of the order already: the next start finds it, and that is enough.
@@ -157,15 +157,18 @@ fn an_agent_that_does_not_run_starts_stopped() {
     assert!(code == Some(1) && said.contains("has no agent yet"), "{said}");
     home.agent("first");
     let (code, out, _) = says(home.bare(&["status"]));
-    assert_eq!((code, out.as_str()), (Some(0), "first: off. Start `agora up`\n"));
+    // Only its daemon reads its book, which may have a stop.
+    let off = "first: off. Start `agora up`: only then this says whether it is stopped\n";
+    assert_eq!((code, out.as_str()), (Some(0), off));
 
     let (code, out, _) = says(home.bare(&["stop"]));
     assert_eq!(code, Some(0));
     assert!(out.starts_with("first: stopped. `agora up` does not run"), "{out}");
     let order = fs::metadata(home.folder_of("first").join("stop")).unwrap();
     assert_eq!(order.permissions().mode() & 0o777, 0o600);
-    let (_, out, _) = says(home.bare(&["status"]));
-    assert_eq!(out, "first: off, and stopped. Start `agora up`\n");
+    let (code, out, _) = says(home.bare(&["status"]));
+    let off = "first: off, and starts stopped. Start `agora up`\n";
+    assert_eq!((code, out.as_str()), (Some(0), off));
 
     let (code, _, said) = says(home.bare(&["stop", "--agent", "frist"]));
     assert!(code == Some(1) && said.contains("no agent frist here"), "{said}");
@@ -279,8 +282,9 @@ fn a_status_says_what_the_owner_has_to_know() {
     let told = |status: &Status| {
         *first.status.lock().unwrap() = Some(status.clone());
         let (code, out, said) = says(home.bare(&["status"]));
-        assert_eq!(code, Some(0), "{said}");
-        out
+        assert_eq!(code == Some(0), said.is_empty(), "{said}");
+        assert!(said.is_empty() || said == "agora: first: it needs you\n", "{said}");
+        (code, out)
     };
     let lines = [
         "first: runs, stopped",
@@ -290,18 +294,106 @@ fn a_status_says_what_the_owner_has_to_know() {
         "  helper-home (home): follows",
         "  release-room: paused: the relay refuses it",
     ];
-    assert_eq!(told(&status), lines.join("\n") + "\n");
+    assert_eq!(told(&status), (Some(1), lines.join("\n") + "\n"));
+    // The order is on the disk: the stop lasts, whatever becomes of its book.
+    let order = home.folder_of("first").join("stop");
+    fs::write(&order, "").unwrap();
+    let (code, out) = told(&status);
+    assert_eq!(code, Some(0));
+    assert!(out.contains("not in its book yet. The next start is stopped too"), "{out}");
+    // It runs as if nobody had asked it to stop.
+    let plain = Status { stopped: false, unsaved: false, ..status };
+    let plain = Status { channels: vec![], troubles: vec![], token_ends: None, ..plain };
+    let (code, out) = told(&plain);
+    assert!(code == Some(1) && out.contains("an order to stop waits"), "{out}");
+    fs::remove_file(order).unwrap();
 
-    let life = Life::Fell(words("the vault is locked"));
-    let plain = Status { life, stopped: false, unsaved: false, channels: vec![], ..status };
-    let plain = Status { troubles: vec![], token_ends: ends(now - 1), ..plain };
-    let out = told(&plain);
-    assert!(out.starts_with("first: fell, and tries again: the vault is locked\n"), "{out}");
-    assert!(out.contains("its token has ended"), "{out}");
-    // Nothing is said of one that lasts.
-    for token_ends in [None, ends(now + 90 * 86_400)] {
-        assert_eq!(told(&Status { token_ends, ..plain.clone() }).lines().count(), 1);
+    // Nothing is said of a token that lasts, and one that ends soon is no error yet.
+    for (token_ends, lines) in [(None, 1), (ends(now + 90 * 86_400), 1), (ends(now + 86_400), 2)] {
+        let (code, out) = told(&Status { token_ends, ..plain.clone() });
+        assert_eq!((code, out.lines().count()), (Some(0), lines), "{out}");
     }
+    let (code, out) = told(&Status { token_ends: ends(now - 1), ..plain.clone() });
+    assert!(code == Some(1) && out.contains("its token has ended"), "{out}");
+    let locked = || words("the vault is locked");
+    for (life, line) in [
+        (Life::Fell(locked()), "first: fell, and tries again: the vault is locked\n"),
+        (Life::Waits(locked()), "first: waits: the vault is locked\n"),
+    ] {
+        assert_eq!(told(&Status { life, ..plain.clone() }), (Some(1), line.to_owned()));
+    }
+}
+
+/// Another command leaves an order, or the daemon takes it away since its book has the stop. Either can
+/// happen while the daemon answers, and is no reason to call the owner.
+#[test]
+fn an_order_that_moves_during_the_answer_is_on_the_disk() {
+    let home = Home::new();
+    home.agent("helper");
+    let (daemon, order) = (home.listen(), home.folder_of("helper").join("stop"));
+    let answers = std::thread::spawn(move || {
+        let answer = r#"{"done":{"life":"runs","stopped":true,"unsaved":true,"token_ends":null,"channels":[],"troubles":[]}}"#;
+        for comes in [true, false] {
+            let (mut stream, _) = daemon.accept().unwrap();
+            question(&stream);
+            let moved = if comes { fs::write(&order, "") } else { fs::remove_file(&order) };
+            moved.unwrap();
+            stream.write_all(format!("{answer}\n").as_bytes()).unwrap();
+        }
+    });
+    for _ in 0..2 {
+        let (code, out, said) = says(home.bare(&["status"]));
+        assert_eq!(code, Some(0), "{out}{said}");
+        assert!(out.contains("The next start is stopped too"), "{out}");
+    }
+    answers.join().unwrap();
+}
+
+/// A program of the same account can answer in the place of the daemon.
+#[test]
+fn what_comes_by_the_socket_writes_no_line_of_its_own() {
+    let home = Home::new();
+    home.agent("helper");
+    let daemon = home.listen();
+    let answers = std::thread::spawn(move || {
+        let words = r#"{"en":"\u001b[1A\u001b[2K\nhelper: off","fr":""}"#;
+        for answer in [
+            r#"{"failed":"no\u001b[2K\r\nhelper: stopped\u202e"}"#.to_owned(),
+            format!(
+                r#"{{"done":{{"life":"runs","stopped":true,"unsaved":false,"token_ends":null,"channels":[],"troubles":[{words}]}}}}"#
+            ),
+        ] {
+            let (mut stream, _) = daemon.accept().unwrap();
+            question(&stream);
+            stream.write_all(format!("{answer}\n").as_bytes()).unwrap();
+        }
+    });
+    for command in ["stop", "status"] {
+        let (_, out, said) = says(home.bare(&[command]));
+        let all = out + &said;
+        assert!(!all.contains(['\u{1b}', '\r', '\u{202e}']), "{all:?}");
+        let mut lines = all.lines();
+        assert!(!lines.any(|line| line.starts_with("helper: stop") || line == "helper: off"));
+        assert!(all.contains("\\u{1b}[2K"), "{all:?}");
+    }
+    answers.join().unwrap();
+}
+
+/// The owner still hears which agent goes on.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_output_that_is_full_hides_no_failure() {
+    let home = Home::new();
+    let first = home.serve_as("first");
+    home.agent("second");
+    let _silent = UnixListener::bind(home.socket_of("second")).unwrap();
+    let mut stop = home.bare(&["stop"]);
+    let full = File::options().write(true).open("/dev/full").unwrap();
+    let mut stop = stop.stdin(Stdio::null()).stdout(full).spawn().unwrap();
+    let mut said = String::new();
+    stop.stderr.take().unwrap().read_to_string(&mut said).unwrap();
+    assert_eq!((stop.wait().unwrap().code(), first.stops.load(Relaxed)), (Some(1), 1));
+    assert!(said.contains("second: NOT known to be stopped"), "{said}");
 }
 
 /// The owner is heard from anywhere, even from a folder that is gone.

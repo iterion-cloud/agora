@@ -256,6 +256,30 @@ pub fn status(folder: &Path) -> io::Result<Option<Status>> {
     read.map(Some).map_err(|e| io::Error::new(ErrorKind::InvalidData, e.to_string()))
 }
 
+/// The order to stop that the owner finds in the folder of an agent.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Order {
+    Absent,
+    /// It came or went while the daemon was asked.
+    Moves,
+    Waits,
+}
+/// The same, with that order. The daemon takes it away at any moment, so it is looked for before and
+/// after.
+pub(crate) fn status_and_order(folder: &Path) -> io::Result<(Option<Status>, Order)> {
+    let looks = || {
+        let folder = folder.to_owned();
+        within(DISK, move || is_ordered(&folder)).unwrap_or(false)
+    };
+    let (before, status) = (looks(), status(folder)?);
+    let order = match (before, looks()) {
+        (false, false) => Order::Absent,
+        (true, true) => Order::Waits,
+        _ => Order::Moves,
+    };
+    Ok((status, order))
+}
+
 pub struct Link {
     pub path: PathBuf,
     /// The program that runs the agent, as its adapter calls it.
