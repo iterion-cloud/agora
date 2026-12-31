@@ -14,7 +14,7 @@ mod tests;
 use dir::Dir;
 use keyring::{Keyring, System};
 pub use pieces::Pieces;
-use seal::{Entries, Header, Lid, MAX};
+use seal::{Entries, FORMAT, Header, Lid, MAX};
 
 const FILE: &str = "vault";
 
@@ -162,7 +162,7 @@ impl Vault {
     /// Nothing proves it before the vault opens: remember the way you chose, and refuse
     /// another one.
     pub fn way_of(dir: &Path) -> Result<Way, Error> {
-        Ok(Header::parse(&dir::read(dir, FILE, MAX)?)?.0.way)
+        Ok(Header::parse(&dir::read(dir, FILE, FORMAT, MAX)?)?.0.way)
     }
     /// Make an empty vault in a private directory of its own. `name` says which vault this
     /// is: another one does not open in its place.
@@ -193,7 +193,7 @@ impl Vault {
         keyring: &'static dyn Keyring,
     ) -> Result<Self, Error> {
         let dir = Dir::lock(dir, FILE)?;
-        let (header, _) = Header::parse(&dir.read(MAX)?)?;
+        let (header, _) = Header::parse(&dir.read(FORMAT, MAX)?)?;
         let secret = match key {
             _ if key.way() != header.way => return Err(Error::OtherWay(header.way)),
             Key::Keyring => kept(keyring, &header)?.ok_or(Error::KeyringWithoutKey)?,
@@ -232,9 +232,8 @@ impl Vault {
     }
     /// Open with this key from now on, and no longer with the one of before. The way may
     /// stay the same. After `OldKeyKept` and `Reopen`, the new key opens it, and the old one
-    /// stays in the keyring. After any other error, the vault keeps the key it had, unless the
-    /// disk is on a network, where a file can be in place and the answer an error: keep both
-    /// keys until it has opened again.
+    /// stays in the keyring. After any other error, the vault keeps the key it had. Keep both keys
+    /// until it has opened again: on a network, a disk can say what is not so.
     pub fn rekey(&mut self, key: Key) -> Result<(), Error> {
         let entries = self.read()?;
         let lid = install(&mut self.dir, &self.name, key, &entries, self.keyring)?;
@@ -247,7 +246,7 @@ impl Vault {
         Ok(())
     }
     fn read(&self) -> Result<Entries, Error> {
-        self.lid.open(&self.name, &self.dir.read(MAX)?)
+        self.lid.open(&self.name, &self.dir.read(FORMAT, MAX)?)
     }
     fn write(&mut self, entries: &Entries) -> Result<(), Error> {
         self.dir.write_next(&self.lid.seal(&self.name, entries)?)?;
@@ -319,5 +318,10 @@ fn random<const N: usize>() -> Result<[u8; N], Error> {
 /// Where a test stops the program.
 #[cfg(not(test))]
 fn cut(_: &str) {}
+/// What reaches the disk goes by here: a test sees the order, and can make it answer an error.
+#[cfg(not(test))]
+fn step(_: &str, run: impl FnOnce() -> std::io::Result<()>) -> std::io::Result<()> {
+    run()
+}
 #[cfg(test)]
-use tests::cut;
+use tests::{cut, step};

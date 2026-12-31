@@ -1,6 +1,12 @@
 use super::*;
-use crate::tests::{listed, root, stop_at};
+use crate::tests::{fail, listed, root, steps, stop_at};
 use std::{fs, path::PathBuf, process::Command};
+
+/// What a disk answers when it is full, and when it fails.
+const ENOSPC: i32 = 28;
+const EIO: i32 = 5;
+
+type Model = BTreeMap<String, Vec<u8>>;
 
 const SECRET: [u8; 32] = [9; 32];
 const NAME: &str = "book of the test";
@@ -17,7 +23,7 @@ fn set(key: &str, piece: impl Into<Vec<u8>>) -> Change {
 fn erase(key: &str) -> Change {
     (key.into(), None)
 }
-fn all(pieces: &Pieces) -> Map {
+fn all(pieces: &Pieces) -> Model {
     pieces.load().unwrap().into_iter().collect()
 }
 fn bytes(root: &Path) -> Vec<u8> {
@@ -36,7 +42,7 @@ fn blocks(file: &[u8]) -> Vec<usize> {
     at
 }
 /// A file of four blocks, and what it says after each of them.
-fn four() -> (PathBuf, Vec<u8>, Vec<Map>) {
+fn four() -> (PathBuf, Vec<u8>, Vec<Model>) {
     let root = root();
     let pieces = create(&root);
     let mut states = vec![all(&pieces)];
@@ -254,40 +260,63 @@ fn the_file_shows_neither_a_key_nor_a_piece() {
     assert_ne!(file[at[2] + 12..at[2] + HEAD], file[at[3] + 12..at[3] + HEAD]);
 }
 
-/// `/dev/null` cannot be synced, as a file on a failing disk.
 #[test]
 fn after_a_sync_that_failed_only_opening_again_helps() {
     let root = root();
     let pieces = create(&root);
     pieces.store(&[set("a", "1")]).unwrap();
-    let null = File::options().write(true).open("/dev/null").unwrap();
-    let file = std::mem::replace(&mut pieces.state().log.file, null);
+    fail(Some(("stored", EIO)));
     assert!(matches!(pieces.store(&[set("a", "2")]), Err(Error::Reopen)));
-    pieces.state().log.file = file;
+    fail(None);
     assert!(matches!(pieces.store(&[set("a", "3")]), Err(Error::Reopen)));
     assert!(matches!(pieces.load(), Err(Error::Reopen)));
     drop(pieces);
-    assert_eq!(all(&open(&root).unwrap())["a"], b"1");
+    let pieces = open(&root).unwrap();
+    assert!(["1", "2"].iter().any(|one| all(&pieces)["a"] == one.as_bytes()));
 }
 
-/// `/dev/full` refuses to be written and to be cut.
+/// A file that is open to read only refuses to be written and to be cut.
 #[test]
 fn a_write_that_cannot_be_undone_asks_to_open_again() {
     let root = root();
     let pieces = create(&root);
-    pieces.state().log.file = File::options().write(true).open("/dev/full").unwrap();
+    pieces.state().log.file = File::open(root.join(FILE)).unwrap();
     assert!(matches!(pieces.store(&[set("a", "1")]), Err(Error::Reopen)));
     assert!(matches!(pieces.store(&[set("a", "1")]), Err(Error::Reopen)));
 }
 
-/// The shell limits the size of a file, so a write stops half way as on a full disk.
+/// Each block is on the disk before the answer, and a new file before it takes its place.
 #[test]
-fn a_disk_that_is_full_changes_nothing() {
-    let limited = "trap '' XFSZ; ulimit -f 8; exec \"$0\" --exact pieces::tests::full --ignored";
+fn what_reaches_the_disk_comes_in_order() {
+    let root = root();
+    steps();
+    let pieces = create(&root);
+    let new = ["written", "synced", "renamed", "placed"];
+    assert_eq!(steps(), new);
+    pieces.store(&[set("a", "1")]).unwrap();
+    assert_eq!(steps(), ["appended", "stored"]);
+    pieces.store(&[set("a", vec![0; 3 << 20])]).unwrap();
+    steps();
+    pieces.store(&[set("a", "1")]).unwrap();
+    assert_eq!(steps(), new);
+    drop(pieces);
+    drop(open(&root).unwrap());
+    assert_eq!(steps(), new);
+}
+
+/// Run an ignored test on its own, under these limits of the shell.
+fn limited(limits: &str, test: &str) {
+    let line = format!("{limits}; exec \"$0\" --exact pieces::tests::{test} --ignored");
     let program = std::env::current_exe().unwrap();
-    let run = Command::new("sh").args(["-c", limited]).arg(program).output().unwrap();
+    let run = Command::new("sh").args(["-c", &line]).arg(program).output().unwrap();
     let said = String::from_utf8_lossy(&run.stdout);
     assert!(run.status.success() && said.contains("1 passed"), "{said}");
+}
+
+/// A write stops half way, as on a full disk.
+#[test]
+fn a_disk_that_is_full_changes_nothing() {
+    limited("trap '' XFSZ; ulimit -f 8", "full");
 }
 #[test]
 #[ignore = "a_disk_that_is_full_changes_nothing runs it, with a limit"]
@@ -300,15 +329,202 @@ fn full() {
         assert!(matches!(pieces.store(&[set("a", vec![2; 20_000])]), Err(Error::Io(_))));
         assert_eq!(bytes(&root), before);
     }
-    // The same for a whole new file.
-    let large = [("a".to_owned(), vec![2; 20_000])].into();
+    // The same for a whole new file, which gives its room back.
+    let large = [("a".to_owned(), vec![2; 20_000].into())].into();
     let mut state = pieces.state();
     let state = &mut *state;
     let new = Log::begin(&mut state.dir, NAME, &state.secret, &large);
     assert!(matches!(new, Err(Error::Io(_))));
     assert_eq!(bytes(&root), before);
+    assert_eq!(listed(&root), [FILE]);
     state.store(&[set("b", "3")]).unwrap();
     assert_eq!(state.read().unwrap().len(), 2);
+}
+
+/// A new file finds no room: the change goes to the one in place, and the next new file waits
+/// until that one has doubled.
+#[test]
+fn a_small_change_needs_little_room() {
+    for point in ["written", "synced"] {
+        let root = root();
+        let pieces = create(&root);
+        pieces.store(&[set("large", vec![1; 3 << 20])]).unwrap();
+        steps();
+        fail(Some((point, ENOSPC)));
+        pieces.store(&[erase("large"), set("agents", "stop")]).unwrap();
+        assert_eq!(listed(&root), [FILE]);
+        assert!(steps().contains(&"written".to_owned()));
+        pieces.store(&[set("b", "2")]).unwrap();
+        assert_eq!(steps(), ["appended", "stored"]);
+        let len = bytes(&root).len();
+        while bytes(&root).len() < 2 * len - 600_000 {
+            pieces.store(&[set("b", vec![2; 500_000])]).unwrap();
+        }
+        assert!(!steps().contains(&"written".to_owned()));
+        fail(None);
+        for _ in 0..2 {
+            pieces.store(&[set("b", vec![2; 500_000])]).unwrap();
+        }
+        pieces.store(&[set("b", "3")]).unwrap();
+        assert!(steps().contains(&"placed".to_owned()));
+        assert!(bytes(&root).len() < 2_000_000);
+        drop(pieces);
+        let want = [("agents".to_owned(), b"stop".to_vec()), ("b".to_owned(), b"3".to_vec())];
+        assert_eq!(open(&root).unwrap().load().unwrap(), want);
+        // Any other error of a new file is one of `store`.
+        let pieces = open(&root).unwrap();
+        pieces.store(&[set("large", vec![1; 3 << 20])]).unwrap();
+        fail(Some((point, EIO)));
+        assert!(matches!(pieces.store(&[erase("large")]), Err(Error::Io(_))));
+        assert_eq!(listed(&root), [FILE]);
+        fail(None);
+    }
+}
+
+/// On a network, a rename can be done and answer an error.
+#[test]
+fn a_new_file_that_may_be_in_place_asks_to_open_again() {
+    for point in ["renamed", "placed"] {
+        let root = root();
+        let pieces = create(&root);
+        pieces.store(&[set("large", vec![1; 3 << 20])]).unwrap();
+        fail(Some((point, EIO)));
+        assert!(matches!(pieces.store(&[erase("large"), set("a", "1")]), Err(Error::Reopen)));
+        fail(None);
+        assert!(matches!(pieces.store(&[set("a", "2")]), Err(Error::Reopen)));
+        drop(pieces);
+        assert_eq!(all(&open(&root).unwrap())["a"], b"1");
+    }
+}
+
+/// The program writes into the file that it made. Its name can be given to another one.
+#[test]
+fn no_change_goes_to_a_file_that_left_its_place() {
+    let ways: [fn(&Path, &[u8]); 3] = [
+        |root, copy| {
+            fs::copy(root.join(FILE), root.join("copy")).unwrap();
+            fs::write(root.join("copy"), copy).unwrap();
+            fs::rename(root.join("copy"), root.join(FILE)).unwrap();
+        },
+        |root, _| fs::remove_file(root.join(FILE)).unwrap(),
+        write,
+    ];
+    for (n, way) in ways.into_iter().enumerate() {
+        // The first file has another length, then the same.
+        for same in [false, true] {
+            let root = root();
+            let pieces = create(&root);
+            let mut copy = bytes(&root);
+            pieces.store(&[set("a", "1")]).unwrap();
+            if same {
+                copy = bytes(&root);
+            }
+            way(&root, &copy);
+            let said = pieces.store(&[set("a", "2")]);
+            // The same bytes in the same file are the same book.
+            let right = matches!(said, Err(Error::Damaged | Error::Missing));
+            assert_eq!(right, !(same && n == 2), "{n}: {said:?}");
+        }
+    }
+}
+
+/// Past its own length and number, a block that was cut holds random bytes, or nothing. Only its
+/// head can look like another block, whatever its length and the place of the cut.
+#[test]
+fn a_large_change_that_is_cut_is_a_cut() {
+    for len in [(8_u32 << 20) + 30, (16 << 20) + 30] {
+        let head = [&[0; SEAL][..], &len.to_be_bytes(), &1_u64.to_be_bytes()].concat();
+        let mut file = head;
+        file.resize(SEAL + HEAD + len as usize, 0);
+        for cut in (0..=len as usize).step_by(1 << 20) {
+            assert!(!follows(&file[..file.len() - cut], SEAL, 1), "{len} without {cut}");
+        }
+    }
+    let root = root();
+    drop(create(&root));
+    let head = [&((16_u32 << 20) + 30).to_be_bytes()[..], &1_u64.to_be_bytes()].concat();
+    let mut cut = [bytes(&root), head].concat();
+    cut.resize(cut.len() + 6_000_000, 0);
+    write(&root, &cut);
+    assert!(open(&root).unwrap().torn());
+}
+
+/// One block holds every piece, so a book that is too large could never be opened again.
+#[test]
+fn a_book_that_no_block_can_hold_is_refused() {
+    let root = root();
+    let pieces = create(&root);
+    pieces.state().most = 1 << 20;
+    pieces.store(&[set("a", vec![1; 500_000])]).unwrap();
+    let before = bytes(&root);
+    assert!(matches!(pieces.store(&[set("b", vec![1; 600_000])]), Err(Error::TooLarge)));
+    assert_eq!(bytes(&root), before);
+    // Nor does a file grow without end on a full disk.
+    fail(Some(("written", ENOSPC)));
+    let end = (0..20).find_map(|_| pieces.store(&[set("a", vec![2; 500_000])]).err());
+    fail(None);
+    assert!(matches!(end, Some(Error::Io(_))), "{end:?}");
+    assert!(bytes(&root).len() as u64 <= LONGEST << 20);
+}
+
+/// 4 GiB of zeros, for a program that has 1.
+#[test]
+fn another_file_takes_no_memory() {
+    limited("ulimit -v 1000000", "zeros");
+}
+#[test]
+#[ignore = "another_file_takes_no_memory runs it, with a limit"]
+fn zeros() {
+    let root = root();
+    drop(create(&root));
+    File::create(root.join(FILE)).unwrap().set_len(4 << 30).unwrap();
+    assert!(matches!(open(&root), Err(Error::Format)));
+}
+
+/// Looks for the text in the whole memory of a program that runs nothing else.
+#[cfg(target_os = "linux")]
+#[test]
+fn no_piece_stays_in_memory() {
+    limited("true", "wiped");
+}
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "no_piece_stays_in_memory runs it, alone"]
+fn wiped() {
+    use zeroize::Zeroize;
+    // It is written nowhere as it is.
+    let mask: Vec<u8> = (0..48).map(|n| n * 5 + 1).collect();
+    let text = || mask.iter().map(|b| b ^ 0x5a);
+    let found = || {
+        let maps = fs::read_to_string("/proc/self/maps").unwrap();
+        let memory = File::open("/proc/self/mem").unwrap();
+        let mut found = 0;
+        for line in maps.lines().filter(|line| line.contains(" rw")) {
+            let (start, end) = line.split(' ').next().unwrap().split_once('-').unwrap();
+            let [start, end] = [start, end].map(|n| u64::from_str_radix(n, 16).unwrap());
+            let mut bytes = Zeroizing::new(vec![0; (end - start) as usize]);
+            if memory.read_exact_at(&mut bytes, start).is_ok() {
+                found += bytes.windows(48).filter(|w| w.iter().copied().eq(text())).count();
+            }
+        }
+        found
+    };
+    let root = root();
+    let pieces = create(&root);
+    let mut changes: Vec<_> = (0..20)
+        .map(|n| set(&format!("k/{n}"), text().cycle().take(48 * 100).collect::<Vec<_>>()))
+        .collect();
+    assert!(found() >= 2000);
+    // Enough for a new file too.
+    for _ in 0..14 {
+        pieces.store(&changes).unwrap();
+    }
+    drop(pieces);
+    let pieces = open(&root).unwrap();
+    changes.extend(pieces.load().unwrap().into_iter().map(|(key, piece)| (key, Some(piece))));
+    changes.iter_mut().for_each(|(_, piece)| piece.zeroize());
+    drop(pieces);
+    assert_eq!(found(), 0);
 }
 
 #[test]
@@ -339,7 +555,7 @@ fn stories_at_random() {
     for _ in 0..stories {
         let root = root();
         let mut pieces = create(&root);
-        let mut model = Map::new();
+        let mut model = Model::new();
         for _ in 0..60 {
             let mut changes = BTreeMap::new();
             for _ in 0..=draw.below(4) {
@@ -349,7 +565,12 @@ fn stories_at_random() {
             }
             let changes: Vec<Change> = changes.into_iter().collect();
             let mut next = model.clone();
-            apply(&mut next, changes.iter().cloned());
+            for (key, piece) in changes.clone() {
+                match piece {
+                    Some(piece) => next.insert(key, piece),
+                    None => next.remove(&key),
+                };
+            }
             let length = bytes(&root).len();
             let block = pieces.state().log.block(&changes).unwrap().len();
             let live = next.iter().map(|(key, piece)| size(key, piece)).sum::<u64>();

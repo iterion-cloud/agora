@@ -4,11 +4,11 @@
 //! of the block, a random nonce, and the sealed changes. Block 0 holds every piece. Each block
 //! authenticates the 16 bytes before it, which are the seal of the previous one.
 use crate::{
-    Error, Secret, cut,
+    Error, Secret,
     dir::Dir,
     random,
     seal::{derive, number, take},
-    secret,
+    secret, step,
 };
 use agora_awslc::AwsLc;
 use openmls_traits::{crypto::OpenMlsCrypto, types::AeadType};
@@ -16,6 +16,8 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fmt,
     fs::File,
+    io::ErrorKind,
+    mem,
     os::unix::fs::FileExt,
     path::Path,
     sync::{Mutex, MutexGuard, PoisonError},
@@ -32,8 +34,14 @@ const SEAL: usize = 16;
 const KEY: usize = 128;
 /// What a file may hold for nothing, beside as much as its pieces take.
 const SPARE: u64 = 1 << 20;
+/// What a block can hold, its seal included. The first one holds every piece.
+const MOST: u64 = u32::MAX as u64;
+/// How many times `MOST` a file can take: more than any that is not on a full disk.
+const LONGEST: u64 = 4;
 
-type Map = BTreeMap<String, Vec<u8>>;
+/// Wiped when it goes, as all that this module reads or writes.
+type Piece = Zeroizing<Vec<u8>>;
+type Map = BTreeMap<String, Piece>;
 /// A key with its new piece, or with nothing to erase it.
 type Change = (String, Option<Vec<u8>>);
 
@@ -49,6 +57,10 @@ struct State {
     log: Log,
     /// What each piece takes in a block.
     sizes: BTreeMap<String, u64>,
+    /// `MOST`, or less in a test.
+    most: u64,
+    /// After a new file that found no room, the next one is tried beyond this length.
+    patience: u64,
 }
 /// The end of the file in place.
 struct Log {
@@ -86,7 +98,7 @@ impl Pieces {
     pub fn open(dir: &Path, name: &str, key: &[u8; 32]) -> Result<Self, Error> {
         let dir = Dir::lock(dir, FILE)?;
         let secret = secret(key);
-        let Found { pieces, torn, .. } = read(&dir.read(usize::MAX)?, name, &secret)?;
+        let Found { pieces, torn, .. } = read(&dir.read(FORMAT, LONGEST * MOST)?, name, &secret)?;
         Self::begin(dir, name, secret, &pieces, torn)
     }
     fn begin(
@@ -98,18 +110,20 @@ impl Pieces {
     ) -> Result<Self, Error> {
         let log = Log::begin(&mut dir, name, &secret, pieces)?;
         let sizes = pieces.iter().map(|(key, piece)| (key.clone(), size(key, piece))).collect();
-        let state = State { dir, name: name.into(), secret, log, sizes };
+        let name = name.into();
+        let state = State { dir, name, secret, log, sizes, most: MOST, patience: 0 };
         Ok(Self { torn, state: Mutex::new(state) })
     }
-    /// Whether the file that was opened ended with something unreadable, which is gone: a change
-    /// that the end of the program or of the machine cut before `store` answered, or one that was
-    /// altered since.
+    /// Whether the file that was opened ended with something unreadable, which is gone. It is a
+    /// change that was cut before `store` answered, or one or more that were altered since: nothing
+    /// tells which. The next opening does not say it again, so tell the owner.
     pub fn torn(&self) -> bool {
         self.torn
     }
     /// Every piece, in the order of the keys.
     pub fn load(&self) -> Result<Vec<(String, Vec<u8>)>, Error> {
-        Ok(self.state().read()?.into_iter().collect())
+        let pieces = self.state().read()?.into_iter();
+        Ok(pieces.map(|(key, mut piece)| (key, mem::take(&mut *piece))).collect())
     }
     /// Make all these changes at once. They are durable when it answers. Erasing a piece that is
     /// not there is no error. After `Reopen`, nothing works until the pieces are opened again,
@@ -129,7 +143,7 @@ impl Pieces {
 
 impl State {
     fn read(&self) -> Result<Map, Error> {
-        let found = read(&self.dir.read(usize::MAX)?, &self.name, &self.secret)?;
+        let found = read(&self.dir.read(FORMAT, LONGEST * MOST)?, &self.name, &self.secret)?;
         // The file has to end where this program left it.
         if found.torn || found.last != self.log.last {
             return Err(Error::Damaged);
@@ -138,6 +152,7 @@ impl State {
     }
     fn store(&mut self, changes: &[Change]) -> Result<(), Error> {
         self.dir.check()?;
+        self.dir.holds(&self.log.file, self.log.end)?;
         let mut sizes = self.sizes.clone();
         for (key, piece) in changes {
             match piece {
@@ -145,29 +160,50 @@ impl State {
                 None => sizes.remove(key),
             };
         }
+        let live = sizes.values().sum::<u64>();
+        if live + SEAL as u64 > self.most {
+            return Err(Error::TooLarge);
+        }
         let block = self.log.block(changes)?;
-        if self.log.end + block.len() as u64 > 2 * sizes.values().sum::<u64>() + SPARE {
-            let mut pieces = self.read()?;
-            apply(&mut pieces, changes.iter().cloned());
-            self.log = Log::begin(&mut self.dir, &self.name, &self.secret, &pieces)?;
-        } else {
+        let end = self.log.end + block.len() as u64;
+        let large = end > (2 * live + SPARE).max(self.patience);
+        if !(large && self.renew(changes, end)?) {
             self.append(&block)?;
         }
         self.sizes = sizes;
         Ok(())
     }
+    /// Write a new file with these changes. Answers false when the disk has no room for it: the
+    /// one in place can still take them, and end there.
+    fn renew(&mut self, changes: &[Change], end: u64) -> Result<bool, Error> {
+        let mut pieces = self.read()?;
+        let copies =
+            changes.iter().map(|(key, piece)| (key.clone(), piece.clone().map(Piece::new)));
+        apply(&mut pieces, copies);
+        match Log::begin(&mut self.dir, &self.name, &self.secret, &pieces) {
+            Err(Error::Io(e)) if no_room(e.kind()) && end <= LONGEST * self.most => {
+                self.patience = (2 * end).min(LONGEST * self.most);
+                Ok(false)
+            }
+            log => {
+                self.log = log?;
+                self.patience = 0;
+                Ok(true)
+            }
+        }
+    }
     fn append(&mut self, block: &[u8]) -> Result<(), Error> {
         self.dir.uncertain = true;
-        if let Err(e) = self.log.file.write_all_at(block, self.log.end) {
+        let Log { file, end, .. } = &self.log;
+        if let Err(e) = step("appended", || file.write_all_at(block, *end)) {
             // The next block takes this place. Without this, a longer rest would follow it.
-            self.log.file.set_len(self.log.end).map_err(|_| Error::Reopen)?;
+            file.set_len(*end).map_err(|_| Error::Reopen)?;
             self.dir.uncertain = false;
             return Err(e.into());
         }
-        cut("appended");
         // After a refusal, the system may keep in memory what the disk does not have, and a
         // second try would answer that all is well.
-        self.log.file.sync_data().map_err(|_| Error::Reopen)?;
+        step("stored", || file.sync_data()).map_err(|_| Error::Reopen)?;
         self.log.end += block.len() as u64;
         self.log.next += 1;
         self.log.last = last(block);
@@ -199,6 +235,9 @@ impl Log {
 fn file_key(secret: &Secret, salt: &[u8], name: &str) -> Result<Secret, Error> {
     derive(secret, salt, &[b"agora.pieces/0 ", name.as_bytes()].concat())
 }
+fn no_room(why: ErrorKind) -> bool {
+    matches!(why, ErrorKind::StorageFull | ErrorKind::QuotaExceeded)
+}
 fn last(bytes: &[u8]) -> [u8; SEAL] {
     *bytes.last_chunk().expect("a block ends with its seal")
 }
@@ -226,6 +265,17 @@ fn head(file: &[u8], at: usize) -> Option<(usize, u64)> {
     (len >= SEAL && len <= file.len() - at - HEAD).then_some((len, number))
 }
 
+/// Whether another block starts after this place, where the block `next` does not open.
+fn follows(file: &[u8], at: usize, next: u64) -> bool {
+    let most = next + ((file.len() - at) / (HEAD + SEAL)) as u64;
+    let later = |at| head(file, at).is_some_and(|(_, n)| (next..=most).contains(&n));
+    // The length and the number of a block that was cut, read a few bytes further, look like
+    // those of a later one. All that comes after them is random, or was never written.
+    let own = file.get(at + 4..at + 12) == Some(&next.to_be_bytes()[..]);
+    let from = if own { at + 12 } else { at };
+    (from..file.len()).any(later)
+}
+
 fn read(file: &[u8], name: &str, secret: &Secret) -> Result<Found, Error> {
     let salt = file.strip_prefix(FORMAT).and_then(|rest| rest.get(..32)).ok_or(Error::Format)?;
     let key = file_key(secret, salt, name)?;
@@ -244,9 +294,7 @@ fn read(file: &[u8], name: &str, secret: &Secret) -> Result<Found, Error> {
                 return Err(Error::Authentication);
             }
             // Each block is durable before the next one: only the last can be cut.
-            let most = next + ((file.len() - at) / (HEAD + SEAL)) as u64;
-            let later = |at| head(file, at).is_some_and(|(_, n)| (next + 1..=most).contains(&n));
-            if (at..file.len()).any(later) {
+            if follows(file, at, next) {
                 return Err(Error::Damaged);
             }
             found.torn = true;
@@ -260,7 +308,7 @@ fn read(file: &[u8], name: &str, secret: &Secret) -> Result<Found, Error> {
     Ok(found)
 }
 
-fn apply(pieces: &mut Map, changes: impl Iterator<Item = Change>) {
+fn apply(pieces: &mut Map, changes: impl Iterator<Item = (String, Option<Piece>)>) {
     for (key, piece) in changes {
         match piece {
             Some(piece) => pieces.insert(key, piece),
@@ -293,7 +341,7 @@ fn encode<'a>(
     }
     Ok(out)
 }
-fn decode(mut data: &[u8]) -> Result<Vec<Change>, Error> {
+fn decode(mut data: &[u8]) -> Result<Vec<(String, Option<Piece>)>, Error> {
     let mut changes = Vec::new();
     while !data.is_empty() {
         let &[there, len] = take(&mut data, 2)? else { return Err(Error::Format) };
@@ -302,7 +350,7 @@ fn decode(mut data: &[u8]) -> Result<Vec<Change>, Error> {
             0 => None,
             1 => {
                 let len = number(&mut data)? as usize;
-                Some(take(&mut data, len)?.to_vec())
+                Some(Piece::new(take(&mut data, len)?.to_vec()))
             }
             _ => return Err(Error::Format),
         };

@@ -9,9 +9,9 @@ use openmls_traits::{
 use std::{collections::BTreeMap, ops::RangeInclusive};
 use zeroize::Zeroizing;
 
-const FORMAT: &[u8] = b"agora.vault/0 AES-256-GCM HKDF-SHA-384 Argon2id\0";
+pub const FORMAT: &[u8] = b"agora.vault/0 AES-256-GCM HKDF-SHA-384 Argon2id\0";
 /// The largest file, read or written.
-pub const MAX: usize = 1 << 20;
+pub const MAX: u64 = 1 << 20;
 /// Argon2id: KiB of memory, passes and lanes. The second choice of RFC 9106.
 const COST: [u32; 3] = [64 * 1024, 3, 4];
 /// What a header may ask for. A hostile one takes neither all the memory nor the day.
@@ -110,7 +110,7 @@ impl Lid {
             .aead_encrypt(AeadType::Aes256Gcm, &self.key[..], &data, &nonce, &self.aad(name))
             .map_err(|_| Error::Encryption)?;
         let file = [&self.header.bytes(), &nonce[..], &sealed].concat();
-        if file.len() > MAX { Err(Error::TooLarge) } else { Ok(file) }
+        if file.len() as u64 > MAX { Err(Error::TooLarge) } else { Ok(file) }
     }
     pub fn open(&self, name: &str, file: &[u8]) -> Result<Entries, Error> {
         let (header, mut sealed) = Header::parse(file)?;

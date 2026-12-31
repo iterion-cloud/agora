@@ -1,5 +1,5 @@
 //! One file in a private directory on a local Unix filesystem, with a single writer.
-use crate::{Error, cut};
+use crate::{Error, cut, step};
 use std::{
     fs::{self, File, Metadata, OpenOptions, TryLockError},
     io::{ErrorKind, Read, Write},
@@ -43,9 +43,16 @@ impl Dir {
             Err(e) => Err(e.into()),
         }
     }
-    pub fn read(&self, most: usize) -> Result<Vec<u8>, Error> {
+    pub fn read(&self, format: &[u8], most: u64) -> Result<Vec<u8>, Error> {
         self.check()?;
-        read(&self.root, self.name, most)
+        read(&self.root, self.name, format, most)
+    }
+    /// Refuse to go on when this open file, which ends there, is not the one in place any more.
+    pub fn holds(&self, file: &File, end: u64) -> Result<(), Error> {
+        let ours = file.metadata()?;
+        let there = self.root.join(self.name).symlink_metadata().map_err(missing)?;
+        let same = (there.dev(), there.ino(), there.len()) == (ours.dev(), ours.ino(), end);
+        if same { Ok(()) } else { Err(Error::Damaged) }
     }
     /// Refuse a directory that was put in the place of the locked one, or opened to others
     /// since.
@@ -73,10 +80,13 @@ impl Dir {
         let mut file =
             OpenOptions::new().create_new(true).write(true).mode(0o600).open(self.next())?;
         cut("created");
-        file.write_all(bytes)?;
-        cut("written");
-        file.sync_all()?;
-        cut("synced");
+        let written = step("written", || file.write_all(bytes))
+            .and_then(|()| step("synced", || file.sync_all()));
+        if let Err(e) = written {
+            // Its room goes back to the disk. The first error is the one to tell.
+            _ = self.discard();
+            return Err(e.into());
+        }
         Ok(file)
     }
     /// Whether the new file still waits. A rename can be done, and answer an error.
@@ -90,10 +100,13 @@ impl Dir {
         if self.empty && self.exists()? {
             return Err(Error::Exists);
         }
-        fs::rename(self.next(), self.root.join(self.name))?;
+        let renamed = step("renamed", || fs::rename(self.next(), self.root.join(self.name)));
+        if let Err(e) = renamed {
+            self.uncertain = !self.waits();
+            return Err(if self.uncertain { Error::Reopen } else { e.into() });
+        }
         self.empty = false;
-        cut("renamed");
-        self.uncertain = self.lock.sync_all().is_err();
+        self.uncertain = step("placed", || self.lock.sync_all()).is_err();
         if self.uncertain { Err(Error::Reopen) } else { Ok(()) }
     }
 }
@@ -108,14 +121,13 @@ impl Drop for Dir {
 fn private(meta: &Metadata) -> Result<(), Error> {
     if meta.mode() & 0o077 == 0 { Ok(()) } else { Err(Error::OpenToOthers) }
 }
-/// This file of a directory, of no more than `most` bytes.
-pub fn read(root: &Path, name: &str, most: usize) -> Result<Vec<u8>, Error> {
+fn missing(e: std::io::Error) -> Error {
+    if e.kind() == ErrorKind::NotFound { Error::Missing } else { e.into() }
+}
+/// This file of a directory, which starts with `format`, of no more than `most` bytes.
+pub fn read(root: &Path, name: &str, format: &[u8], most: u64) -> Result<Vec<u8>, Error> {
     private(&fs::metadata(root)?)?;
     let path = root.join(name);
-    let missing = |e: std::io::Error| match e.kind() {
-        ErrorKind::NotFound => Error::Missing,
-        _ => e.into(),
-    };
     let meta = path.symlink_metadata().map_err(missing)?;
     // Neither a link, which leaves the directory, nor a pipe, which waits for ever.
     if !meta.is_file() {
@@ -123,6 +135,13 @@ pub fn read(root: &Path, name: &str, most: usize) -> Result<Vec<u8>, Error> {
     }
     private(&meta)?;
     let mut bytes = Vec::new();
-    File::open(path)?.take((most as u64).saturating_add(1)).read_to_end(&mut bytes)?;
-    if bytes.len() > most { Err(Error::Format) } else { Ok(bytes) }
+    let mut file = File::open(path)?.take(format.len() as u64);
+    file.read_to_end(&mut bytes)?;
+    // Another file takes no memory.
+    if bytes != format {
+        return Err(Error::Format);
+    }
+    file.set_limit(most + 1 - format.len() as u64);
+    file.read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > most { Err(Error::Format) } else { Ok(bytes) }
 }
