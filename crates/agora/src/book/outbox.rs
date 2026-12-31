@@ -41,7 +41,8 @@ pub const DAYS: usize = 100;
 /// How many notes of one channel the keeper can have in hand. When all of them come back, the
 /// others miss that many, and can miss 1,000.
 pub const IN_HAND: usize = 100;
-/// How many times a text can come back before it is given up.
+/// How many times a text can come back before it is given up. Those that cost the others nothing
+/// do not count.
 pub const RETURNS: u8 = 20;
 
 /// Where a text was written, and where it goes.
@@ -126,6 +127,11 @@ pub(super) fn has_words(message: &Message) -> bool {
         Content::Receipt(_) => message.text != READ && message.text != DONE,
         _ => false,
     }
+}
+
+/// Whether it is one of the messages of an hour, once the log shows it.
+pub(super) fn counts(message: &Message) -> bool {
+    has_words(message) || matches!(message.content, Content::Claim(_))
 }
 
 impl What {
@@ -299,6 +305,16 @@ impl Book {
     pub(super) fn is_full(&self) -> bool {
         let theirs = |item: &&Item| !matches!(item.what, What::Read { .. });
         self.items.values().filter(theirs).count() >= TEXTS
+    }
+
+    /// The oldest text that waits for a channel that is over leaves its place, if there is one.
+    pub(super) fn makes_place(&mut self, given: &Given) -> bool {
+        let is_over = |item: &Item| self.channels[&item.place.channel].is_over();
+        let Some((&n, _)) = self.items.iter().find(|(_, item)| is_over(item)) else {
+            return false;
+        };
+        self.give_up(n, Unsent::GivenUp, given);
+        true
     }
 
     /// The owner has to see this text: the draft leaves for the home.
@@ -610,7 +626,7 @@ impl Book {
             match new {
                 Some(request) if !channel.forgot => _ = channel.out.insert(request, written),
                 // It was never queued, or nobody can say under which request.
-                _ => self.back(log, &written, given),
+                _ => self.back(log, &written, Dropped::Recalled, given),
             }
         }
         let channel = self.channel(log)?;
@@ -708,10 +724,10 @@ impl Book {
         }
     }
 
-    /// Nobody gives this text to a keeper again. Its session and the owner hear of it.
+    /// Nobody gives this text to a keeper again. Its session and the owner hear of it. It stays
+    /// one of its hour: the others can miss a note for it.
     fn give_up(&mut self, n: u64, why: Unsent, given: &Given) {
-        let Some(item) = self.items.get(&n).cloned() else { return };
-        self.forget(n);
+        let Some(item) = self.items.remove(&n) else { return };
         let (What::Said { session, .. } | What::Done { session, .. }) = item.what else { return };
         self.end(&session, n, End::Refused(why), given.now);
         if let Some(wrote) = self.speakers.get_mut(&session).and_then(|one| one.wrote.get_mut(&n)) {
@@ -870,14 +886,14 @@ impl Book {
                 }
             }
         }
-        self.back(log, &written, given);
+        self.back(log, &written, why, given);
         self.channel(log)?.lose(request.clone(), written);
         Ok(())
     }
 
     /// A note did not leave. Its text is looked at again, as every one that nobody holds, but not
-    /// for ever: each time, the others miss a note.
-    fn back(&mut self, log: &LogId, written: &Written, given: &Given) {
+    /// for ever: each time, the others miss a note. They miss none when the group changed first.
+    fn back(&mut self, log: &LogId, written: &Written, why: Dropped, given: &Given) {
         let (n, which) = match &written.part {
             Part::Message(n) | Part::Draft(n) => (*n, 0),
             Part::Introduction { n, session, before, .. } => {
@@ -889,7 +905,7 @@ impl Book {
             }
             Part::Stop => return,
         };
-        let Some(item) = self.items.get_mut(&n) else { return };
+        let Some(item) = self.items.get_mut(&n).filter(|_| why != Dropped::Behind) else { return };
         item.returned[which] += 1;
         if item.returned[which] > RETURNS {
             self.give_up(n, Unsent::GivenUp, given);
@@ -927,7 +943,7 @@ impl Book {
         }
         // The last one first: what the channel knew of a session is what it knew before them all.
         had.sort_by_key(|written| Reverse(written.place));
-        had.iter().for_each(|written| self.back(log, written, given));
+        had.iter().for_each(|written| self.back(log, written, Dropped::Behind, given));
     }
 
     /// The log shows a note of this device.
@@ -969,8 +985,9 @@ impl Book {
                 }
             }
             Part::Message(n) => {
-                if let Some(at) = channel.wrote.get_mut(&n) {
-                    *at = given.now;
+                // It can come long after it was let go, and is one of this hour all the same.
+                if counts(&message) {
+                    channel.wrote.insert(n, given.now);
                 }
                 self.arrived(log, at, n, &message, effect, given);
             }
@@ -990,10 +1007,10 @@ impl Book {
                 });
                 if is_due {
                     self.items.get_mut(n).expect("it was found").unasked();
-                    self.back(log, written, given);
+                    self.back(log, written, Dropped::Recalled, given);
                 }
             }
-            Part::Introduction { .. } => self.back(log, written, given),
+            Part::Introduction { .. } => self.back(log, written, Dropped::Recalled, given),
             Part::Stop => {
                 let channel = self.channels.get_mut(log).expect("it is known");
                 let halt = channel.house.as_mut().and_then(|house| house.halt.as_mut());

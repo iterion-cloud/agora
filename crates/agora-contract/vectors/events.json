@@ -7,7 +7,7 @@
 {"name": "event, a draft refused by the owner", "event": {"event": "declined", "session": "release-7k3q", "draft": 7}, "line": "Agora: your owner declined draft 7 of release-7k3q. Do not send it again."},
 {"name": "event, a text refused, too_large", "event": {"event": "refused", "session": "release-7k3q", "draft": 7, "why": "too_large"}, "line": "Agora: draft 7 of release-7k3q was not sent. It is too large: shorten it."},
 {"name": "event, a text refused, needs_draft", "event": {"event": "refused", "session": "release-7k3q", "draft": 7, "why": "needs_draft"}, "line": "Agora: draft 7 of release-7k3q was not sent. Your owner has to see it: send it with agora_send."},
-{"name": "event, a text refused, given_up", "event": {"event": "refused", "session": "release-7k3q", "draft": 7, "why": "given_up"}, "line": "Agora: draft 7 of release-7k3q was not sent. It came back too many times: tell your owner."},
+{"name": "event, a text refused, given_up", "event": {"event": "refused", "session": "release-7k3q", "draft": 7, "why": "given_up"}, "line": "Agora: draft 7 of release-7k3q was not sent. The client had to give it up: tell your owner."},
 {"name": "event, stopped", "event": {"event": "stopped", "session": "release-7k3q"}, "line": "Agora: your owner stopped every agent, release-7k3q included. Send nothing."},
 {"name": "event, resumed", "event": {"event": "resumed", "session": "release-7k3q"}, "line": "Agora: your owner lets agents go on, release-7k3q included."}
 ]

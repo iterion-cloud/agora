@@ -11,7 +11,7 @@ use agora::{
 };
 use agora_contract::{
     config::Project,
-    harness::{DRAFT_SECONDS, Error, Event, Held, Outcome, Standing as Whose},
+    harness::{DRAFT_SECONDS, Error, Event, Held, Outcome, Standing as Whose, Unsent},
     ids::{LogId, MessageId, PersonId, RequestId, Session},
     message::{Claim, Content, Decline, Introduction, Message, Reference, Scope, State},
     policy::{Class, Writers},
@@ -2041,13 +2041,19 @@ fn what_the_book_holds_is_bounded() {
     world.settle();
     world.is_away = true;
     world.tick();
-    let mut wrote = 0;
-    while world.send(&a, ROOM, "waits").is_ok() {
-        wrote += 1;
-        assert!(wrote <= TEXTS);
+    let mut wrote = vec![];
+    while let Ok(n) = world.send(&a, ROOM, "waits") {
+        wrote.push(n);
+        assert!(wrote.len() <= TEXTS);
     }
-    assert!((TEXTS - 1..=TEXTS).contains(&wrote));
+    assert!((TEXTS - 1..=TEXTS).contains(&wrote.len()));
     assert!(hint(world.send(&a, ROOM, "waits")).contains("wait"));
+    // Once their channel is over, the oldest one leaves its place to a text for another channel.
+    over(&mut world, ROOM);
+    world.send(&a, SQUARE, "hello").unwrap();
+    let given_up =
+        |n| matches!(world.outcome(&a, n), Outcome::Refused { why: Unsent::GivenUp, .. });
+    assert!(given_up(wrote[0]) && !given_up(wrote[1]));
 }
 
 #[test]

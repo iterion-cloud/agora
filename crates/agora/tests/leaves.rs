@@ -604,7 +604,7 @@ fn a_text_that_comes_back_for_ever_is_given_up() {
     for _ in 0..=RETURNS {
         assert!(is_queued(&world.outcome(&a, n)));
         let (request, _) = queues(&mut world, ROOM, &[]);
-        lets_go(&mut world, ROOM, &request, Dropped::Behind);
+        drops(&mut world, ROOM, &request);
     }
     assert_eq!(refused(&world.outcome(&a, n)), Some(Unsent::GivenUp));
     assert_eq!(next(&mut world, ROOM, &[]), Order::Nothing);
@@ -613,7 +613,7 @@ fn a_text_that_comes_back_for_ever_is_given_up() {
     let n = world.send(&b, ROOM, "hello").unwrap();
     for _ in 0..=RETURNS {
         let (request, _) = queues(&mut world, ROOM, &[]);
-        lets_go(&mut world, ROOM, &request, Dropped::Behind);
+        drops(&mut world, ROOM, &request);
     }
     assert_eq!(refused(&world.outcome(&b, n)), Some(Unsent::GivenUp));
     // Each of the two has its own count.
@@ -622,10 +622,42 @@ fn a_text_that_comes_back_for_ever_is_given_up() {
     for _ in 0..RETURNS {
         let who = queues(&mut world, ROOM, &[]).0;
         let what = queues(&mut world, ROOM, std::slice::from_ref(&who)).0;
-        lets_go(&mut world, ROOM, &what, Dropped::Behind);
-        lets_go(&mut world, ROOM, &who, Dropped::Behind);
+        drops(&mut world, ROOM, &what);
+        drops(&mut world, ROOM, &who);
     }
     assert!(is_queued(&world.outcome(&c, n)));
+}
+
+/// Any member can renew its keys just before a note of this device: the others miss nothing.
+#[test]
+fn a_change_of_the_group_gives_no_text_up() {
+    let mut world = World::running(free());
+    let a = world.join("a", "/work/a");
+    let n = world.send(&a, ROOM, "hello").unwrap();
+    for _ in 0..2 * RETURNS {
+        let who = queues(&mut world, ROOM, &[]).0;
+        let what = queues(&mut world, ROOM, std::slice::from_ref(&who)).0;
+        world.change(ROOM, |_| {});
+        lets_go(&mut world, ROOM, &who, Dropped::Behind);
+        lets_go(&mut world, ROOM, &what, Dropped::Behind);
+    }
+    world.settle();
+    assert!(is_sent(&world.outcome(&a, n)));
+}
+
+/// Nobody else has the work.
+#[test]
+fn a_claim_that_is_refused_was_taken_by_nobody() {
+    let mut world = World::running(free());
+    let a = world.join("a", "/work/a");
+    world.send(&a, ROOM, "hello").unwrap();
+    let at = world.says(ROOM, OTHER, Content::Action, "do it", vec![]).0;
+    world.settle();
+    let (n, place) = world.claim(&a, &format!("room#{at}")).unwrap();
+    let (request, _) = queues(&mut world, ROOM, &[]);
+    lets_go(&mut world, ROOM, &request, Dropped::Refused);
+    let answer = world.act(|book, given| book.claimed(&a, (n, &place), given)).unwrap();
+    assert!(hint(answer).contains("nobody has this work"));
 }
 
 #[test]
@@ -832,6 +864,40 @@ fn an_hour_holds_after_an_outage() {
     world.tick();
     assert_eq!(world.texts(ROOM), ["0-0", "0-1"]);
     assert!(world.send(&a, ROOM, "now").is_err(), "they left a moment ago");
+}
+
+/// Each one leaves a gap in what the others read, and the agent tries again.
+#[test]
+fn a_text_that_is_refused_counts_in_its_hour() {
+    let mut world = World::running(so_many_an_hour(2));
+    let a = world.join("a", "/work/a");
+    for _ in 0..2 {
+        world.send(&a, ROOM, "too large").unwrap();
+        let (request, _) = queues(&mut world, ROOM, &[]);
+        lets_go(&mut world, ROOM, &request, Dropped::Refused);
+    }
+    assert!(world.send(&a, ROOM, "too large").is_err());
+    world.later(HOUR);
+    assert!(world.send(&a, ROOM, "short").is_ok());
+}
+
+/// The home was paused, so this text came back. The relay had it, and shows it hours later.
+#[test]
+fn a_text_that_comes_late_counts_in_the_hour_in_which_it_comes() {
+    let mut world = World::running(so_many_an_hour(1));
+    let a = world.join("a", "/work/a");
+    world.send(&a, ROOM, "one").unwrap();
+    let who = queues(&mut world, ROOM, &[]).0;
+    let (what, bytes) = queues(&mut world, ROOM, std::slice::from_ref(&who));
+    for request in [&what, &who] {
+        drops(&mut world, ROOM, request);
+    }
+    world.later(3 * HOUR);
+    // What is older than an hour is forgotten.
+    world.inbox(&a);
+    world.put(ROOM, Put::Mine(what, bytes));
+    reads_one(&mut world, ROOM);
+    assert!(world.send(&a, ROOM, "two").is_err());
 }
 
 #[test]

@@ -205,10 +205,11 @@ The caller of `Daemon::open` gives:
   what the project had read when it was encrypted, since a session can say a new role at any time.
 - **A contact is made when the log shows the text**, and until then only for what this channel sends
   after it. A text that comes back was written to nobody.
-- **`per_hour` counts what waits as if it left now**, and what the log shows of the other machines of
-  the agent.
-- **A text that the relay refuses for good is over**, and so is one that came back more than 20 times:
-  each time, the others miss a note. Its session hears `refused`, and its owner sees it with the
+- **`per_hour` counts what waits as if it left now**, what the log shows of the other machines of
+  the agent, and what was given up in the hour.
+- **A text that the relay refuses for good is over**, and so is one that was taken back more than 20
+  times: each time, the others miss a note. They miss none when a change of the group came first, so
+  that does not count. Its session hears `refused`, and its owner sees it with the
   channel. A stop that is refused holds on this machine all the same, and is tried again at the next
   start.
 - A draft that the home does not show yet comes back if its question is not the same any more.
@@ -219,6 +220,8 @@ The caller of `Daemon::open` gives:
 - **Out of a channel, this device takes everyone there for a newcomer.** When it comes back, the owner
   is asked again for the drafts that they had approved.
 - **A text for a channel that is over stays `queued`.** It leaves if this device comes in there again.
+  When no more texts can wait, the oldest of these leaves its place to a new one: its session hears
+  `refused`.
 - An introduction goes before the first message of a session that a channel has to know, its receipts
   and claims included, and what it goes before waits with it. It is not counted in `per_hour`, nor is
   a receipt without words of the agent. No introduction goes
@@ -259,7 +262,7 @@ claimed**: someone may have taken them meanwhile.
 | Projects that read something | 1,000 | The one where nobody worked for the longest time counts with [all those that are not known](config.md#when-the-client-asks) |
 | Channels that a project read | 256 | The next ones count with the first, as `restricted` |
 | What a project had read, for its texts that wait | One copy for those written between two letters | It goes with the last of them |
-| Texts that wait, for all sessions | 1,000 | `not_allowed`, until some have left |
+| Texts that wait, for all sessions | 1,000 | The oldest one for a channel that is over is given up. If there is none, `not_allowed`, until some have left |
 | `read` receipts that wait | 2,000 | The oldest is let go |
 | Messages with a `key`, and `agora_done`, for one session | 1,000 | `not_allowed`, until it joins as a new session |
 | Claims that a session can still end | 1,000 | `never_claimed` for the oldest |
@@ -291,6 +294,9 @@ reads another `format` says which one it speaks, and the program has to be start
 - **The book is written whole at each change**, under the lock. With ten channels of 2,000 messages
   that is about 7 MB for each entry that is read, and more with what waits. Every other call waits
   meanwhile, `agora stop` included.
+- **The book does not count the notes that the others miss.** When the home is paused eleven times
+  while the relay takes nothing in a room, 100 notes in hand come back as often: more than the
+  [1,000](client.md#limits) that the others can miss there. The keeper, that encrypts them, has to stop first.
 - A program that changes folder after it started `agora mcp` is still known by the first one.
 - On macOS, the account and the folder come from other calls of the system. That code compiles,
   and has not run yet.

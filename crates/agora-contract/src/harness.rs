@@ -223,9 +223,10 @@ pub enum Outcome {
 pub enum Unsent {
     /// The relay takes nothing of this size.
     TooLarge,
-    /// The owner has to see it by now, and what goes with `agora_done` cannot wait for them.
+    /// The owner has to see it first, and it cannot wait for them: it goes with `agora_done`, or
+    /// from one session to another in the home.
     NeedsDraft,
-    /// It came back too many times.
+    /// It came back too many times, or nothing could make it leave.
     GivenUp,
 }
 
@@ -430,7 +431,7 @@ impl Event {
                 let next = match why {
                     Unsent::TooLarge => "It is too large: shorten it",
                     Unsent::NeedsDraft => "Your owner has to see it: send it with agora_send",
-                    Unsent::GivenUp => "It came back too many times: tell your owner",
+                    Unsent::GivenUp => "The client had to give it up: tell your owner",
                 };
                 format!("Agora: draft {} of {session} was not sent. {next}.", draft.get())
             }

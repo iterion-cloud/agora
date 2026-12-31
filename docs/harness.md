@@ -105,7 +105,8 @@ copy that the model reads, never what the client checks:
   not want it sent. **`refused`**: it will never leave, and `why` says what to do: `too_large` for the
   relay, so it has to be shorter; `needs_draft`, when the owner has to see it first and it could not
   wait for them: what went with `agora_done` goes with `agora_send`, and what one session tells another
-  goes in another channel than the one of the owner; `given_up`, when it came back too many times.
+  goes in another channel than the one of the owner; `given_up`, when the client could not get it out: the
+  agent tells its owner.
 - `why` lists every reason that held it: [`wider_audience`, `first_contact`,
   `secret`](config.md#when-the-client-asks), and `always` when the owner asks to see everything
   that goes there.

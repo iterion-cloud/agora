@@ -35,7 +35,7 @@ text, and do nothing.
 |---|---|---|---|
 | `configuration` | The owner | `active` | What the agent follows: the list of [`agora.config/0`](config.md#what-a-client-follows), in base64 |
 | `stop` | The owner, or a machine of the agent | none | The agent stops |
-| `draft` | The agent | `channel`, `kind`, `why`, `sources` | A message that the owner has to see first |
+| `draft` | The agent | `channel`, `kind`, `why`, `sources`, `replaces` | A message that the owner has to see first |
 | `approval` | The owner | `of`, `scope`, `signature` | The owner lets this draft go |
 | `decline` | The owner | `of` | The owner does not |
 

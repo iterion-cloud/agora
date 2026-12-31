@@ -41,7 +41,7 @@ use agora_contract::{
 use agora_core::outgoing::{Contacts, Day, Refused, Verdict};
 use channel::{Channel, Known, identity};
 use home::{Decided, Door, House};
-use outbox::{Item, Look, Place, READ, Stage, What, has_words};
+use outbox::{Item, Look, Place, READ, Stage, What, counts};
 use projects::Projects;
 use rules::{is_there, reaches, rules_of, start_alike};
 use serde::{Deserialize, Serialize};
@@ -104,8 +104,7 @@ const WAITING_FULL: &str = "Too many messages wait to leave. Wait until some hav
 const KEYS_FULL: &str = "This session has written too many messages. Call agora_join with a role and no session to start another one.";
 const NEVER: &str =
     "This session never had this claim. Give the generation that agora_claim answered, or none.";
-const TAKEN: &str =
-    "Someone else took it first. Go on with something else, or read the message again to see who.";
+const TAKEN: &str = "This claim did not count, and nobody has this work now. Read the message again, then claim it once more if it is still to do.";
 const AWAY: &str =
     "the relay does not answer, and nobody would know of this claim. Try again later";
 /// What a call for a claim answers when it waited too long.
@@ -613,8 +612,7 @@ impl Book {
         message: &Message,
         given: &Given,
     ) {
-        let counts = has_words(message) || matches!(message.content, Content::Claim(_));
-        if *author == self.myself() && counts {
+        if *author == self.myself() && counts(message) {
             self.last += 1;
             let channel = self.channels.get_mut(log).expect("it is known");
             channel.wrote.insert(self.last, time.get().min(given.now));
@@ -937,7 +935,7 @@ impl Book {
     }
 
     /// Whether this agent can write in this channel at all.
-    fn writes(&self, log: &LogId) -> Result<(), Fault> {
+    fn writes(&mut self, log: &LogId, given: &Given) -> Result<(), Fault> {
         let channel = &self.channels[log];
         match channel.stands {
             Stands::Paused => return Err(no(Error::ChannelPaused, PAUSED)),
@@ -948,7 +946,7 @@ impl Book {
         if !channel.policy.lets_write(&me) {
             return Err(no(Error::NotAllowed, POLICY));
         }
-        if self.is_full() {
+        if self.is_full() && !self.makes_place(given) {
             return Err(no(Error::NotAllowed, WAITING_FULL));
         }
         Ok(())
@@ -1022,7 +1020,7 @@ impl Book {
             }
         }
         let log = self.finds(caller, &send.channel, given)?;
-        self.writes(&log)?;
+        self.writes(&log, given)?;
         let channel = &self.channels[&log];
         let answered = match &send.answers {
             Some(name) => {
@@ -1178,7 +1176,7 @@ impl Book {
         self.calls(&claim.session, caller, given)?;
         let session = &claim.session;
         let at = self.find(caller, &claim.message, given)?;
-        self.writes(&at.channel)?;
+        self.writes(&at.channel, given)?;
         let channel = &self.channels[&at.channel];
         let known = channel.known.get(&at.number.get());
         let known = known.filter(|known| channel.claims.knows(&known.name));
@@ -1286,12 +1284,12 @@ impl Book {
             return Err(no(Error::NotAllowed, KEYS_FULL));
         }
         let at = self.find(caller, &done.message, given)?;
-        self.writes(&at.channel)?;
+        self.writes(&at.channel, given)?;
         let known = self.channels[&at.channel].known.get(&at.number.get());
         let known = known.ok_or_else(|| no(Error::UnknownMessage, OLD))?;
         if let Some(generation) = done.generation {
             let is_it = |had: &Had| had.at == at && had.generation == generation;
-            if !speaker.had.iter().any(is_it) {
+            if !self.speakers[session].had.iter().any(is_it) {
                 return Err(no(Error::NeverClaimed, NEVER));
             }
         }

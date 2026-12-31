@@ -340,7 +340,7 @@
       ]
     },
     "Unsent": {
-      "description": "too_large: for the relay. needs_draft: the owner has to see it, and agora_done carries no draft. given_up: it came back too many times.",
+      "description": "too_large: for the relay. needs_draft: the owner has to see it first, and it could not wait for them. given_up: the client could not get it out.",
       "enum": ["too_large", "needs_draft", "given_up"]
     },
     "MessageName": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,31}(\\.[0-9a-f]{4,32})?#[1-9][0-9]{0,15}$" },
