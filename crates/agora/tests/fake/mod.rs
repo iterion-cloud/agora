@@ -14,9 +14,12 @@ use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::{
     env,
-    fs::{self, OpenOptions},
+    fs::{self, DirBuilder, OpenOptions},
     io::{BufRead, BufReader, Read as _, Write},
-    os::unix::net::{UnixListener, UnixStream},
+    os::unix::{
+        fs::DirBuilderExt,
+        net::{UnixListener, UnixStream},
+    },
     path::{Path, PathBuf},
     process::{Child, ChildStdin, Command, Stdio},
     sync::{
@@ -58,7 +61,17 @@ impl Home {
     }
 
     pub fn socket(&self) -> PathBuf {
-        self.path().join(".local/state/agora/daemon.sock")
+        self.socket_of("helper")
+    }
+
+    pub fn socket_of(&self, agent: &str) -> PathBuf {
+        self.path().join(".local/state/agora").join(agent).join("daemon.sock")
+    }
+
+    /// The folder of an agent, as its daemon leaves it when it stops.
+    pub fn agent(&self, name: &str) {
+        let folder = self.socket_of(name).parent().unwrap().to_owned();
+        DirBuilder::new().recursive(true).mode(0o700).create(folder).unwrap();
     }
 
     fn events(&self) -> PathBuf {
@@ -77,8 +90,12 @@ impl Home {
 
     /// A daemon in this process, for as long as the test runs.
     pub fn serve(&self) -> Arc<Fake> {
+        self.serve_as("helper")
+    }
+
+    pub fn serve_as(&self, agent: &str) -> Arc<Fake> {
         let fake = Arc::new(Fake { home: self.path().into(), ..Fake::default() });
-        let (server, service) = (Server::open(&self.socket()).unwrap(), fake.clone());
+        let (server, service) = (Server::open(&self.socket_of(agent)).unwrap(), fake.clone());
         thread::spawn(move || server.run(&*service));
         fake
     }
@@ -101,7 +118,14 @@ impl Home {
         UnixListener::bind(self.socket()).unwrap()
     }
 
+    /// `agora`, for the agent `helper` of this account.
     pub fn agora(&self, args: &[&str]) -> Command {
+        self.agent("helper");
+        self.bare(args)
+    }
+
+    /// `agora`, with the agents that the test made.
+    pub fn bare(&self, args: &[&str]) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_agora"));
         // Nothing else of the environment: some programs hand almost nothing on.
         command.args(args).env_clear().env("HOME", self.path()).current_dir(self.path());
@@ -123,7 +147,7 @@ impl Drop for Daemon {
 /// The body of the test `daemon_process`, which only `Home::daemon` runs.
 pub fn daemon_process() {
     let home = PathBuf::from(env::var_os("AGORA_FAKE_HOME").unwrap());
-    let server = Server::open(&home.join(".local/state/agora/daemon.sock")).unwrap();
+    let server = Server::open(&home.join(".local/state/agora/helper/daemon.sock")).unwrap();
     fs::write(home.join("ready"), "").unwrap();
     server.run(&Fake { home, ..Fake::default() });
 }
