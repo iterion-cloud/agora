@@ -5,13 +5,13 @@
 mod common;
 mod pair;
 use agora_client::Error;
-use agora_contract::{frame::Point, policy::Writers};
+use agora_contract::{frame::Detail, policy::Writers};
 use agora_core::{
     directory::Sight,
     group::{self, Error::OlderDirectory},
 };
 use common::Grown;
-use pair::{Host, Link, Peer, another_directory, both, changed, only_group, revoke, turned};
+use pair::{Host, Link, Peer, another_directory, both, changed, now, only_group, revoke, turned};
 
 /// Even when it fails, or has nothing to do. The host then starts again, and has not read
 /// the directory to its end yet. What the owner lets go of in the log changes nothing here.
@@ -50,8 +50,7 @@ fn every_call_that_takes_the_directory_keeps_how_far_it_went() {
         assert_eq!(alice.queue(b"no").map_err(only_group), Err(OlderDirectory));
         assert_eq!(alice.flush_one(&link).map_err(only_group), Err(OlderDirectory));
         // The owner finds that the relay showed too much.
-        let less = Grown::point(&alice.ledger);
-        alice.client().change_directory(less).unwrap();
+        alice.choose_directory().unwrap();
         assert!(!matches!(alice.queue(b"no"), Err(Error::Group(OlderDirectory))));
     }
 }
@@ -108,7 +107,7 @@ fn what_cites_a_directory_let_go_does_not_leave() {
         alice.ledger = another_directory(&g, &tip);
         let request = write(&mut alice);
         alice.ledger = tip.clone();
-        alice.client().change_directory(Grown::point(&tip)).unwrap();
+        alice.choose_directory().unwrap();
         if what == "note" {
             // A newer text would come first.
             assert!(matches!(alice.queue(b"newer"), Err(Error::Pending)));
@@ -145,8 +144,9 @@ fn a_request_leaves_once_the_lines_that_it_cites_are_read_again() {
     let before = alice.ledger.clone();
     revoke(&g, &mut alice.ledger, &g.machine.id);
     alice.queue(b"hello").unwrap();
-    alice.client().change_directory(Grown::point(&before)).unwrap();
     let whole = std::mem::replace(&mut alice.ledger, before);
+    alice.choose_directory().unwrap();
+    assert!(matches!(alice.queue(b"newer"), Err(Error::Pending)));
     assert!(matches!(alice.flush_one(&link), Err(Error::OtherDirectory(_))));
     bob.ledger = whole.clone();
     alice.ledger = whole;
@@ -172,7 +172,7 @@ fn the_directory_that_the_owner_chose_outlives_a_restart() {
         let wrong = another_directory(&g, &tip);
         alice.ledger = wrong.clone();
         assert_eq!(alice.flush_one(&link).map_err(only_group), Err(group::Error::Revoked));
-        alice.client().change_directory(Grown::point(&tip)).unwrap();
+        alice.client().change_directory(now(&tip)).unwrap();
         alice.reopen();
         alice.ledger = if shows_less { before } else { wrong };
         alice.read(&link);
@@ -198,24 +198,48 @@ fn the_directory_goes_on_from_the_furthest_point_known() {
     assert_eq!(bob.client().directory().unwrap(), Grown::point(&g.ledger));
     revoke(&g, &mut alice.ledger, &g.machine.id);
     alice.rename();
+    let other = another_directory(&g, &alice.ledger);
     bob.read(&link);
     assert_eq!(bob.client().directory().unwrap(), Grown::point(&alice.ledger));
     revoke(&g, &mut bob.ledger, &g.admin.id);
     bob.flush_one(&link).unwrap();
     let last = Grown::point(&bob.ledger);
     assert_eq!(bob.client().directory().unwrap(), last);
-    // The owner may choose another one of the same length.
-    let counted = Grown::point(&alice.ledger);
-    let chosen = Point { digest: last.digest, ..counted };
-    bob.client().change_directory(chosen).unwrap();
-    assert_eq!(bob.client().directory().unwrap(), chosen);
+    // The owner may choose another one, as long as what counted cites.
+    bob.client().change_directory(now(&other)).unwrap();
+    assert_eq!(bob.client().directory().unwrap(), Grown::point(&other));
+}
+
+/// Bob counted a revocation. The relay then hides the line that it cites.
+#[test]
+fn a_channel_waits_for_the_line_that_a_revocation_cites() {
+    let g = Grown::new();
+    let (mut alice, mut bob) = both(&g);
+    let link = Link::new(&g, &g.member.id);
+    revoke(&g, &mut alice.ledger, &g.machine.id);
+    alice.announce();
+    let before = std::mem::replace(&mut bob.ledger, alice.ledger.clone());
+    assert_eq!(bob.read(&link).1, ["revocation"]);
+    let whole = std::mem::replace(&mut alice.ledger, before.clone());
+    // It cites nothing that Bob lacks.
+    alice.post(Detail::Checkpoint, vec![]);
+    bob.ledger = before;
+    bob.reopen();
+    bob.fetch(&link);
+    assert_eq!(bob.queue(b"no").map_err(only_group), Err(OlderDirectory));
+    let waits = bob.consume().map_err(only_group);
+    assert_eq!(waits, Err(group::Error::Directory(Sight::Ahead)));
+    assert_eq!(bob.client().directory().unwrap(), Grown::point(&whole));
+    bob.ledger = whole;
+    assert_eq!(bob.read(&link).1, ["checkpoint"]);
+    bob.queue(b"goes on").unwrap();
 }
 
 /// The relay showed Bob a directory of its own when he announced the revocation. The others
-/// passed it, so it lets nobody remove that device, and any of them tells it again.
+/// passed it. He judges nothing by it alone: he waits for his owner, and is then like the others.
 #[test]
-fn a_revocation_that_the_others_passed_is_told_again() {
-    for teller in ["bob", "alice", "nobody"] {
+fn the_revocations_of_the_other_directory_go_with_it() {
+    for which in ["another", "longer", "never"] {
         let g = Grown::new();
         let (mut alice, mut bob) = both(&g);
         let link = Link::new(&g, &g.member.id);
@@ -224,53 +248,93 @@ fn a_revocation_that_the_others_passed_is_told_again() {
         let before = bob.ledger.clone();
         let mut tip = before.clone();
         revoke(&g, &mut tip, &g.machine.id);
-        bob.ledger = another_directory(&g, &tip);
+        // The right one may never revoke that device.
+        let right = if which == "never" { before } else { tip.clone() };
+        bob.ledger = match which {
+            "another" => another_directory(&g, &tip),
+            "longer" => {
+                let mut longer = tip.clone();
+                revoke(&g, &mut longer, &g.admin.id);
+                longer
+            }
+            _ => tip,
+        };
+        let cited = Grown::point(&bob.ledger);
         bob.announce().unwrap().unwrap();
         bob.flush(&link);
         assert_eq!(bob.read(&link).1, ["revocation"]);
-        alice.ledger = tip.clone();
+        alice.ledger = right.clone();
         alice.catch_up();
+        let then = if which == "never" {
+            alice.say(b"hello");
+            "hello"
+        } else {
+            alice.announce();
+            "revocation"
+        };
 
-        bob.ledger = before;
-        let less = Grown::point(&bob.ledger);
-        bob.client().change_directory(less).unwrap();
-        // The log shut that device out, whatever the directory says.
-        assert_eq!(bob.queue(b"no").map_err(only_group), Err(group::Error::Revoked));
-        assert_eq!(bob.announce().unwrap(), None);
-        bob.ledger = tip;
-        let right = Grown::point(&bob.ledger);
-        bob.client().change_directory(right).unwrap();
+        bob.ledger = right;
         for _ in 0..2 {
-            let alone = bob.remove(&g.machine.id).map_err(only_group);
-            assert!(
-                matches!(alone, Err(group::Error::Directory(Sight::Another { .. }))),
-                "{alone:?}"
-            );
             bob.reopen();
-            bob.read(&link);
-        }
-        match teller {
-            "bob" => {
-                bob.announce().unwrap().unwrap();
-                bob.flush(&link);
+            bob.fetch(&link);
+            let held = match bob.consume() {
+                Err(Error::Stopped(group::Error::Directory(Sight::Another { .. }))) => "another",
+                Err(Error::Group(group::Error::Directory(Sight::Ahead))) => "ahead",
+                other => panic!("{which}: {other:?}"),
+            };
+            assert_eq!(held, if which == "another" { "another" } else { "ahead" });
+            for call in [
+                bob.queue(b"no").map(|_| ()),
+                bob.announce().map(|_| ()),
+                bob.remove(&g.machine.id).map(|_| ()),
+                bob.flush_one(&link).map(|_| ()),
+            ] {
+                let why = call.map_err(only_group);
+                let is_another = matches!(why, Err(group::Error::Directory(Sight::Another { .. })));
+                assert!(is_another || why == Err(OlderDirectory), "{which}: {why:?}");
             }
-            "alice" => _ = alice.announce(),
-            // An administrator needs no revocation.
-            _ => _ = alice.remove(&g.machine.id),
+            assert_eq!(bob.client().directory().unwrap(), cited);
         }
-        if teller != "nobody" {
-            assert_eq!(bob.read(&link).1, ["revocation"]);
+        bob.choose_directory().unwrap();
+        assert_eq!(bob.read(&link).1, [then]);
+        // What the right one has stays.
+        bob.choose_directory().unwrap();
+        if which != "never" {
             assert_eq!(bob.announce().unwrap(), None);
             bob.remove(&g.machine.id).unwrap();
             bob.flush(&link);
+            assert_eq!(bob.read(&link).1, ["change"]);
         }
-        assert_eq!(bob.read(&link).1, ["change"]);
-        bob.queue(b"hello").unwrap();
+        bob.queue(b"goes on").unwrap();
         bob.flush(&link);
         alice.heard.clear();
         alice.catch_up();
-        assert_eq!(alice.heard, ["hello"]);
+        assert_eq!(alice.heard, ["goes on"]);
     }
+}
+
+/// All counted the revocation, and the agent was not in the channel yet. Otherwise nobody could
+/// let it in, or a member would pass that change alone.
+#[test]
+fn whom_the_other_directory_revoked_can_come_in() {
+    let g = Grown::new();
+    let (mut alice, mut bob) = both(&g);
+    let link = Link::new(&g, &g.member.id);
+    let before = bob.ledger.clone();
+    revoke(&g, &mut bob.ledger, &g.machine.id);
+    alice.ledger = bob.ledger.clone();
+    alice.announce();
+    assert_eq!(bob.read(&link).1, ["revocation"]);
+    alice.ledger = before.clone();
+    alice.group.change_directory(now(&before)).unwrap();
+    alice.invite_agent();
+    bob.ledger = before;
+    bob.choose_directory().unwrap();
+    assert_eq!(bob.read(&link).1, ["change"]);
+    bob.queue(b"hello").unwrap();
+    bob.flush(&link);
+    alice.catch_up();
+    assert_eq!(alice.heard, ["hello"]);
 }
 
 /// Bob, who cannot go on, still remembers how far he read, after a restart too.
@@ -279,38 +343,21 @@ fn a_directory_is_remembered_when_nothing_can_be_done_with_it() {
     let g = Grown::new();
     let (mut alice, mut bob) = both(&g);
     let link = Link::new(&g, &g.member.id);
-    alice.invite_agent();
-    bob.read(&link);
     let mut tip = bob.ledger.clone();
     revoke(&g, &mut tip, &g.machine.id);
-    bob.ledger = another_directory(&g, &tip);
-    bob.announce().unwrap().unwrap();
-    bob.flush(&link);
-    bob.read(&link);
-    let right = Grown::point(&tip);
-    bob.client().change_directory(right).unwrap();
+    alice.ledger = another_directory(&g, &tip);
+    alice.announce();
+    // He gave no directory of his own to any call.
+    bob.ledger = alice.ledger.clone();
+    assert_eq!(bob.read(&link).1, ["revocation"]);
     bob.ledger = tip.clone();
     revoke(&g, &mut bob.ledger, &g.admin.id);
-    assert_eq!(bob.queue(b"no").map_err(only_group), Err(group::Error::Revoked));
+    let refused = bob.queue(b"no").map_err(only_group);
+    let is_another = matches!(refused, Err(group::Error::Directory(Sight::Another { .. })));
+    assert!(is_another, "{refused:?}");
+    let far = Grown::point(&bob.ledger);
+    assert_eq!(bob.client().directory().unwrap(), far);
     bob.reopen();
-    bob.read(&link);
     bob.ledger = tip;
     assert_eq!(bob.queue(b"no").map_err(only_group), Err(OlderDirectory));
-}
-
-#[test]
-fn a_revocation_of_a_device_that_is_not_there_holds_nothing_back() {
-    let g = Grown::new();
-    let (mut alice, mut bob) = both(&g);
-    let link = Link::new(&g, &g.member.id);
-    let mut tip = bob.ledger.clone();
-    revoke(&g, &mut tip, &g.machine.id);
-    bob.ledger = another_directory(&g, &tip);
-    alice.ledger = bob.ledger.clone();
-    alice.announce();
-    assert_eq!(bob.read(&link).1, ["revocation"]);
-    bob.ledger = tip;
-    let right = Grown::point(&bob.ledger);
-    bob.client().change_directory(right).unwrap();
-    bob.queue(b"goes on").unwrap();
 }

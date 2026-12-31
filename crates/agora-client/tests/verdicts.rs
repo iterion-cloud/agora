@@ -270,14 +270,15 @@ fn a_device_shut_out_writes_for_nobody_and_makes_nobody_wait() {
     let absent = || Point { number: common::at(999), ..Grown::point(&tip) };
     let nowhere = laptop.sign_at(absent(), Detail::Checkpoint, vec![]);
 
-    // The directory that lets Carol in must show what the log announced.
+    // The directory that lets Carol in must show what the log announced, even of a device that
+    // was out by then.
     let old = alice.ledger.clone();
+    alice.remove(laptop.id.device);
     alice.announce();
     // The log is enough to refuse it, even when it cites a line that nobody has.
     laptop.post(&laptop.sign_at(absent(), Detail::Checkpoint, vec![]));
     assert_eq!(alice.last(), worthless("Revoked"));
     let fresh = std::mem::replace(&mut alice.ledger, old.clone());
-    alice.remove(laptop.id.device);
     let refused = alice.try_invite(crowd.id(CAROL)).map(|_| ());
     assert_eq!(refused, Err(group::Error::OlderDirectory));
     alice.ledger = fresh;

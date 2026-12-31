@@ -116,6 +116,171 @@ reads another `format` says which one it speaks, and the program has to be start
 `ask` is the name of a tool, or `next` with `session`, `after`, and `rest` when the watch ends once nothing more waits. The answer is one of
 `{"done":…}`, `{"refused":…}` with a `Refusal`, `{"failed":"…"}` and `"toolong"`.
 
+## The keeper of a channel
+
+The daemon has two halves. **A keeper holds the keys of one channel**, on a thread of its own, and is
+the only one that touches its [client](client.md). The desk holds the rest, for every channel, and
+decides what leaves. They speak through `Desk`, in `crates/agora/src/room.rs`. A keeper never judges
+a text, and the desk sees no key.
+
+`Keeper::turn` does one whole turn and never sleeps:
+
+1. Read the directory to its end, before anything else: nothing else tells who was revoked.
+2. Say who let this device in, once. It names itself for a channel that it opened.
+3. Read the log to its end. Each entry goes to `Desk::came` inside the transaction that settles it.
+4. Tell the desk which notes will not leave, with `Desk::dropped`.
+5. Do what the group asks: post a welcome that is owed, announce a revocation, take a device out. For
+   the last two, wait up to 10 seconds first, drawn at random, and read again. **While a member is to
+   be taken out, the desk is not asked and no note leaves.** Then make one change for [what the owner
+   asked](#what-the-owner-asks-of-a-channel).
+6. Follow the orders of `Desk::next` until it has none, then send. **Nothing is sent before the desk has
+   judged all that waits**: neither after `Order::Wait`, which is no failure, nor when it had more to say
+   than one turn takes.
+
+It answers `Again`, `Wait` with the longest time to wait, or `Stop`. Without news, a log is read again
+after 5 minutes. Once a minute, `Desk::has_work` tells whether the desk has something for the channel, since
+what it holds back passes with time. **`Desk::next` is asked only once the log is read to its end**: a
+stop could wait there.
+
+**What stops a turn is tried again, more and more rarely, from 1 second up to 5 minutes**, or 1 minute
+when the relay does not answer. What may pass on its own is told once three turns in a row ended
+badly. The rest is told at once.
+
+| `Standing` | When |
+|---|---|
+| `Follows` | The log is read to its end |
+| `Away` | No answer, a relay that stops, or a ceiling of its rate |
+| `Warns` | The same, and its owner has to know something. Notes still leave |
+| `Paused` | Nothing leaves before the owner or the relay does something: the words say what stops this device |
+| `Over` | This device was removed or revoked, or the channel is closed. The keeper ends |
+
+- **`Over` is the last word on a channel**, and only `entered` opens it again. So a keeper says it once
+  it is sure. When the relay says that a log is closed, the channel is `Paused`, and over once the relay
+  still says so 5 minutes later. If it opens the log again before that, the channel goes on. A log that this account no
+  longer sees is `Paused`. **What was over is on the disk**: after a start, a keeper says it first,
+  whatever the relay answers. The notes that waited are given back before, but not to a device that was
+  revoked: it reads nothing more, and one of them may have left.
+- **These words are those of the program.** Neither the text of a refusal nor a name goes in them. They
+  say it when a revoked device is still in the channel: no note leaves until it is out.
+- **A relay that says one thing, then another, is left alone too**: after four turns in a row that ask
+  for another one and settle nothing, the next one waits, as after a failure.
+- **A text is encrypted again only when it has to be.** Each time leaves a gap, and beyond
+  [1,000](client.md#limits) the others read nothing more until the group changes. When the relay refuses a
+  note as too large, the desk hears why and does not give the text again. When it says of a note that the
+  log is closed, and of the log that it is open, the same note leaves again.
+- **The relay chooses how long each answer takes.** So right before each note leaves, the keeper looks at
+  the directory that the process holds, and asks `Desk::may_leave`: a revocation that another keeper has
+  read, or a stop, holds all that has not left.
+- **`Keeper::decide` does what only the owner decides**: `Forget` what the relay announced and does not
+  show, `Skip` an entry, or go by the `Directory` that they approved. See
+  [the client](client.md#reading). **The words say what the entry is, and what is lost by going past it.**
+  It is judged once more first: when what stopped it is mended, it is read and not passed.
+- **When two directories exist, or the relay shows less of it, a channel goes on being read and nothing
+  leaves.** The words give the line and the digest of both: the one that this device read, and the one that
+  the channel, or the entry that stops it, goes by. When a revocation that counted here goes by the other
+  one, reading stops too, and no entry is to be passed for that. The owner compares them with the holder of
+  the organisation's key and gives the right point. The daemon then reads the directory again from its
+  first line, unless the one it has goes by that point, and changes nothing when the relay does not show
+  it. Every channel shares the new one, and each asks for its own decision. What was written under the
+  other one is given back to the desk.
+- A note given back to the desk may still come: the desk then hears `Sent`. Once, a member may have
+  read it and this device never will: when the relay put it twice where this device had already read.
+  The [message identifier](message.md) tells readers that it is the same one.
+- **When one of those let in is revoked before their welcome leaves, it does not leave.** The keeper
+  takes the others out again, since they can read nothing, or warns the owner when only an
+  administrator may. It leaves alone those who came in by another change since. The welcome leaves before
+  the desk is asked: nobody else can make it.
+- **A member whose welcome never came is not taken out by itself**: it may only have asked between the
+  change and its welcome. See [letting others in](client.md#letting-others-in).
+- When several members write after a change that this device does not have, it says so and goes on. An
+  entry in a format of a later version counts for nothing, and is not told.
+
+### What surrounds the keepers
+
+`up` runs one agent of a machine, that is in the [directory](directory.md) already. **A process calls
+it once for each agent**, with a folder and a `Control` for each: they share nothing, and one that
+stops or fails leaves the others. It takes the way to open the
+[vault](vault.md), where enrolment left three entries: `seed`, `key` and `token`. The vault is named
+`device <identifier>`. The caller gives the fingerprint of the organisation and the log of its
+directory, makes the way to the relay from the token, and calls `Control::stop` when the system asks.
+
+| In the folder of the agent | |
+|---|---|
+| `vault/` | The secrets, and the key of every store below |
+| `directory/<log>/` | The lines as the relay gave them twice alike, one file for each reading. They are checked again at each start. A directory that the owner approved in the place of another one starts a new series, and the former files stay |
+| `arrivals/` | The key packages by which others let this device in |
+| `channels/<log>/<n>/` | One store for each time that this device came in. The last one serves |
+
+- **One thread waits for all the logs**, the directory among them: a line there wakes every keeper. A
+  wait names 256 logs at most. Beyond that, each wait takes another part of them. A channel that is
+  new here is read every 5 seconds until a wait names it.
+- **Every minute, one thread looks for new channels**, and in each one for a welcome. A channel that
+  has not moved is not read again. A log for `members` whose first entry is a `join` that
+  starts with `{` is the deposit of a newcomer, and no channel: nothing is read there after that entry,
+  nor posted. An empty log is neither yet. It publishes key packages at the start, then every day.
+- **A machine that slept reads everything again**: two clocks are compared, and one of them stops
+  meanwhile.
+- `Control::stir` gives the desk what it calls to wake the keeper of a channel, and that returns at
+  once. `Control::troubles` says what
+  keeps this machine out of a channel, or of all of them.
+- A keeper that panics is started again after a minute, or sooner with news, and its owner is told.
+- **A stop waits for the turns under way**, so for the requests that they make. The wait for news is
+  left alone: it holds nothing.
+- The stores of a channel that this device left stay on the disk, with their keys.
+- When the relay was restored, its directory is another log. The daemon does not follow it by itself:
+  the owner [compares it with a person](directory.md#after-a-restore) first.
+
+### What the owner asks of a channel
+
+The program of the owner runs the same `up`, with a folder and a desk of its own. By `Control`, it
+opens a channel, lets devices in, takes one out and changes the rules. **It signs the policies itself**,
+with the key named `authority`: neither `up` nor a keeper ever holds that key.
+
+1. Draw a request, **write it down**, and call `make` with it and the class of the channel. It answers
+   the log. The same request gives the same log, however often it is asked.
+2. Write the log down. Sign the first [policy](policy.md), which names it, and ask for `Open`.
+3. Ask for `Invite`, with every device that has to be in, or for `Remove`, with one that has to be out.
+4. To change the policy, read the one in force with `rules`: the next one gives its digest in
+   `replaces`. Sign it, write it down, and ask for `Rules`.
+
+**`Control::ask` takes a state, not an order.** The answer is yes once the log shows that it is so:
+for `Invite`, once the welcome is there too. What is so already sends nothing. So **write down each
+step before you ask, and mark it once it is answered. After a crash, ask again for the one that was not
+answered, and for none before it**: someone may have changed since what it had done, and asking again
+would undo that. One channel makes one change at a time, in the order of the questions.
+
+| Answer | What to do |
+|---|---|
+| Yes | It is so |
+| `Unreachable(device)` | It has published no key package, or was [off for too long](client.md#being-reachable). Start Agora there, or ask without it. Nobody of the list came in |
+| `Device(device, why)` | The same for another reason: the policy does not let it in, or the directory does not have it or revokes it |
+| `Client(Group(Rejected(rule)))` | The [policy](policy.md#what-is-refused) refuses it. `replaces`: someone changed the rules first, so show the new ones and sign again. `removes`: this device may not take that one out, or it is itself. `class`: the log was made for another class |
+| `Client(Exists)`, for `Open` | The log has a channel already, that this policy did not open or whose rules changed since. Make another log, with a new request |
+| `Client(_)` | The relay, the store or the group refuses it |
+| `Mute(device)` | It is in and reads nothing: its welcome could not leave, and this device may not take it out. An administrator does, then it can be invited again |
+| `Overtaken` | The log counted none of 8 changes. Others were first each time, or the clocks are far apart. Ask again later |
+| `Outside` | This device is not in that channel, or no longer |
+| `Stopped(words)` | The channel cannot go on now: the words are those of `Standing`. When it is over for this device, those that it had just invited may be in without a welcome: an administrator takes them out |
+| None: the other end hung up | The daemon or the keeper ended first. Nobody knows: ask for the same again |
+
+- **After an error, the group is as it was**, except where the table says otherwise. A device may have been put on the access list
+  of the log. When the same question was asked before a restart, its change can still come.
+- **No answer comes as long as a signed change waits for the relay**: it could still count. `Standing`
+  says what holds it.
+- **A device does not take itself out**: MLS does not allow it. Whoever leaves asks an administrator. The
+  last one in a channel stays there.
+- **Only the device that let someone in can make the welcome.** Stopped in between, it makes it at its
+  next start, without being asked.
+- **Whoever opens a channel writes its first entry before anyone else can read the log**, a signed
+  [checkpoint](frame.md#what-each-kind-holds). An account on the access list can write too: a guest who came
+  first could have the log taken for the deposit of a newcomer. After a crash, nobody is let in before the
+  log shows that entry.
+- A log that was made and never opened stays empty, and is no channel for anyone.
+- `Open` looks in the log first, and refuses the deposit of a newcomer, and one where a change was posted:
+  two groups in one log could not read each other.
+- Two programs of one owner are two devices, each with its folder. When both ask for a change at once, one
+  of them is second and makes its own again.
+
 ## What is not written yet
 
 **Which sessions are open, which one a message wakes, and what a watch that begins still has to
@@ -129,3 +294,5 @@ hear.** These rules come with the daemon, in the change that also runs them.
 - A program that changes folder after it started `agora mcp` is still known by the first one.
 - On macOS, the account and the folder come from other calls of the system. That code compiles,
   and has not run yet.
+- **The half of the daemon that holds the keys was never compiled for macOS.** It is behind the
+  feature `daemon`, on by default, and the check from Linux leaves it out.

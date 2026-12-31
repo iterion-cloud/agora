@@ -50,9 +50,13 @@ pub enum Arrival {
     },
 }
 
-/// What the relay gives twice alike after this number: neither the place of an entry nor
-/// its time is signed.
-fn twice(t: &impl Transport, log: &LogId, after: Number) -> Result<(Vec<Slot>, Progress), Error> {
+/// What the relay gives twice alike after this number, of a channel or of the directory:
+/// neither the place of an entry nor its time is signed.
+pub fn twice(
+    t: &impl Transport,
+    log: &LogId,
+    after: Number,
+) -> Result<(Vec<Slot>, Progress), Error> {
     let path = format!("/v0/logs/{log}/entries?after={}", after.get());
     let once: Page = call(t, &path, None)?;
     Cursor::new(after).page(&once).map_err(Error::BadPage)?;
@@ -213,7 +217,7 @@ impl Arrivals {
                 match id.join(&p, log, ledger, &entry, at, &welcome) {
                     Ok(group) => {
                         let (p, group) = alone(p, &kept.storage, log, &group)?;
-                        let mut client = self.settle(root, key, log, at, p, group)?;
+                        let mut client = self.settle(root, key, (log, at), p, group, &by)?;
                         // It may go further than the change that let this device in.
                         client.follow(Snapshot::last(ledger)?)?;
                         if !kept.offer.last_resort {
@@ -250,6 +254,17 @@ impl Arrivals {
             return Err(Error::NotWaiting);
         }
         self.pass(log, number)
+    }
+    /// This device was in the channel as far as that, and is out: the welcomes up to there have
+    /// served, whatever a crash hid. For a host that comes in again.
+    pub fn was_in(&mut self, log: &LogId, last: Number) -> Result<(), Error> {
+        let mut state = self.store.read()?;
+        let door = state.doors.entry(log.clone()).or_default();
+        if last <= door.after {
+            return Ok(());
+        }
+        door.after = last;
+        self.store.commit(&state)
     }
     fn pass(&mut self, log: &LogId, number: EntryNumber) -> Result<(), Error> {
         let mut state = self.store.read()?;
@@ -295,24 +310,26 @@ impl Arrivals {
         &self,
         root: &Path,
         key: [u8; 32],
-        log: &LogId,
-        at: Position,
+        (log, at): (&LogId, Position),
         p: Provider,
         group: Group,
+        by: &DeviceId,
     ) -> Result<Client, Error> {
-        let mut client = match Client::create(root, key, self.device.clone(), at, p, group) {
-            Ok(client) => client,
-            Err(no) if matches!(no.error, Error::Exists) => {
-                let client = Client::open(root, key, self.device.clone(), log.clone())?;
-                if client.position()? != at {
-                    return Err(Error::Exists);
-                }
-                client
+        let by = Some(by.clone());
+        let made = Client::first(root, key, &self.device, (log, at), &p, &group, by);
+        let there = match made {
+            Ok(store) => {
+                // The client takes the lock again.
+                drop(store);
+                false
             }
-            Err(no) => return Err(no.error),
+            Err(Error::Exists) => true,
+            Err(other) => return Err(other),
         };
-        // It has not read what follows.
-        client.until = None;
+        let client = Client::open(root, key, self.device.clone(), log.clone())?;
+        if there && client.position()? != at {
+            return Err(Error::Exists);
+        }
         Ok(client)
     }
 }

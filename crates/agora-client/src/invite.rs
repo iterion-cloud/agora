@@ -3,7 +3,7 @@
 use crate::{Client, Error, Transport, call, connect, exchange};
 use agora_contract::{
     frame::{Detail, Point},
-    ids::{AccountId, DeviceId, EntryNumber, Payload, RequestId},
+    ids::{AccountId, DeviceId, EntryNumber, Number, Payload, RequestId},
     policy::Class,
     relay::{Access, Entry, Grant, Kind, Position, Role, Take, Taken},
 };
@@ -23,6 +23,10 @@ pub(crate) struct Invitations {
     taken: Vec<Taking>,
     staged: Option<Staged>,
     asking: BTreeSet<DeviceId>,
+    /// The members that this device let in, and whose welcome it gave up.
+    unwelcomed: BTreeSet<DeviceId>,
+    /// Those that a change of this device let in, and that no change took out since.
+    owed: BTreeSet<DeviceId>,
     /// The largest payload that the relay takes, as it said last.
     pub entry_bytes: u64,
 }
@@ -45,6 +49,12 @@ struct Staged {
     change: Option<Point>,
 }
 impl Invitations {
+    pub fn owes(&self, device: &DeviceId) -> bool {
+        self.owed.contains(device)
+    }
+    pub fn unwelcome(&mut self, devices: Vec<DeviceId>) {
+        self.unwelcomed.extend(devices);
+    }
     /// The devices that the change under this request lets in.
     pub fn lets_in(&self, request: &RequestId) -> &[DeviceId] {
         let staged = self.staged.as_ref().filter(|staged| staged.request == *request);
@@ -75,6 +85,7 @@ impl Invitations {
                 match &mut self.staged {
                     Some(staged) if own && staged.request == entry.request => {
                         staged.change = Some(Point { number: entry.number, digest: here.digest });
+                        self.owed.extend(staged.to.iter().cloned());
                     }
                     // Another change won the epoch.
                     Some(staged) if staged.change.is_none() => self.staged = None,
@@ -82,6 +93,8 @@ impl Invitations {
                 }
                 let members: BTreeSet<_> = group.members().collect();
                 self.asking.retain(|device| !members.contains(device));
+                self.unwelcomed.retain(|device| members.contains(device));
+                self.owed.retain(|device| members.contains(device));
                 self.taken.retain(|taking| !members.contains(&taking.device));
             }
             _ => (),
@@ -90,8 +103,27 @@ impl Invitations {
 }
 
 impl Client {
+    /// Sign the first entry of a log that has none, and keep it until the log shows it. Whoever
+    /// can read a log can write in it, and its first entry says to all what the log is. Nothing
+    /// when the log has one. The same is given again.
+    pub fn begin(
+        &mut self,
+        id: &Identity<'_>,
+        snapshot: Snapshot<'_>,
+    ) -> Result<Option<RequestId>, Error> {
+        let (state, p, group) = self.ready(id, snapshot)?;
+        if state.settled.number != Number::default() {
+            return Ok(None);
+        }
+        if let Some(out) = state.outbox.iter().find(|out| out.is(Kind::Checkpoint)) {
+            return Ok(Some(out.append.request.clone()));
+        }
+        let append = self.sign(id, snapshot, state.settled, Detail::Checkpoint, vec![])?;
+        self.keep(state, snapshot, append, &p, &group).map(Some)
+    }
     /// Take a key package of a device to let in, keep it, and let its account read the
-    /// log. Called again after a failure, it goes on with the same package.
+    /// log. Called again after a failure, it goes on with the same package. `Pending` as long as
+    /// the log is empty: `begin` comes first.
     pub fn take(
         &mut self,
         t: &impl Transport,
@@ -102,6 +134,9 @@ impl Client {
         let (mut state, p, group) = self.ready(id, snapshot)?;
         // Before a package is spent.
         group.may_invite(id, snapshot, to)?;
+        if state.settled.number == Number::default() {
+            return Err(Error::Pending);
+        }
         let check =
             |package: &Payload| group.check_package(&p, id, snapshot, to, package.as_bytes());
         let taken = &mut state.invitations.taken;
@@ -213,11 +248,23 @@ impl Client {
         let append = self.sign(id, snapshot, state.settled, detail, welcome)?;
         self.keep(state, snapshot, append, &p, &group).map(Some)
     }
+    /// Whether a welcome of this device is still to be seen in the log. Until then, those whom it
+    /// let in cannot read.
+    pub fn owes_welcome(&self) -> Result<bool, Error> {
+        let state = self.store.read()?;
+        let staged = state.invitations.staged.is_some();
+        Ok(staged || state.outbox.iter().any(|out| out.is(Kind::Welcome)))
+    }
     /// The devices that asked to come in, that are not in, and that this directory does not
     /// revoke. A request that came before this device did is not among them.
     pub fn asking(&self, ledger: &Ledger) -> Result<Vec<DeviceId>, Error> {
         let asking = self.store.read()?.invitations.asking.into_iter();
         Ok(asking.filter(|device| ledger.revoked(device).is_none()).collect())
+    }
+    /// The members that this device let in and whose welcome it gave up, by `withdraw` or
+    /// `abandon`. They read nothing: `remove` each, then invite again those still wanted.
+    pub fn unwelcomed(&self) -> Result<Vec<DeviceId>, Error> {
+        Ok(self.store.read()?.invitations.unwelcomed.into_iter().collect())
     }
     /// Who reads what is written here: the devices of the group.
     pub fn members(&self) -> Result<Vec<DeviceId>, Error> {

@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, BTreeSet};
 struct Barred {
     /// The first revocation that says it: what it wrote before still counts.
     since: EntryNumber,
-    /// The one that the last revocation goes by.
+    /// The one that this revocation goes by.
     directory: Point,
 }
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
@@ -41,6 +41,10 @@ impl Group {
     pub(super) fn active(&self) -> Result<(), Error> {
         if self.inner.is_active() { Ok(()) } else { Err(Error::Removed) }
     }
+    /// Whether no change took this very device out.
+    pub fn is_in(&self) -> bool {
+        self.inner.is_active()
+    }
     pub(super) fn has(&self, id: &DeviceId) -> bool {
         let id = id.as_str().as_bytes();
         self.inner.members().any(|m| m.credential.serialized_content() == id)
@@ -57,20 +61,35 @@ impl Group {
     }
     /// Refuse the directory of another organisation, and one from before the point that the
     /// last change that counted cites. It only goes forward.
-    pub fn check_position(&self, snapshot: Snapshot<'_>) -> Result<(), Error> {
+    pub fn check_floor(&self, snapshot: Snapshot<'_>) -> Result<(), Error> {
         check_directory(self.inner.extensions(), snapshot.ledger)?;
         snapshot.follows(self.membership.floor)
     }
-    /// Whether the log shut this member out by the directory given. The others passed a
-    /// revocation that cites another one: it lets nobody remove that member, and has to be told
-    /// again.
-    fn is_told(&self, snapshot: Snapshot<'_>, id: &DeviceId) -> Result<bool, Error> {
-        let Some(barred) = self.membership.barred.get(id) else { return Ok(false) };
-        snapshot.follows(barred.directory).map(|()| true)
+    /// The same for what the revocations that counted cite.
+    pub fn check_position(&self, snapshot: Snapshot<'_>) -> Result<(), Error> {
+        self.check_floor(snapshot)?;
+        self.barred_by().try_for_each(|point| snapshot.follows(point))
     }
-    /// How far the author of the last change that counted had read the directory.
+    /// The others passed a revocation that cites another directory. This device would judge
+    /// the next entries by it, alone and without a word.
+    pub(super) fn check_revocations(&self, ledger: &Ledger) -> Result<(), Error> {
+        self.barred_by().try_for_each(|point| Snapshot::new(ledger, point).map(|_| ()))
+    }
+    fn barred_by(&self) -> impl Iterator<Item = Point> {
+        self.membership.barred.values().map(|barred| barred.directory)
+    }
+    /// How far the directory went, in what counted here: the last change and the revocations.
     pub fn directory(&self) -> Point {
-        self.membership.floor
+        let floor = self.membership.floor;
+        self.barred_by().fold(floor, |far, at| if at.number > far.number { at } else { far })
+    }
+    /// The owner says that this directory is the right one: the revocations that cite another
+    /// one count for nothing, as for the others.
+    pub fn change_directory(&mut self, snapshot: Snapshot<'_>) -> Result<(), Error> {
+        check_directory(self.inner.extensions(), snapshot.ledger)?;
+        let has = |barred: &Barred| snapshot.ledger.sight(barred.directory) == Sight::There;
+        self.membership.barred.retain(|_, barred| has(barred));
+        Ok(())
     }
     /// A newcomer has not read the revocations before it. It sees in the directory,
     /// where its change cites it, every device that they shut out.
@@ -88,11 +107,11 @@ impl Group {
         self.check_members(snapshot)
     }
     fn oldest_revoked(&self, snapshot: Snapshot<'_>) -> Option<EntryNumber> {
-        let known = |id: &DeviceId| self.is_told(snapshot, id).unwrap_or(false);
+        let known = |id: &DeviceId| self.membership.barred.contains_key(id);
         self.members().filter(|id| !known(id)).filter_map(|id| snapshot.revoked(&id)).min()
     }
     /// The oldest line of the directory that revokes a member and that the log has not
-    /// announced by this directory: the `statement` of the revocation to post.
+    /// announced: the `statement` of the revocation to post.
     pub fn unannounced(
         &self,
         id: &Identity<'_>,
@@ -106,16 +125,21 @@ impl Group {
     pub fn members(&self) -> impl Iterator<Item = DeviceId> {
         self.inner.members().filter_map(|m| device(&m.credential).ok())
     }
-    /// Who reads what is written here, each member by its owner. One that the directory
-    /// revoked still reads until it is out, so it is there too.
-    pub fn owners(&self, ledger: &Ledger) -> Result<Vec<Owner>, Error> {
+    /// Who reads what is written here: every member, and whose device it is. One that the
+    /// directory revoked still reads until it is out, so it is there too.
+    pub fn roster(&self, ledger: &Ledger) -> Result<Vec<(DeviceId, Owner)>, Error> {
         check_directory(self.inner.extensions(), ledger)?;
-        let owner = |member: Member| {
+        let owned = |member: Member| {
             let id = device(&member.credential)?;
             let known = ledger.enrolled(&id, self.membership.floor.number);
-            known.map(|device| device.owner.clone()).ok_or(Error::Identity)
+            let owner = known.ok_or(Error::Identity)?.owner.clone();
+            Ok((id, owner))
         };
-        self.inner.members().map(owner).collect()
+        self.inner.members().map(owned).collect()
+    }
+    /// The same without the devices.
+    pub fn owners(&self, ledger: &Ledger) -> Result<Vec<Owner>, Error> {
+        Ok(self.roster(ledger)?.into_iter().map(|(_, owner)| owner).collect())
     }
     /// The members that the log shut out. Nothing leaves until each is removed.
     pub fn shut_out(&self) -> impl Iterator<Item = DeviceId> {
@@ -188,10 +212,8 @@ impl Group {
             return Err(Error::Identity);
         }
         for id in ids {
-            let directory = frame.header.directory;
-            let first = Barred { since: entry.number, directory };
-            let barred = self.membership.barred.entry(id.clone());
-            barred.and_modify(|barred| barred.directory = directory).or_insert(first);
+            let barred = Barred { since: entry.number, directory: frame.header.directory };
+            self.membership.barred.entry(id.clone()).or_insert(barred);
         }
         Ok(())
     }
@@ -202,8 +224,11 @@ impl Group {
         member: &Member,
     ) -> Result<(), Error> {
         let id = device(&member.credential)?;
+        if self.membership.barred.contains_key(&id) {
+            return Ok(());
+        }
         let former = snapshot.ledger.enrolled(&id, snapshot.point.number).ok_or(Error::Identity)?;
-        if self.rules.policy.lets_out(author, &former.owner) || self.is_told(snapshot, &id)? {
+        if self.rules.policy.lets_out(author, &former.owner) {
             Ok(())
         } else {
             Err(Error::Rejected(Rejected::Removes))
@@ -372,7 +397,7 @@ impl Group {
         }
         let point = frame.header.directory;
         let snapshot = Snapshot::new(ledger, point)?;
-        self.check_position(snapshot)?;
+        self.check_floor(snapshot)?;
         let msg = MlsMessageIn::tls_deserialize_exact_bytes(frame.content)
             .map_err(|_| Error::Encoding)?
             .try_into_protocol_message()

@@ -16,16 +16,18 @@ use agora_core::{
     frame::Author,
     group::{self, Group, Identity, Verdict},
     ids,
-    keys::{Organisation, Pair as Keys, PersonDevice},
+    keys::{Machine, Organisation, Pair as Keys, PersonDevice},
 };
 use openmls_traits::OpenMlsProvider;
 use std::collections::BTreeMap;
 
-/// Alice administers. She has an agent and a laptop, and Carol two devices.
+/// Alice administers. She has an agent and a laptop, and Carol two devices. Another agent of
+/// Alice, the helper, plays in few tests.
 pub const NAMES: [&str; 6] = ["alice", "bob", "agent", "laptop", "carol", "tablet"];
 pub const AGENT: usize = 2;
 pub const LAPTOP: usize = 3;
 pub const CAROL: usize = 4;
+pub const HELPER: usize = 6;
 
 pub struct Crowd {
     pub g: Grown,
@@ -33,6 +35,7 @@ pub struct Crowd {
     pub carol: PersonDevice,
     pub carol_person: PersonId,
     pub tablet: PersonDevice,
+    pub helper: Machine,
 }
 impl Crowd {
     pub fn new() -> Self {
@@ -40,11 +43,13 @@ impl Crowd {
         let one = || person(Level::Separate);
         let (admin, member, laptop, carol, tablet) = (one(), one(), one(), one(), one());
         let (admin_code, member_code, carol_code) = (code(), code(), code());
-        let (agent, machine) = (ids::agent(&AwsLc).unwrap(), machine());
+        let (agent, helper) = (ids::agent(&AwsLc).unwrap(), machine());
+        let machine = machine();
         let draw = || ids::person(&AwsLc).unwrap();
         let (admin_person, member_person, carol_person) = (draw(), draw(), draw());
-        let all = [&admin.id, &member.id, &machine.id, &laptop.id, &carol.id, &tablet.id];
-        let world = World::new(&all.map(Clone::clone));
+        let six = [&admin.id, &member.id, &machine.id, &laptop.id, &carol.id, &tablet.id];
+        let all = six.into_iter().chain([&helper.id]).cloned().collect::<Vec<_>>();
+        let world = World::new(&all);
         let of = admin.id.clone();
         let log = world.directory(&of).unwrap();
         let mut l = Ledger::new(organisation.0.key.fingerprint(), log.clone());
@@ -61,6 +66,9 @@ impl Crowd {
         for (by, who, own) in [(&admin, &admin_person, &laptop), (&carol, &carol_person, &tablet)] {
             kept(l.add_device(&AwsLc, &of, by, who, own, None), &world, &mut l, &of);
         }
+        let other = ids::agent(&AwsLc).unwrap();
+        let line = l.add_machine(&AwsLc, &of, &admin, &admin_person, &other, &helper);
+        kept(line, &world, &mut l, &of);
         let ledger = l;
         let g = Grown {
             world,
@@ -76,7 +84,7 @@ impl Crowd {
             machine,
             ledger,
         };
-        Self { g, laptop, carol, carol_person, tablet }
+        Self { g, laptop, carol, carol_person, tablet, helper }
     }
     pub fn id(&self, who: usize) -> Identity<'_> {
         let g = &self.g;
@@ -86,6 +94,7 @@ impl Crowd {
             AGENT => (&g.machine.id, &g.machine.key),
             LAPTOP => (&self.laptop.id, &self.laptop.key),
             CAROL => (&self.carol.id, &self.carol.key),
+            HELPER => (&self.helper.id, &self.helper.key),
             _ => (&self.tablet.id, &self.tablet.key),
         };
         Identity { device, pair }
