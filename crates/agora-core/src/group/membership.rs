@@ -251,7 +251,6 @@ impl Group {
     ) -> Result<Vec<u8>, Error> {
         self.local(id, snapshot.ledger)?;
         self.ready_to_send(snapshot)?;
-        self.check_position(snapshot)?;
         snapshot.owner(id.device, id.pair.key.as_bytes())?;
         self.judge(p, snapshot, id.device, None, Some(policy))?;
         let mut updated = self.inner.extensions().clone();

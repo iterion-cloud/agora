@@ -477,8 +477,6 @@ impl Group {
         self.local(id, snapshot.ledger)?;
         let author = snapshot.owner(id.device, id.pair.key.as_bytes())?;
         self.ready_to_send(snapshot)?;
-        self.check_position(snapshot)?;
-        self.check_newcomers(snapshot)?;
         self.allowed(to)?;
         if self.has(to) {
             return Err(Error::Invitation);
