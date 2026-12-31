@@ -1163,6 +1163,23 @@ fn a_keeper_hears_when_it_has_more_to_do() {
     assert!(world.has_work(ROOM));
 }
 
+/// The daemon starts again right after the home was paused. The home may go on by now: until it is
+/// read, the note in hand is not taken back, which would leave a gap.
+#[test]
+fn a_pause_is_asked_again_after_a_start() {
+    let mut world = World::running(free());
+    let a = world.join("a", "/work/a");
+    world.send(&a, ROOM, "hello").unwrap();
+    holds(&mut world, ROOM);
+    let note = world.keepers[ROOM].outbox[0].0.clone();
+    let (home, paused) = (world.logs[HOME].id.clone(), Standing::Paused(words("full")));
+    world.act(|book, given| book.stands(&home, &paused, given)).unwrap();
+    world.restart();
+    assert_eq!(next(&mut world, ROOM, std::slice::from_ref(&note)), Order::Wait);
+    world.settle();
+    assert_eq!(world.texts(ROOM), ["hello"]);
+}
+
 /// It was told to wait, and does not have to any more.
 #[test]
 fn a_keeper_that_waits_hears_when_it_is_over() {
