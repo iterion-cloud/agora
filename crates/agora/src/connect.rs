@@ -9,7 +9,7 @@ use std::{
     env,
     fs::{self, File, TryLockError},
     io::{self, ErrorKind, IsTerminal, Write},
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
     process::{Command, Output, Stdio},
 };
 
@@ -43,6 +43,7 @@ enum Found {
 
 pub fn connect(harness: &str, agent: Option<Nickname>, yes: bool) -> Result<(), String> {
     let harness = Harness::named(harness)?;
+    let _lock = alone()?;
     let target = Target { agent: known(agent)?.into(), agora: this_program()? };
     let found = harness.look().map_err(|why| match why == NO_CODEX {
         true => format!("{why}, with this:\n\n{}", codex_lines(&target)),
@@ -61,7 +62,7 @@ pub fn connect(harness: &str, agent: Option<Nickname>, yes: bool) -> Result<(), 
         }
         Found::Other(what) => return Err(format!("{what}. Nothing was written.")),
     }
-    show(&format!("{}\n\n{WARNING}\n{}", harness.adding(&target), harness.asks()))?;
+    show(&format!("{}\n\n{WARNING}\n{}", harness.adding(&target)?, harness.asks()))?;
     agree(yes)?;
     // The person may have taken a while to answer.
     if !matches!(harness.look()?, Found::Nothing) {
@@ -76,12 +77,14 @@ pub fn connect(harness: &str, agent: Option<Nickname>, yes: bool) -> Result<(), 
 
 pub fn disconnect(harness: &str, yes: bool) -> Result<(), String> {
     let harness = Harness::named(harness)?;
+    let _lock = alone()?;
     let ours = match harness.look()? {
         Found::Nothing => return show("Not connected. Nothing changes."),
         Found::Ours(target) => target,
         Found::Other(what) => return Err(format!("{what}. Nothing was taken away.")),
     };
-    show(&harness.removing())?;
+    let Target { agora, agent } = &ours;
+    show(&format!("{}\n\nIt connects {agent:?}, with {agora:?}.", harness.removing()?))?;
     agree(yes)?;
     if !matches!(harness.look()?, Found::Ours(target) if target == ours) {
         return Err("it changed meanwhile. Nothing was taken away.".into());
@@ -95,13 +98,27 @@ pub fn disconnect(harness: &str, yes: bool) -> Result<(), String> {
     removed.or_else(|why| show(&format!("Something is left: {why}")))
 }
 
+/// One command at a time, from its first look to its last one, its question included. The home
+/// directory is always there, whatever is connected. The system frees the lock with the process.
+fn alone() -> Result<File, String> {
+    let home = link::home().map_err(|e| e.to_string())?;
+    let lock = File::open(&home).map_err(|e| format!("{home:?} cannot be read: {e}"))?;
+    match lock.try_lock() {
+        Ok(()) => Ok(lock),
+        Err(TryLockError::WouldBlock) => Err("another `agora connect` or `agora disconnect` is \
+            not over: it may wait for its answer. Nothing changed."
+            .into()),
+        Err(TryLockError::Error(e)) => Err(format!("{home:?} cannot be locked: {e}")),
+    }
+}
+
 /// A name that was mistyped is not written.
 fn known(agent: Option<Nickname>) -> Result<Nickname, String> {
     let Some(agent) = agent else { return link::only_agent() };
     if link::is_here(&agent).map_err(|e| e.to_string())? {
         return Ok(agent);
     }
-    let agents = link::agents().map_err(|e| e.to_string())?;
+    let agents = link::agents().map_err(|e| format!("no agent {agent} here, and {e}"))?;
     Err(format!("no agent {agent} here. This account has: {}", link::list(&agents)))
 }
 
@@ -163,16 +180,23 @@ fn plainly(said: &str) -> String {
     said.trim().chars().map(sign).collect()
 }
 
-/// Where the links on the way to this file lead, when there are some.
-fn behind(path: &Path) -> String {
-    let real = path.ancestors().skip(1).find_map(|above| {
-        let rest = path.strip_prefix(above).ok()?;
-        Some(fs::canonicalize(above).ok()?.join(rest))
-    });
-    match real {
-        Some(real) if real != path => format!("\nBehind a link, that is {real:?}."),
-        _ => String::new(),
+/// This file as a terminal can show it, and where its links and its `..` lead.
+fn place(path: &Path) -> Result<String, String> {
+    let (above, rest) = path
+        .ancestors()
+        .skip(1)
+        .find_map(|above| Some((fs::canonicalize(above).ok()?, path.strip_prefix(above).ok()?)))
+        .ok_or_else(|| format!("{path:?} is nowhere"))?;
+    // Only plain names that are not there yet lead where they say.
+    let link = rest.iter().next().is_some_and(|next| above.join(next).is_symlink());
+    if link || rest.components().any(|part| part == Component::ParentDir) {
+        return Err(format!("{path:?} has a link or a `..` that leads nowhere yet"));
     }
+    let real = above.join(rest);
+    Ok(match real == path {
+        true => format!("{path:?}"),
+        false => format!("{path:?}\nThat is {real:?}"),
+    })
 }
 
 impl Harness {
@@ -191,11 +215,11 @@ impl Harness {
         }
     }
 
-    fn adding(&self, target: &Target) -> String {
-        match self {
+    /// What was shown last stays on a small screen: the path comes after the text.
+    fn adding(&self, target: &Target) -> Result<String, String> {
+        Ok(match self {
             Self::ClaudeCode(folder) => {
-                let path = manifest(folder);
-                format!("Writes {}{}\n\n{}", path.display(), behind(&path), plugin(target))
+                format!("{}\nWrites this in {}", plugin(target), place(&manifest(folder))?)
             }
             Self::Codex => {
                 let lines = codex_lines(target);
@@ -205,14 +229,14 @@ impl Harness {
                     codex_args(&target.agent).join(" ")
                 )
             }
-        }
+        })
     }
 
-    fn removing(&self) -> String {
-        match self {
+    fn removing(&self) -> Result<String, String> {
+        Ok(match self {
             Self::ClaudeCode(folder) => {
-                let path = manifest(folder);
-                format!("Deletes {}, and its folder if empty.{}", path.display(), behind(&path))
+                let place = place(&manifest(folder))?;
+                format!("Deletes this file, and its folders if empty: {place}")
             }
             Self::Codex => "\
 Runs: codex mcp remove agora
@@ -220,7 +244,7 @@ Runs: codex mcp remove agora
 Codex takes all of [mcp_servers.agora] out of its config.toml. What you added there goes with it:
 the approvals that you gave for good to its tools, and the limits that you set."
                 .into(),
-        }
+        })
     }
 
     /// Who decides on a call, as the documentation of Claude Code 2.1.358 and the source of
@@ -237,9 +261,9 @@ To be asked each time, put \"mcp__plugin_agora_agora__*\" in `permissions.ask` o
                 "\
 This agent can then read and send messages without asking you. Codex decides: it does not ask for
 agora_inbox, and for the other tools a model can answer in your place.
-To be asked each time, set approvals_reviewer = \"user\" in its config.toml, and
-default_tools_approval_mode = \"prompt\" under [mcp_servers.agora]. An approval_policy of \"never\"
-asks nothing."
+To be asked each time, set approvals_reviewer = \"user\" at the top of its config.toml, before any
+[table], and default_tools_approval_mode = \"prompt\" under [mcp_servers.agora]. An approval_policy
+of \"never\" asks nothing."
             }
         }
     }
@@ -261,7 +285,7 @@ if Claude Code asks for it."
     fn add(&self, target: &Target) -> Result<(), String> {
         match self {
             Self::ClaudeCode(folder) => write_plugin(folder, &plugin(target))
-                .map_err(|e| format!("{} cannot be written: {e}", manifest(folder).display())),
+                .map_err(|e| format!("{:?} cannot be written: {e}", manifest(folder))),
             Self::Codex => {
                 let add = ["mcp", "add", "agora", "--", &target.agora];
                 codex_does(&[&add[..], &codex_args(&target.agent)].concat())
@@ -272,7 +296,7 @@ if Claude Code asks for it."
     fn remove(&self) -> Result<(), String> {
         match self {
             Self::ClaudeCode(folder) => {
-                remove_plugin(folder).map_err(|e| format!("in {}: {e}", folder.display()))
+                remove_plugin(folder).map_err(|e| format!("in {folder:?}: {e}"))
             }
             Self::Codex => codex_does(&["mcp", "remove", "agora"]),
         }
@@ -287,12 +311,9 @@ fn claude_folder() -> Result<PathBuf, String> {
         Some(folder) => Some(PathBuf::from(folder)),
         None => env::home_dir().map(|home| home.join(".claude")),
     };
-    let folder = folder.filter(|folder| folder.is_absolute());
-    let folder = folder.ok_or("CLAUDE_CONFIG_DIR or the home directory is not an absolute path")?;
-    match folder.to_str().is_some_and(|path| !path.contains(hidden)) {
-        true => Ok(folder),
-        false => Err(format!("{folder:?} has a hidden sign: what is written could not be shown")),
-    }
+    folder
+        .filter(|folder| folder.is_absolute())
+        .ok_or_else(|| "CLAUDE_CONFIG_DIR or the home directory is not an absolute path".into())
 }
 
 fn manifest(folder: &Path) -> PathBuf {
@@ -306,7 +327,8 @@ fn draft(folder: &Path) -> PathBuf {
 
 /// Every manifest that a version of `connect` wrote, the present one first. One that was released
 /// never changes: a new one goes before it, and the old ones stay, so that `disconnect` still knows
-/// them. In each, the path and the agent are where `ours` reads them.
+/// them. In each, the path and the agent are where `ours` reads them. With a second one, `connect`
+/// has to tell the owner of an old manifest to disconnect first: it says "Already connected".
 const MANIFESTS: [fn(&Target) -> String; 1] = [plugin];
 
 /// What a manifest starts, when it is one of `connect` to the byte.
@@ -397,21 +419,10 @@ fn left_by_connect(draft: &Path) -> io::Result<bool> {
     }
 }
 
-/// One command at a time writes there. The system frees the lock with the process.
-fn alone(folder: &Path) -> io::Result<File> {
-    let lock = File::open(folder.join(".claude-plugin"))?;
-    lock.try_lock().map_err(|e| match e {
-        TryLockError::WouldBlock => io::Error::other("another agora is changing it"),
-        TryLockError::Error(e) => e,
-    })?;
-    Ok(lock)
-}
-
 /// The manifest takes its name once it is whole, and never the place of another.
 fn write_plugin(folder: &Path, text: &str) -> io::Result<()> {
     let (path, draft) = (manifest(folder), draft(folder));
     fs::create_dir_all(folder.join(".claude-plugin"))?;
-    let _lock = alone(folder)?;
     if left_by_connect(&draft)? {
         fs::remove_file(&draft)?;
     }
@@ -423,7 +434,6 @@ fn write_plugin(folder: &Path, text: &str) -> io::Result<()> {
 }
 
 fn remove_plugin(folder: &Path) -> io::Result<()> {
-    let _lock = alone(folder)?;
     fs::remove_file(manifest(folder))?;
     if left_by_connect(&draft(folder))? {
         fs::remove_file(draft(folder))?;
@@ -518,4 +528,42 @@ fn ours_in_codex(entry: &Value) -> Option<Target> {
     });
     let agora = transport.get("command")?.as_str()?;
     plain.then(|| Target { agora: agora.into(), agent: agent.into() })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::symlink;
+    use tempfile::TempDir;
+
+    fn folder(home: &TempDir) -> PathBuf {
+        let folder = home.path().join("agora");
+        fs::create_dir_all(folder.join(".claude-plugin")).unwrap();
+        folder
+    }
+
+    /// It can come between the last look and the write.
+    #[test]
+    fn a_draft_that_comes_late_stays() {
+        let home = TempDir::new().unwrap();
+        let (folder, notes) = (folder(&home), home.path().join("notes"));
+        fs::write(&notes, "mine").unwrap();
+        symlink(&notes, draft(&folder)).unwrap();
+        assert!(write_plugin(&folder, "text").is_err(), "a link was taken");
+        assert_eq!(fs::read(&notes).unwrap(), b"mine", "it was written through a link");
+        fs::remove_file(draft(&folder)).unwrap();
+        fs::write(draft(&folder), "mine").unwrap();
+        assert!(write_plugin(&folder, "text").is_err(), "a file was taken");
+        assert_eq!(fs::read(draft(&folder)).unwrap(), b"mine");
+    }
+
+    #[test]
+    fn a_manifest_that_comes_late_stays() {
+        let home = TempDir::new().unwrap();
+        let folder = folder(&home);
+        fs::write(manifest(&folder), "mine").unwrap();
+        assert!(write_plugin(&folder, "text").is_err());
+        assert_eq!(fs::read(manifest(&folder)).unwrap(), b"mine");
+        assert!(!draft(&folder).exists(), "its draft is left");
+    }
 }

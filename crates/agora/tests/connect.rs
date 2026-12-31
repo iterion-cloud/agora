@@ -9,7 +9,14 @@ use serde_json::{Value, json};
 use std::{
     fs::{self, File, Permissions},
     io::{Read, Write},
-    os::unix::fs::{PermissionsExt, symlink},
+    net::Shutdown,
+    os::{
+        fd::OwnedFd,
+        unix::{
+            fs::{PermissionsExt, symlink},
+            net::UnixStream,
+        },
+    },
     path::{Path, PathBuf},
     process::{Child, Command, Output, Stdio},
     time::Instant,
@@ -204,12 +211,15 @@ fn a_link_is_not_followed() {
 #[test]
 fn what_cannot_be_shown_is_not_done() {
     let home = Home::new();
-    let (reader, writer) = std::io::pipe().unwrap();
-    drop(reader);
+    // Shut, and not only closed: a process that another test starts holds what is open here for a
+    // moment, and a pipe would still have a reader.
+    let (reader, writer) = UnixStream::pair().unwrap();
+    reader.shutdown(Shutdown::Both).unwrap();
     let mut command = claude(&home, "connect");
-    command.stdin(Stdio::null()).stdout(writer);
+    command.stdin(Stdio::null()).stdout(OwnedFd::from(writer));
     let output = command.spawn().unwrap().wait_with_output().unwrap();
-    assert!(String::from_utf8(output.stderr).unwrap().contains("cannot be shown"));
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(said.contains("cannot be shown"), "{output:?}");
     assert_eq!(tree(home.path()), []);
 }
 
@@ -232,7 +242,7 @@ fn a_folder_that_cannot_be_written_is_said() {
     fs::set_permissions(&folder, Permissions::from_mode(0o500)).unwrap();
     let said = refused(claude(&home, "connect"));
     fs::set_permissions(&folder, Permissions::from_mode(0o700)).unwrap();
-    assert!(said.contains("plugin.json cannot be written: Permission denied"), "{said}");
+    assert!(said.contains("plugin.json\" cannot be written: Permission denied"), "{said}");
     assert_eq!(tree(&folder), []);
 }
 
@@ -256,6 +266,13 @@ fn a_write_that_is_cut_leaves_no_manifest() {
     assert!(!plugin(&home).exists());
 }
 
+/// The side of the person, and the one of the program. A copy closes when a program starts: with
+/// the ones of `openpty`, `agora` would hold its own terminal open and wait for ever.
+fn terminal() -> (File, OwnedFd) {
+    let both = openpty(None, None).unwrap();
+    (both.master.try_clone().unwrap().into(), both.slave.try_clone().unwrap())
+}
+
 /// `agora` in a terminal of its own, up to its question.
 struct Asked {
     child: Child,
@@ -265,14 +282,19 @@ struct Asked {
 
 impl Asked {
     /// With this already typed when it starts.
-    fn start(mut command: Command, typed: &str) -> Self {
-        let terminal = openpty(None, None).unwrap();
-        command.stdin(terminal.slave.try_clone().unwrap()).stdout(terminal.slave);
-        let mut master = File::from(terminal.master);
+    fn start(command: Command, typed: &str) -> Self {
+        Self::meanwhile(command, typed, |_| {})
+    }
+
+    /// With something that happens after its start, and before its question.
+    fn meanwhile(mut command: Command, typed: &str, then: impl FnOnce(&mut File)) -> Self {
+        let (mut master, slave) = terminal();
+        command.stdin(slave.try_clone().unwrap()).stdout(slave);
         master.write_all(typed.as_bytes()).unwrap();
         let child = command.spawn().unwrap();
         // The command holds the terminal open, and its end would not be seen.
         drop(command);
+        then(&mut master);
         let mut asked = Self { child, terminal: master, shown: String::new() };
         let mut some = [0; 4096];
         while !asked.shown.contains("Do it? [y/N]") {
@@ -281,6 +303,13 @@ impl Asked {
             asked.shown += str::from_utf8(&some[..read]).unwrap();
         }
         asked
+    }
+
+    /// What it showed. It ends, and leaves no process behind.
+    fn leave(mut self) -> String {
+        let shown = std::mem::take(&mut self.shown);
+        self.answer("n\n");
+        shown
     }
 
     /// Its code, and what it says on its error output.
@@ -297,9 +326,9 @@ fn nothing_happens_without_a_yes() {
     let home = Home::new();
     let ask = || home.agora(&["connect", "claude-code"]);
     // A pipe that says yes is not the owner, even when a terminal shows the question.
-    let terminal = openpty(None, None).unwrap();
+    let (_master, slave) = terminal();
     let mut command = ask();
-    command.stdout(terminal.slave);
+    command.stdout(slave);
     let mut piped = command.spawn().unwrap();
     _ = piped.stdin.take().unwrap().write_all(b"y\n");
     let output = piped.wait_with_output().unwrap();
@@ -320,9 +349,9 @@ fn nothing_happens_without_a_yes() {
 fn a_yes_answers_a_question_that_was_seen() {
     let home = Home::new();
     // The question goes to a pipe.
-    let terminal = openpty(None, None).unwrap();
+    let (_master, slave) = terminal();
     let mut command = home.agora(&["connect", "claude-code"]);
-    command.stdin(terminal.slave);
+    command.stdin(slave);
     let mut unseen = Program::start(command);
     let lines = unseen.rest();
     assert!(!lines.iter().any(|line| line.contains("Do it?")), "it asks where nobody looks");
@@ -359,21 +388,33 @@ fn what_changes_during_the_question_stays() {
     assert_eq!(code, Some(1));
     assert!(said.contains("it changed meanwhile"), "{said}");
     assert_eq!(fs::read_to_string(manifest(&home)).unwrap(), "mine");
+
+    fs::remove_file(manifest(&home)).unwrap();
+    done(claude(&home, "connect"));
+    let disconnect = start("disconnect");
+    let other = fs::read_to_string(manifest(&home)).unwrap().replace("helper", "other");
+    fs::write(manifest(&home), &other).unwrap();
+    let (code, said) = disconnect.answer("y\n");
+    assert_eq!(code, Some(1), "it took another agent away");
+    assert!(said.contains("it changed meanwhile"), "{said}");
+    assert_eq!(fs::read_to_string(manifest(&home)).unwrap(), other);
 }
 
 /// Before the yes, the person learns who decides on each call.
 #[test]
 fn the_question_does_not_promise_another_one() {
-    let home = with_codex();
-    let shown = Asked::start(home.agora(&["connect", "claude-code"]), "").shown;
+    let home = Home::new();
+    let shown = Asked::start(home.agora(&["connect", "claude-code"]), "").leave();
     let unasked = "can then read and send messages without asking you";
     assert!(shown.contains(unasked) && shown.contains("permissions.ask"), "{shown}");
     let server = "mcp__plugin_agora_agora__*";
     assert!(shown.contains(server), "{shown}");
+    let home = with_codex();
     let mut command = home.agora(&["connect", "codex"]);
     command.env("PATH", home.path().join("bin"));
-    let shown = Asked::start(command, "").shown;
+    let shown = Asked::start(command, "").leave();
     assert!(shown.contains(unasked) && shown.contains("approvals_reviewer"), "{shown}");
+    assert!(shown.contains("before any\r\n[table]"), "a table would swallow the line: {shown}");
 }
 
 fn draft(home: &Home) -> PathBuf {
@@ -425,23 +466,26 @@ fn a_manifest_that_was_moved_keeps_its_words() {
     assert_eq!(fs::read(&mine).unwrap(), before, "the moved file was written again");
 }
 
+/// Each one answers for what it looked at first, so no other can change it until it is over.
 #[test]
-fn one_command_writes_at_a_time() {
-    let home = Home::new();
-    let inner = plugin(&home).join(".claude-plugin");
-    fs::create_dir_all(&inner).unwrap();
-    // As another `connect` does while it writes.
-    let lock = File::open(&inner).unwrap();
-    lock.lock().unwrap();
-    let said = refused(claude(&home, "connect"));
-    assert!(said.contains("another agora is changing it"), "{said}");
-    assert!(!manifest(&home).exists() && !draft(&home).exists());
-    lock.unlock().unwrap();
-    done(claude(&home, "connect"));
-    lock.lock().unwrap();
-    let said = refused(claude(&home, "disconnect"));
-    assert!(said.contains("another agora is changing it"), "{said}");
-    assert!(manifest(&home).exists());
+fn one_command_at_a_time() {
+    let home = with_codex();
+    let codex = |verb: &str| codex(&home, verb);
+    let busy = |command: Command| {
+        let said = refused(command);
+        assert!(said.contains("is not over: it may wait for its answer"), "{said}");
+    };
+    let connect = Asked::start(home.agora(&["connect", "claude-code"]), "");
+    busy(claude(&home, "connect"));
+    busy(codex("connect"));
+    assert_eq!(connect.answer("y\n").0, Some(0), "another one came between");
+    done(codex("connect"));
+
+    let disconnect = Asked::start(home.agora(&["disconnect", "claude-code"]), "");
+    busy(claude(&home, "disconnect"));
+    busy(codex("disconnect"));
+    assert_eq!(disconnect.answer("y\n").0, Some(0));
+    done(codex("disconnect"));
 }
 
 /// The words of the first version, which each later one has to know.
@@ -484,7 +528,7 @@ fn the_place_behind_a_link_is_shown() {
     let real = skills.canonicalize().unwrap().join("agora/.claude-plugin/plugin.json");
     for verb in ["connect", "disconnect"] {
         let shown = done(claude(&home, verb));
-        assert!(shown.contains(&format!("Behind a link, that is {real:?}.")), "{shown}");
+        assert!(shown.contains(&format!("\nThat is {real:?}")), "{shown}");
     }
 }
 
@@ -527,16 +571,56 @@ fn the_folder_that_claude_code_was_given() {
     command.env("CLAUDE_CONFIG_DIR", "work");
     assert!(refused(command).contains("not an absolute path"));
 
-    // It would draw another path over the one that is shown.
-    for sign in ["\r\u{1b}[2K", "\u{202e}"] {
-        let mut command = claude(&home, "connect");
-        command.env("CLAUDE_CONFIG_DIR", home.path().join(format!("a{sign}b")));
-        let said = refused(command);
-        assert!(said.contains("has a hidden sign") && !said.contains(sign), "{said:?}");
+    // The first two would draw another path over the real one. The last is a word of Persian.
+    for name in ["a\r\u{1b}[2Kb", "a\u{202e}b", "کتاب\u{200c}ها"] {
+        for verb in ["connect", "disconnect"] {
+            let mut command = claude(&home, verb);
+            command.env("CLAUDE_CONFIG_DIR", home.path().join(name));
+            let shown = done(command);
+            let escaped = format!("{name:?}");
+            assert!(shown.contains(escaped.trim_matches('"')), "{shown:?}");
+            assert!(!shown.contains(name), "a hidden sign is shown as it is: {shown:?}");
+        }
     }
-    let mut command = claude(&home, "connect");
-    command.env("CLAUDE_CONFIG_DIR", home.path().join("L'e\u{301}te\u{301} à moi"));
-    done(command);
+}
+
+/// The question names a place, and `connect` writes there.
+#[test]
+fn a_path_that_leads_nowhere_yet_is_refused() {
+    let home = Home::new();
+    fs::create_dir(home.path().join("real")).unwrap();
+    symlink("real", home.path().join("link")).unwrap();
+    symlink("nowhere", home.path().join("dead")).unwrap();
+    for folder in ["absent/../link", "dead"] {
+        let mut command = claude(&home, "connect");
+        command.env("CLAUDE_CONFIG_DIR", home.path().join(folder));
+        let said = refused(command);
+        assert!(said.contains("leads nowhere yet"), "{folder}: {said}");
+        assert!(!home.path().join("absent").exists(), "{folder}");
+        assert_eq!(tree(&home.path().join("real")), [], "{folder}");
+    }
+}
+
+/// What the person changed in the path or the agent is in the question.
+#[test]
+fn what_disconnect_takes_away_is_named() {
+    let home = Home::new();
+    done(claude(&home, "connect"));
+    let text = fs::read_to_string(manifest(&home)).unwrap();
+    fs::write(manifest(&home), text.replace(AGORA, "/opt/agora-with-proxy")).unwrap();
+    let shown = Asked::start(home.agora(&["disconnect", "claude-code"]), "").leave();
+    let named = "It connects \"helper\", with \"/opt/agora-with-proxy\"";
+    assert!(shown.contains(named), "{shown}");
+}
+
+/// The question on a screen of 24 rows.
+#[test]
+fn the_place_is_near_the_question() {
+    let home = Home::new();
+    let shown = Asked::start(home.agora(&["connect", "claude-code"]), "").leave();
+    let last: Vec<_> = shown.lines().rev().take(12).collect();
+    let path = manifest(&home);
+    assert!(last.iter().any(|line| line.contains(path.to_str().unwrap())), "{shown}");
 }
 
 /// Beside the binary, which can then have a second name without a copy.
@@ -651,6 +735,7 @@ fn an_agent_that_is_not_here_is_not_written() {
 /// Its entry is one line of JSON, in the file `entry` of the home directory.
 const CODEX: &str = r#"#!/bin/sh
 printf '%s: %s\n' "$PWD" "$*" >> "$HOME/asked"
+[ ! -e "$HOME/slow" ] || while [ ! -e "$HOME/go" ]; do /bin/sleep 0.01; done
 [ ! -e "$HOME/broken" ] || { printf 'Error: config.toml:3: expected \033[2Ka value\n' >&2; exit 1; }
 [ "$2" = get ] || [ ! -e "$HOME/locked" ] || { echo "Error: failed to write MCP servers" >&2; exit 1; }
 case "$*" in
@@ -779,6 +864,22 @@ fn what_codex_says_is_shown_without_hidden_signs() {
     fs::write(home.path().join("broken"), "").unwrap();
     let said = refused(codex(&home, "connect"));
     assert!(said.contains("expected \\u{1b}[2Ka value"), "{said:?}");
+}
+
+/// Codex takes a while to start, and the person types.
+#[test]
+fn a_yes_typed_while_codex_starts_is_not_one() {
+    let home = with_codex();
+    fs::write(home.path().join("slow"), "").unwrap();
+    let mut command = home.agora(&["connect", "codex"]);
+    command.env("PATH", home.path().join("bin"));
+    let asked = Asked::meanwhile(command, "", |terminal| {
+        until("codex", || home.path().join("asked").exists());
+        terminal.write_all(b"y\n").unwrap();
+        fs::write(home.path().join("go"), "").unwrap();
+    });
+    assert_eq!(asked.answer("n\n").0, Some(1), "what was typed before was taken for the answer");
+    assert!(!home.path().join("entry").exists());
 }
 
 /// Codex says yes, and its file did not change.

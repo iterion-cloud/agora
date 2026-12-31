@@ -12,15 +12,20 @@ An account can have [several agents](daemon.md#what-the-library-does). `connect`
 changes nothing here. A program has one agent at a time.
 
 Each command shows what it is about to do, and asks. It takes a yes that was typed after the question,
-in the terminal that shows it. Anywhere else it does nothing, unless `--yes` agrees for you.
+in a terminal. Anywhere else it does nothing, unless `--yes` agrees for you.
 
 - **A message that an agent reads goes to the provider of its model.** `connect` says so before it asks.
 - **The agent can then read and send messages without asking you.** `connect` writes no permission, but
   the program decides when it asks, and [often it does not](#who-is-asked-before-a-call).
 - **In Claude Code, what someone else wrote stays.** When the place is taken, or when what `connect`
-  wrote has changed, both commands say so, end with an error and change nothing. [Codex](#codex) shows
-  less of its file.
-- **A path with a hidden sign is refused**: the terminal would show another one.
+  wrote has changed, both commands say so, end with an error and change nothing. A file where only the
+  path of `agora` or the agent changed still passes for one of `connect`: `disconnect` names both before
+  it asks. [Codex](#codex) shows less of its file.
+- **A hidden sign in a path is shown by its code**, such as `\u{200c}`. In the path of `agora`, it is
+  refused, and so are a quote, `$`, `\` and `` ` ``: that path goes into a line of shell.
+- **One command runs at a time**, for both programs, and the one that waits for its answer counts. A
+  file that you save at the very moment when `disconnect` deletes it goes too: an editor does not wait
+  for this lock.
 - **Twice is once.** A second `connect` or `disconnect` changes nothing.
 - **The path of `agora` is kept.** It is the one found in `PATH` when it leads to this program. If you
   move `agora`, disconnect, then connect again.
@@ -29,9 +34,10 @@ in the terminal that shows it. Anywhere else it does nothing, unless `--yes` agr
 
 **Claude Code** ([permission modes](https://code.claude.com/docs/en/permission-modes)): since 2.1.283,
 a session in a terminal or in VS Code starts in the `auto` mode, unless `permissions.defaultMode` or
-another setting says otherwise. In that mode, a model checks the calls and you are not asked. The mode
-`bypassPermissions` does not ask either. To be asked before each call, add this to
-`~/.claude/settings.json`; it holds in these modes too:
+another setting says otherwise. Older versions can do so too, with the plans Pro, Max, Ultra and Team.
+In that mode, a model checks the calls and you are not asked. The mode `bypassPermissions` does not ask
+either. To be asked before each call, add this to `settings.json` in `~/.claude`, or in the folder of
+`CLAUDE_CONFIG_DIR`; it holds in these modes too:
 
 ```json
 { "permissions": { "ask": ["mcp__plugin_agora_agora__*"] } }
@@ -39,17 +45,24 @@ another setting says otherwise. In that mode, a model checks the calls and you a
 
 **Codex** (source of 0.180.0): it does not ask for `agora_inbox`, which changes nothing. For the other
 tools, a request can go to a model and not to you: that is the default with the provider of OpenAI and
-a sandbox that writes in the workspace. To be asked before each call, set this in its `config.toml`,
-with an `approval_policy` other than `never`:
+a sandbox that writes in the workspace. Other versions can have another default. To be asked before
+each call, take an `approval_policy` other than `never`, and change its `config.toml` in two places.
+
+At the top of the file, before any `[table]`. Further down, the line belongs to a table, and Codex
+ignores it:
 
 ```toml
 approvals_reviewer = "user"
+```
 
-[mcp_servers.agora]
+In the table `[mcp_servers.agora]` that `connect` made, under its line `args`:
+
+```toml
 default_tools_approval_mode = "prompt"
 ```
 
-The last line goes in the table that `connect` made. An organization can impose other rules in both.
+A tool that you allowed for good keeps its own `approval_mode`, which goes first: delete it there too.
+An organization can impose other rules in both programs.
 
 ## Claude Code
 
@@ -66,9 +79,12 @@ written. The plugin declares:
 - **the wake**: a [monitor](https://code.claude.com/docs/en/plugins/components#monitors), which runs
   `agora watch` for the whole session. Each line reaches the agent as a notification.
 
-When a link leads there, the question also shows the real place. It works for the sessions that start
-afterwards, and in an open one after `/reload-plugins`. When that would read the conversation again at
-full price, Claude Code changes nothing and asks for `/reload-plugins --force`.
+When a link or a `..` leads there, the question also shows the real place, and `connect` stops if it
+leads nowhere yet.
+
+It works for the sessions that start afterwards, and in an open one after `/reload-plugins`. When that
+would read the conversation again at full price, Claude Code changes nothing and asks for
+`/reload-plugins --force`.
 
 - **After a change of agent, start a new session.** Claude Code does not stop a monitor that runs: an
   open session would have the tools of the new agent, and still be woken for the one before.
@@ -89,8 +105,8 @@ full price, Claude Code changes nothing and asks for `/reload-plugins --force`.
 `disconnect` deletes the file and its two folders, and keeps a folder that holds something else. The
 folder `skills` stays. A session that is open keeps the tools and the monitor until it ends.
 
-An interrupted `connect` leaves no plugin, at most a `plugin.json.new` that the next one replaces. One
-that does not come from `connect`, or that was cut in its middle, stays: both commands leave it, and
+An interrupted `connect` leaves no plugin or a whole one, and at most a `plugin.json.new` that the next
+one replaces. One that does not come from `connect`, or that was cut in its middle, stays: both commands leave it, and
 `connect` names it and stops.
 
 ## Codex
