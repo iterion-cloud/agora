@@ -953,9 +953,9 @@ fn whoever_knows_a_line_that_a_restore_lost_posts_it_again() {
     let (relay, ledger, mark) = reopened(&c, &kept[..kept.len() - 1]);
     let camille = Way::new(&relay, her);
     let moved = known.moved(ledger.log().clone());
-    assert!(matches!(follow(&camille, her, &moved), Err(Error::Less)), "before the checkpoint");
+    assert!(matches!(follow(&camille, her, &moved), Err(Error::Less(_))), "before the checkpoint");
     let (ledger, mark) = closed(&c, &relay, &ledger, &mark);
-    assert!(matches!(follow(&camille, her, &moved), Err(Error::Less)));
+    assert!(matches!(follow(&camille, her, &moved), Err(Error::Less(_))));
     let (id, agent) = (&c.alice_id, &c.builder_id);
     let line = ledger.add_machine(&AwsLc, me, &c.alice, id, agent, &c.builder).unwrap();
     post(&Way::new(&relay, me), me, &mark, &line).unwrap();
@@ -984,7 +984,7 @@ fn the_device_in_charge_of_a_restore_compares_with_its_old_mark() {
     let alice = Way::new(&relay, me);
     let moved = known.moved(ledger.log().clone());
     assert!(follow(&alice, me, &mark).is_ok(), "the new mark knows nothing of before");
-    assert!(matches!(follow(&alice, me, &moved), Err(Error::Less)));
+    assert!(matches!(follow(&alice, me, &moved), Err(Error::Less(_))));
     let (ledger, mark) = again(&alice, me, (ledger, mark), &before.earlier()[1..]);
     assert!(!follow(&alice, me, &moved).unwrap().0.settled());
     let (ledger, mark) = closed(&c, &relay, &ledger, &mark);
@@ -997,7 +997,7 @@ fn the_device_in_charge_of_a_restore_compares_with_its_old_mark() {
     let shown = Mark::new(c.fingerprint(), before.log().clone());
     assert!(follow(&alice, me, &shown).unwrap().0.settled(), "open already: this is no restore");
     let moved = mark.moved(before.log().clone());
-    assert!(matches!(follow(&alice, me, &moved), Err(Error::Less)));
+    assert!(matches!(follow(&alice, me, &moved), Err(Error::Less(_))));
 }
 
 #[test]
@@ -1009,7 +1009,7 @@ fn the_holder_names_another_device_in_charge() {
     // The device of Alice is lost. The key of the organisation signs on the one of Camille.
     let camille = Way::new(&relay, her);
     let moved = known.moved(ledger.log().clone());
-    assert!(matches!(follow(&camille, her, &moved), Err(Error::Less)));
+    assert!(matches!(follow(&camille, her, &moved), Err(Error::Less(_))));
     let fresh = Mark::new(c.fingerprint(), ledger.log().clone());
     let (ledger, mark) = follow(&camille, her, &fresh).unwrap();
     let named = vec![me.clone(), her.clone()];
@@ -1021,6 +1021,21 @@ fn the_holder_names_another_device_in_charge() {
     let (ledger, mark) = post(&camille, her, &mark, &close).unwrap();
     assert!(ledger.settled());
     assert_eq!(mark.read(), known.read());
+}
+
+#[test]
+fn the_devices_of_a_person_are_shown_revoked_or_not() {
+    let c = Cast::new();
+    let (relay, ledger, mark) = started(&c);
+    let (by, id, way) = (&c.alice.id, &c.alice_id, Way::new(&relay, &c.alice.id));
+    let (ledger, mark) = post(&way, by, &mark, &alices(&c, &ledger)).unwrap();
+    let line = ledger.add_machine(&AwsLc, by, &c.alice, id, &c.builder_id, &c.builder).unwrap();
+    let (ledger, mark) = post(&way, by, &mark, &line).unwrap();
+    let out = Target::Device(c.builder.id.clone());
+    let line = ledger.revoke(&AwsLc, by, By::Device(&c.alice), out).unwrap();
+    let (ledger, _) = post(&way, by, &mark, &line).unwrap();
+    let found: BTreeSet<_> = ledger.devices(id).map(|(id, _)| id.clone()).collect();
+    assert_eq!(found, [by.clone(), c.builder.id.clone()].into());
 }
 
 /// A device that had read the directory before the relay was restored.
@@ -1037,7 +1052,12 @@ fn a_restore_that_lost_a_line_is_seen() {
         closed(&c, &relay, &ledger, &now);
         follow(&Way::new(&relay, me), me, &mark.moved(ledger.log().clone()))
     };
-    assert!(matches!(restored(&[0], &known), Err(Error::Less)));
+    let Err(Error::Less(shown)) = restored(&[0], &known) else { panic!("a line is lost") };
+    assert_eq!(shown.lines.get() + 1, known.read().lines.get());
+    let less = Error::Less(shown);
+    for words in [less.to_string(), less.french()] {
+        assert!(words.contains(&shown.digest.to_string()) && words.contains("1 li"), "{words}");
+    }
     assert_eq!(restored(&[0, 1], &known).unwrap().1.read(), known.read());
     let Err(Error::Another(shown)) = restored(&[1, 0], &known) else { panic!("another order") };
     assert_eq!(shown.lines, known.read().lines);
@@ -1070,7 +1090,7 @@ fn a_relay_that_lies_is_told_from_one_that_is_away() {
     // The next program has the mark, and nothing else.
     let kept = serde_json::to_string(&mark).unwrap();
     let kept = serde_json::from_str::<Mark>(&kept).unwrap();
-    assert!(matches!(read(&nothing, &kept), Err(Error::Less)));
+    assert!(matches!(read(&nothing, &kept), Err(Error::Less(_))));
     assert!(read(&nothing, &empty).is_ok(), "a new device cannot tell");
 
     let emptied = |_: &str, page: &mut Page| {
@@ -1164,11 +1184,12 @@ fn what_the_relay_writes_for_a_person_is_not_shown() {
     let versions = vec!["agora.relay/7".into(), says.into(), "agora.relay/7 accept".into()];
     let version = Error::Relay(Client::Version(versions)).to_string();
     assert!(version.ends_with("Version, agora.relay/7"), "{version}");
+    let empty = Ledger::new(code().0.key.fingerprint(), ids::log(&AwsLc).unwrap());
     for later in [
         refused(Refused::RateExceeded),
         refused(Refused::Draining),
         Error::Unsteady,
-        Error::Less,
+        Error::Less(empty.checkpoint()),
         Error::Unsettled,
     ] {
         assert!(later.may_pass(), "{later}");

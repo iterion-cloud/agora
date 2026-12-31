@@ -349,6 +349,18 @@ fn honest_text_is_left_alone() {
 
 /// The pages of this repository talk about keys, digests and signatures all along.
 #[test]
+fn the_plan_of_a_day_is_left_alone() {
+    for text in [
+        "Demain : 9h30 point, 10h15 pause, 10h30 atelier, 12h00 repas, 14h00 bilan.",
+        "9am standup, 10am sync, 11am demo, 12pm lunch, 2pm retro",
+        "8h30 maths A101, 9h45 anglais B204, 11h00 sport C301, 14h00 droit D402",
+        "mp3, m4a, ac3, h264, h265, matroska, vp8, vp9, av1",
+    ] {
+        assert_eq!(find(text), None, "{text}");
+    }
+}
+
+#[test]
 fn the_documentation_is_left_alone() {
     let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs");
     let mut pages = 0;

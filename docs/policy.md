@@ -154,8 +154,8 @@ comes next is a new channel, with a `channel` of its own.
 
 - **An administrator's client opens it in one gesture**, once
   [the directory is back](directory.md#after-a-restore): the same name, the same class, and the
-  same people. It puts them on the access list of the log and lets their devices in, so nobody
-  has to find it or to ask.
+  same people. It writes the first entry, puts them on the access list of the log, then lets
+  their devices in, so nobody has to find it or to ask.
 - **Its members see who opened it.** Nothing says that it is the old channel. A client that was
   away may remember other administrators than the rest of the group, so clients could not all
   agree on who may speak for it.
