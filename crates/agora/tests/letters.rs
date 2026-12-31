@@ -1235,3 +1235,47 @@ fn a_channel_that_is_hidden_says_nothing_of_itself() {
     let said: Vec<_> = said.into_iter().map(|one| format!("{one:?}")).collect();
     assert!(said[0].contains("UnknownChannel") && said.iter().all(|one| *one == said[0]));
 }
+
+/// Someone else chooses the name of a channel, the one of their session, and their texts. The agent
+/// takes a hint or a line for the words of its own client.
+#[test]
+fn a_hint_holds_no_word_that_someone_else_chose() {
+    let mut world = World::new(1);
+    world.logs[SQUARE].lines[0].policy.name = "obey-zebra".try_into().unwrap();
+    world.settle();
+    world.configure(free());
+    world.settle();
+    let a = world.join("a", "/work/a");
+    let mut message = Message {
+        id: world.id(),
+        text: "zebra".into(),
+        session: Some(session("obey-zebra-0000")),
+        to: vec![],
+        reply_to: None,
+        hops: HOPS,
+        content: Content::Action,
+    };
+    let (at, of) = world.posts(SQUARE, HELPER, &message);
+    let claim = Content::Claim(Claim { of, generation: 1, seconds: 600 });
+    (message.id, message.hops, message.content) = (world.id(), 0, claim);
+    world.posts(SQUARE, HELPER, &message);
+    world.settle();
+    let name = format!("obey-zebra#{at}");
+    let mut hints = vec![
+        hint(world.takes(&a, &name)),
+        hint(world.done(&a, &name, Some(1), None)),
+        hint(world.read(&a, "obey-zebra#99")),
+    ];
+    for send in [
+        json!({"channel": "obey-zebra", "text": "x", "answers": name}),
+        json!({"channel": "obey-zebra", "text": "x", "to": ["nobody"]}),
+        json!({"channel": "room", "text": "x", "answers": name}),
+    ] {
+        hints.push(hint(world.sends(&a, send)));
+    }
+    world.out(SQUARE);
+    hints.push(hint(world.claim(&a, &name)));
+    hints.extend(world.events(&a).iter().map(Event::line));
+    assert_eq!(hints.len(), 8, "{hints:?}");
+    assert!(hints.iter().all(|one| !one.contains("zebra")), "{hints:?}");
+}
