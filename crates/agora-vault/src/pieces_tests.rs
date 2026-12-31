@@ -1,5 +1,5 @@
 use super::*;
-use crate::tests::{fail, listed, root, steps, stop_at};
+use crate::tests::{fail, listed, meanwhile, root, steps, stop_at};
 use std::{fs, path::PathBuf, process::Command};
 
 /// What a disk answers when it is full, and when it fails.
@@ -291,8 +291,9 @@ fn what_reaches_the_disk_comes_in_order() {
     let root = root();
     steps();
     let pieces = create(&root);
-    let new = ["written", "synced", "renamed", "placed"];
-    assert_eq!(steps(), new);
+    let opened = ["held", "written", "synced", "renamed", "placed"];
+    let new = &opened[1..];
+    assert_eq!(steps(), opened);
     pieces.store(&[set("a", "1")]).unwrap();
     assert_eq!(steps(), ["appended", "stored"]);
     pieces.store(&[set("a", vec![0; 3 << 20])]).unwrap();
@@ -301,7 +302,7 @@ fn what_reaches_the_disk_comes_in_order() {
     assert_eq!(steps(), new);
     drop(pieces);
     drop(open(&root).unwrap());
-    assert_eq!(steps(), new);
+    assert_eq!(steps(), opened);
 }
 
 /// Run an ignored test on its own, under these limits of the shell.
@@ -433,8 +434,7 @@ fn a_rename_that_is_refused_changes_nothing_and_leaves_no_file() {
     assert_eq!(all(&pieces).len(), 1);
 }
 
-/// `/dev/null` cannot be synced. The code is the same on macOS, which may answer otherwise there.
-#[cfg(target_os = "linux")]
+/// `/dev/null` cannot be synced, on Linux or on macOS.
 #[test]
 fn what_cannot_be_synced_says_so() {
     let null = File::open("/dev/null").unwrap();
@@ -464,6 +464,8 @@ fn a_torn_end_is_said_until_a_change_is_stored() {
         fail(Some(("appended", ENOSPC)));
         assert!(matches!(pieces.store(&[set("alert", "1")]), Err(Error::Io(_))));
         fail(None);
+        // So is a call without any.
+        pieces.store(&[]).unwrap();
         assert_eq!(all(&pieces), states[2]);
     }
     let pieces = open(&root).unwrap();
@@ -761,4 +763,75 @@ fn several_threads_store_at_once() {
     });
     drop(pieces);
     assert_eq!(all(&open(&root).unwrap()).len(), 40);
+}
+
+/// A change in place needs no other descriptor, even when a new file is due.
+#[test]
+fn a_change_goes_in_place_when_no_descriptor_is_left() {
+    limited("ulimit -n 64", "none_left");
+}
+#[test]
+#[ignore = "a_change_goes_in_place_when_no_descriptor_is_left runs it, with a limit"]
+fn none_left() {
+    let root = root();
+    let pieces = create(&root);
+    pieces.store(&[set("large", vec![1; 3 << 20])]).unwrap();
+    let mut held = Vec::new();
+    while let Ok(file) = File::open("/dev/null") {
+        held.push(file);
+    }
+    pieces.store(&[erase("large"), set("agents", "stop")]).unwrap();
+    drop(held);
+    assert_eq!(all(&pieces)["agents"], b"stop");
+}
+
+/// A new file takes its time to find no room, and the one in place can leave meanwhile.
+#[test]
+fn no_change_goes_to_a_file_that_left_while_a_new_one_was_tried() {
+    let root = root();
+    let pieces = create(&root);
+    pieces.store(&[set("large", vec![1; 3 << 20])]).unwrap();
+    let (copy, file) = (root.join("copy"), root.join(FILE));
+    fs::copy(&file, &copy).unwrap();
+    fail(Some(("written", ENOSPC)));
+    meanwhile("written", move || fs::rename(copy, file).unwrap());
+    let said = pieces.store(&[erase("large"), set("agents", "stop")]);
+    fail(None);
+    assert!(matches!(said, Err(Error::Damaged)), "{said:?}");
+}
+
+/// The first change after an end that nobody could read may write a new file. It holds the alert.
+#[test]
+fn a_new_file_ends_what_torn_says() {
+    let root = root();
+    let pieces = create(&root);
+    pieces.store(&[set("large", vec![1; 3 << 20])]).unwrap();
+    pieces.store(&[set("agents", "stop")]).unwrap();
+    drop(pieces);
+    let mut file = bytes(&root);
+    *file.last_mut().unwrap() ^= 1;
+    write(&root, &file);
+    let pieces = open(&root).unwrap();
+    assert!(pieces.torn());
+    steps();
+    pieces.store(&[erase("large"), set("alert", "1")]).unwrap();
+    assert!(steps().contains(&"placed".to_owned()));
+    drop(pieces);
+    assert!(!open(&root).unwrap().torn());
+}
+
+/// On a full disk, only a book that lost half of its size is worth another try.
+#[test]
+fn a_full_disk_is_not_asked_again_for_little() {
+    let root = root();
+    let pieces = create(&root);
+    pieces.store(&[set("small", "1"), set("large", vec![0; 3 << 20])]).unwrap();
+    fail(Some(("written", ENOSPC)));
+    for n in 1..4 {
+        pieces.store(&[set("large", vec![n; 3 << 20])]).unwrap();
+    }
+    steps();
+    pieces.store(&[erase("small")]).unwrap();
+    fail(None);
+    assert_eq!(steps(), ["appended", "stored"]);
 }
