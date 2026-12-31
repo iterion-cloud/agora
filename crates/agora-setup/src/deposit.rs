@@ -71,13 +71,40 @@ impl Deposit {
         read(payload.as_bytes()).map_err(|_| Error::Deposit)
     }
 
-    fn device(&self) -> &DeviceId {
+    pub(crate) fn device(&self) -> &DeviceId {
         let (Self::Person { device, .. } | Self::Machine { device, .. }) = self;
         device
     }
 
+    /// See `Opened::add_machine`.
+    pub(crate) fn add_machine(
+        &self,
+        ledger: &Ledger,
+        by: &PersonDevice,
+        person: &PersonId,
+        agent: &AgentId,
+    ) -> Result<Append, Error> {
+        let Self::Machine { device, key: day } = self else {
+            return Err(Error::Person);
+        };
+        let day = key(day)?;
+        let statement = Statement::Agent {
+            agent: agent.clone(),
+            person: person.clone(),
+            device: device.clone(),
+            key: day.fingerprint(),
+        };
+        let line = Line { statement, by: vec![Signer::Device(by.id.clone())] };
+        let line = ledger.post(&AwsLc, &by.id, &line, &[&day], &[By::Device(by)]);
+        line.map_err(|why| Error::unsigned(ledger, why))
+    }
+
     /// `host` is the person who invites.
-    fn entered(&self, ledger: &Ledger, host: &PersonId) -> Result<Option<Entered>, Error> {
+    pub(crate) fn entered(
+        &self,
+        ledger: &Ledger,
+        host: &PersonId,
+    ) -> Result<Option<Entered>, Error> {
         let last = EntryNumber::try_from(ledger.position().number.get()).ok();
         let Some(found) = last.and_then(|last| ledger.enrolled(self.device(), last)) else {
             return Ok(None);
@@ -291,18 +318,6 @@ impl Opened {
         person: &PersonId,
         agent: &AgentId,
     ) -> Result<Append, Error> {
-        let Deposit::Machine { device, key: day } = &self.deposit else {
-            return Err(Error::Person);
-        };
-        let day = key(day)?;
-        let statement = Statement::Agent {
-            agent: agent.clone(),
-            person: person.clone(),
-            device: device.clone(),
-            key: day.fingerprint(),
-        };
-        let line = Line { statement, by: vec![Signer::Device(by.id.clone())] };
-        let line = ledger.post(&AwsLc, &by.id, &line, &[&day], &[By::Device(by)]);
-        line.map_err(|why| Error::unsigned(ledger, why))
+        self.deposit.add_machine(ledger, by, person, agent)
     }
 }
