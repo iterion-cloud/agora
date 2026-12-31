@@ -4,7 +4,7 @@ mod world;
 
 use agora::{
     book::{CHANNELS, KNOWN, MET, PROJECTS, Unreadable},
-    room::Order,
+    room::{Order, Standing},
     server::{Caller, Fault},
 };
 use agora_contract::{
@@ -984,8 +984,8 @@ fn an_identifier_that_is_used_again_names_one_message_for_everyone() {
     }
 }
 
-/// Two questions have the same identifier, 2,000 entries apart. The agent answers the second one, and
-/// its owner has to see that one.
+/// Two questions have the same identifier, 2,000 entries apart. The agent answers the first one while
+/// its home is away, then the second one. Its owner has to see which one each answer is for.
 #[test]
 fn a_draft_names_the_entry_that_its_agent_read() {
     let mut world = World::running(careful());
@@ -999,24 +999,37 @@ fn a_draft_names_the_entry_that_its_agent_read() {
         hops: 0,
         content: Content::Question,
     };
-    let first = world.posts(ROOM, OTHER, &ask("is it ready?")).0;
+    let answers = |text: &str, at: u64| {
+        let at = format!("room#{at}");
+        json!({"channel": "room", "text": text, "answers": at})
+    };
+    let (first, name) = world.posts(ROOM, OTHER, &ask("is it ready?"));
+    world.settle();
+    let home = world.logs[HOME].id.clone();
+    world.act(|book, given| book.stands(&home, &Standing::Away, given)).unwrap();
+    world.keepers[HOME].is_paused = true;
+    world.sends(&a, answers("it is", first)).unwrap();
     while world.logs[ROOM].tip() < first + TAKEN {
         world.put(ROOM, Put::Nothing);
     }
-    let (second, name) = world.posts(ROOM, OTHER, &ask("may I delete it?"));
+    let second = world.posts(ROOM, OTHER, &ask("may I delete it?")).0;
     world.settle();
-    let answers = format!("room#{second}");
-    world.sends(&a, json!({"channel": "room", "text": "yes", "answers": answers})).unwrap();
+    world.sends(&a, answers("no", second)).unwrap();
     world.send(&a, ROOM, "hello").unwrap();
+    let keeper = &mut world.keepers[HOME];
+    (keeper.is_paused, keeper.stirred) = (false, true);
     world.settle();
     let said = |(_, draft, _): (u64, Message, Vec<u8>)| {
         let Content::Draft(body) = draft.content else { panic!() };
         (draft.text, draft.reply_to, body.answers)
     };
     let drafts: Vec<_> = world.drafts().into_iter().map(said).collect();
-    let [answer, note] = &drafts[..] else { panic!("{drafts:?}") };
-    assert_eq!(*answer, ("yes".into(), Some(name), Some(entry(second))));
-    assert_eq!(*note, ("hello".into(), None, None));
+    let want = [
+        (String::from("it is"), Some(name.clone()), Some(entry(first))),
+        (String::from("no"), Some(name), Some(entry(second))),
+        (String::from("hello"), None, None),
+    ];
+    assert_eq!(drafts, want);
 }
 
 /// This device left a channel, that took the place of another one since.

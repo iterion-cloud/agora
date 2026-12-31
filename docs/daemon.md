@@ -213,6 +213,8 @@ The caller of `Daemon::open` gives:
   channel. A stop that is refused holds on this machine all the same, and is tried again at the next
   start.
 - A draft that the home does not show yet comes back if its question is not the same any more.
+- **A draft gives the entry that the agent answered**, kept with the text from its call: by the time that
+  the draft is written, [another message can have the same `id`](home.md#a-draft).
 - A text is known by its number, `draft`, from the call that wrote it to its end. A note that was
   taken back can still come in the log: the text is then sent, whatever became of it since. If the
   owner was asked meanwhile and approved, readers can see it twice, since a draft has an `id` of its
