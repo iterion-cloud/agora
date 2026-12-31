@@ -12,7 +12,7 @@ use agora_contract::{
     config::Project,
     harness::{self, Asked, Done, Error, Event, Held, Join, Letter, Outcome, Read},
     ids::{LogId, PersonId, RequestId, Session},
-    message::{Claim, Content, HOPS, Message, Receipt, Reference, Scope, State},
+    message::{Claim, Content, HOPS, Identity, Message, Receipt, Reference, Scope, State},
     policy::Class,
 };
 use serde_json::{Value, json};
@@ -601,6 +601,57 @@ fn a_message_for_another_machine_never_wakes_here() {
         world.settle();
         assert_eq!((wakes(&mut world, &a), waits(&mut world, &a).len()), (vec![], 1));
     }
+}
+
+/// The other machine can leave the channel, and its sessions with it.
+#[test]
+fn a_message_for_a_machine_that_left_wakes_here() {
+    let there = session("other-0000");
+    for is_gone in [false, true] {
+        for ends_a_work in [false, true] {
+            let mut world = World::running(careful());
+            let a = world.join("a", "/work/a");
+            let for_them = vec![to(HELPER, None)];
+            let (_, of) = world.says(ROOM, TWIN, Content::Action, "review it", for_them);
+            if is_gone {
+                world.leaves(ROOM, TWIN);
+            }
+            let at = match ends_a_work {
+                true => world.says(ROOM, HELPER, receipt(&of, State::Done), "Two remarks.", vec![]),
+                false => {
+                    let names = vec![to(ME, Some(&there))];
+                    world.says(ROOM, HELPER, Content::Action, "do it there", names)
+                }
+            };
+            world.settle();
+            let name = format!("room#{}", at.0);
+            let woken = if is_gone { vec![name.clone()] } else { vec![] };
+            assert_eq!(wakes(&mut world, &a), woken, "{is_gone} {ends_a_work}");
+            assert_eq!(waits(&mut world, &a), [name]);
+        }
+    }
+}
+
+/// An agent can get the 4 last characters wrong.
+#[test]
+fn a_session_of_this_agent_that_nobody_has_cannot_be_named() {
+    let mut world = World::running(free());
+    let [a, b] = ["a", "b"].map(|one| world.join(one, &format!("/work/{one}")));
+    let Identity::Agent(me) = identity(ME) else { panic!() };
+    let names = |world: &mut World, to: &str| {
+        let send = json!({"channel": "room", "text": "take over", "to": [format!("{me}:{to}")]});
+        let sent = world.sends(&b, send).map(|_| ());
+        world.settle();
+        sent
+    };
+    // The other machine knows whether this one is there.
+    assert!(names(&mut world, "other-0000").is_ok());
+    world.leaves(ROOM, TWIN);
+    world.settle();
+    assert_eq!(error(names(&mut world, "other-0000")), Error::UnknownAddress);
+    assert_eq!(wakes(&mut world, &a), [""; 0]);
+    assert!(names(&mut world, a.as_str()).is_ok());
+    assert_eq!(wakes(&mut world, &a).len(), 1);
 }
 
 /// Anyone can write the file of a project in a branch, or break it.

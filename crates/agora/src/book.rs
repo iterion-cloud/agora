@@ -640,7 +640,7 @@ impl Book {
                 !one.ours && *one.author() == me && one.session.as_ref() == Some(session)
             })
         };
-        let elsewhere = to.is_empty() && others.iter().any(is_there);
+        let elsewhere = to.is_empty() && self.has_twin(log) && others.iter().any(is_there);
         let letter = Letter {
             message: channel.name(number),
             kind,
@@ -656,6 +656,12 @@ impl Book {
         let wakes = wakes && !elsewhere;
         let came = Arrived { at, letter, signed, to, by, elsewhere, wakes, prefer };
         self.mail.arrive(came, given.now);
+    }
+
+    /// Whether another machine of this agent is in this channel too.
+    fn has_twin(&self, log: &LogId) -> bool {
+        let me = self.myself();
+        self.channels[log].members.iter().filter(|(_, owner)| identity(owner) == me).count() > 1
     }
 
     fn whose(&self, author: &Identity) -> Whose {
@@ -1126,8 +1132,15 @@ impl Book {
         let rules = self.rules(given);
         let members = self.channels[log].members.iter();
         let there: BTreeSet<_> = members.map(|(_, owner)| identity(owner)).collect();
+        let (me, has_twin) = (self.myself(), self.has_twin(log));
         let one = |name: &Party| {
             let (one, session) = rules.who(name, &there)?;
+            // Nobody would hear of a session of this agent that no machine has. Another machine
+            // knows its own.
+            let is_there = |session: &Session| has_twin || self.speakers.contains_key(session);
+            if one == me && !session.as_ref().is_none_or(is_there) {
+                return None;
+            }
             Some(Self::address_of(&one, session.as_ref()))
         };
         let found =

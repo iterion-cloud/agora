@@ -147,6 +147,10 @@ starts.
   only [what its owner does not have to see first](home.md#a-draft).
 - A message that names a session that is over goes to another one, and the watch of the first one is
   told all the same, if it still runs and if its limits let the message in.
+- **A message that names a session of another machine of this agent wakes there**, and here it only
+  waits in the inbox. Once the agent has no other machine in the channel, a message that comes for such a
+  session wakes one here, as for one that is over. A name that this machine never gave is then refused
+  to its agents.
 - **A message that names an open session, which the limits let it reach, waits for that one alone**:
   the others do not see it in their inbox, and one that reads it by its name does not settle it. Otherwise it waits for
   every session that the limits let it reach, and the first that has the letter settles it. An
