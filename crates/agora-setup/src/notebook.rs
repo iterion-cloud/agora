@@ -34,6 +34,8 @@ use zeroize::Zeroizing;
 pub const GESTURE: u64 = 600;
 /// What the gestures under way may take once they are done. The largest vault is 1 MiB.
 const ROOM: usize = 900 * 1024;
+/// What they may take on top, so that a full notebook lets a longer text be confirmed.
+const LONGER: usize = 64 * 1024;
 /// More than the keys and the signatures of one gesture take.
 const SIGNED: usize = 64 * 1024;
 /// What a message holds beside the configuration that it carries: its names, and a line of text.
@@ -46,7 +48,8 @@ pub type GestureId = RequestId;
 pub type Lang = Topic;
 
 /// What a person confirms: what it is, and the text that they read about it. What is no `Goal` is
-/// a list of `Fields` with a name of its own: a `Goal` is JSON, so none is ever taken for another.
+/// a list of `Fields` with a name of its own. It starts with a length, and what `Notebook::digest`
+/// gives for a `Goal` starts with letters or digits: none is ever taken for another.
 pub fn shown(goal: &[u8], text: &str) -> Digest {
     sha384(&Fields::new("agora.gesture/0").bytes(goal).bytes(text.as_bytes()).done()).into()
 }
@@ -78,9 +81,9 @@ pub enum Goal {
 }
 
 impl Goal {
-    /// What the person confirms: this goal, and the text that they read about it.
-    pub fn digest(&self, text: &str) -> Digest {
-        shown(&serde_json::to_vec(self).expect("a goal is JSON"), text)
+    /// It ends with the settings that an agent follows.
+    fn is_for_agent(&self) -> bool {
+        matches!(self, Self::Agent { .. } | Self::Settings { .. })
     }
 
     fn steps(&self, machine: Option<&DeviceId>) -> Vec<Step> {
@@ -185,9 +188,11 @@ pub trait World {
     /// same as long as what it says is the same: a date, never "3 minutes ago". No step of the
     /// gesture changes it.
     ///
-    /// - For an agent that has its home, it says what the agent does and since when: stopped or
-    ///   not, with which settings. Each stop and each configuration changes it.
-    /// - For `Found`, it says when someone else opened this directory first.
+    /// - For an agent that has its home, it says the last of these, and when: settings that took
+    ///   effect, or a stop. A second stop changes it too. Until one of them comes, it is the same
+    ///   as before the agent had a home.
+    /// - For `Found`, it says when the directory holds anything else than this organisation:
+    ///   someone else was here, or an older sheet was.
     fn text(&self, goal: &Goal, lang: &Lang) -> String;
     /// The public keys of the machine of the agent of that name: the same ones each time, until the
     /// directory has revoked them, and new ones then. The token is there too, for the account that
@@ -198,15 +203,16 @@ pub trait World {
     fn directory(&self) -> Result<Ledger, Next<Self::Why>>;
     /// Sends this line by `enrol::post`, and answers the directory that has it.
     fn post(&self, line: &Append) -> Result<Ledger, Next<Self::Why>>;
-    /// A log for a channel of that class. The same request gives the same log. A log that another
-    /// request made is refused: the relay chooses it, and can give one that this device has.
+    /// A log for a channel of that class. The same request gives the same log. The relay chooses
+    /// it, and can lie: a log that this device has already is refused, whoever made it, unless this
+    /// same request did.
     fn make(&self, request: &RequestId, class: Class) -> Result<LogId, Next<Self::Why>>;
     /// Yes once this log follows this policy, also under another signature, or one that took its
     /// place.
     fn open(&self, log: &LogId, policy: &[u8]) -> Result<(), Next<Self::Why>>;
-    /// Lets these devices in, all at once, and names those who are not in yet. A device is in once
-    /// it has its welcome. Whoever this request let in is not named again, also when they were
-    /// taken out since.
+    /// Lets these devices in, by as few changes as the relay takes, and names those who are not in
+    /// yet. A device is in once it has its welcome. Whoever came in since this request first asked
+    /// is not named again, whoever let them in, also when they were taken out since.
     fn invite(
         &self,
         log: &LogId,
@@ -250,7 +256,7 @@ pub enum Error {
     Random(Drawn),
     /// No such gesture is under way.
     Unknown,
-    /// The text is not the one that the person confirmed.
+    /// The text is not the one that the person confirmed, or it was shown before a stop.
     Changed,
     /// This gesture is under way for the same thing.
     UnderWay(GestureId),
@@ -267,7 +273,7 @@ impl fmt::Display for Error {
             Self::Random(why) => return why.fmt(f),
             Self::Format => "this is not a notebook that this version reads",
             Self::Unknown => "this gesture is not under way",
-            Self::Changed => "the text has changed: read it again",
+            Self::Changed => "something has changed since: read the text again",
             Self::UnderWay(_) => "the same gesture is under way",
             Self::Full => "too many gestures are under way: end or forget one first",
             Self::Configuration => "no agent would follow this configuration, or it is too large",
@@ -285,7 +291,7 @@ impl Error {
             Self::Random(why) => format!("aucun numéro n'a été tiré : {why}"),
             Self::Format => "ce n'est pas un carnet que cette version sait lire".into(),
             Self::Unknown => "ce geste n'est pas en cours".into(),
-            Self::Changed => "le texte a changé : relis-le".into(),
+            Self::Changed => "quelque chose a changé depuis : relis le texte".into(),
             Self::UnderWay(_) => "le même geste est déjà en cours".into(),
             Self::Full => "trop de gestes sont en cours : termines-en ou oublies-en un".into(),
             Self::Configuration => {
@@ -328,9 +334,10 @@ pub struct Gesture {
     id: GestureId,
     goal: Goal,
     lang: Lang,
-    /// What the person confirmed, and when the program showed it to them.
+    /// What the person confirmed, and when the program showed it to them. No time when they have
+    /// to confirm again.
     text: String,
-    shown: Number,
+    shown: Option<Number>,
     /// One for each step.
     pages: Vec<Page>,
 }
@@ -414,14 +421,14 @@ fn write(gestures: &[Gesture]) -> Vec<u8> {
 
 /// Whatever starts has the room to end: nothing that a gesture signs is refused for its size. Its
 /// room comes from its goal and its text alone, so it stays the same while the pages fill.
-fn fits(gestures: Vec<Gesture>) -> Result<Vec<Gesture>, Error> {
+fn fits(gestures: Vec<Gesture>, most: usize) -> Result<Vec<Gesture>, Error> {
     let room = |g: &Gesture| {
         // A channel signs one policy, and can wait for a guest for days.
         let signed = if matches!(g.goal, Goal::Channel { .. }) { SIGNED / 4 } else { SIGNED };
         3 * write(&[Gesture { pages: vec![], ..g.clone() }]).len() + signed
     };
     let room: usize = gestures.iter().map(room).sum();
-    if room > ROOM { Err(Error::Full) } else { Ok(gestures) }
+    if room > most { Err(Error::Full) } else { Ok(gestures) }
 }
 
 /// Why a step does not end now.
@@ -450,6 +457,8 @@ pub struct Notebook<S> {
     shelf: S,
     me: DeviceId,
     gestures: Vec<Gesture>,
+    /// Another one each time that the notebook opens, and after each stop.
+    round: RequestId,
 }
 
 impl<S: Shelf> Notebook<S> {
@@ -466,12 +475,20 @@ impl<S: Shelf> Notebook<S> {
             }
             None => vec![],
         };
-        Ok(Self { shelf, me, gestures })
+        let round = ids::request(&AwsLc).map_err(Error::Random)?;
+        Ok(Self { shelf, me, gestures, round })
     }
 
     /// The oldest first.
     pub fn gestures(&self) -> &[Gesture] {
         &self.gestures
+    }
+
+    /// What the person confirms: this goal, and the text that they read about it. It counts until
+    /// `ask_again`, or until the notebook is opened again: then the text has to be shown again.
+    pub fn digest(&self, goal: &Goal, text: &str) -> Digest {
+        let goal = serde_json::to_vec(goal).expect("a goal is JSON");
+        shown(&[self.round.as_str().as_bytes(), &goal].concat(), text)
     }
 
     /// The person confirmed this goal, with the text that has this digest and that this program
@@ -485,7 +502,7 @@ impl<S: Shelf> Notebook<S> {
         shown: Number,
     ) -> Result<GestureId, Error> {
         let text = world.text(&goal, &lang);
-        if goal.digest(&text) != *confirmed {
+        if self.digest(&goal, &text) != *confirmed {
             return Err(Error::Changed);
         }
         let same = |g: &&Gesture| match (&g.goal, &goal) {
@@ -498,15 +515,17 @@ impl<S: Shelf> Notebook<S> {
         if let Some(gesture) = self.gestures.iter().find(same) {
             return Err(Error::UnderWay(gesture.id.clone()));
         }
-        if let Goal::Agent { .. } | Goal::Settings { .. } = goal {
+        if goal.is_for_agent() {
             let agent = ids::agent(&AwsLc).map_err(Error::Random)?;
-            let after = Position { number: Number::default(), digest: *confirmed };
+            // The longest number: the home may have many entries by the time this is signed.
+            let number = Number::try_from(Number::MAX).expect("a number");
+            let after = Position { number, digest: *confirmed };
             goal.active(agent, self.me.clone(), after).ok_or(Error::Configuration)?;
         }
         let id = ids::request(&AwsLc).map_err(Error::Random)?;
         let pages = vec![Page::default(); goal.steps(None).len()];
-        let new = Gesture { id: id.clone(), goal, lang, text, shown, pages };
-        let gestures = fits([&self.gestures[..], &[new]].concat())?;
+        let new = Gesture { id: id.clone(), goal, lang, text, shown: Some(shown), pages };
+        let gestures = fits([&self.gestures[..], &[new]].concat(), ROOM)?;
         self.save(gestures)?;
         Ok(id)
     }
@@ -522,13 +541,44 @@ impl<S: Shelf> Notebook<S> {
     ) -> Result<(), Error> {
         let at = self.find(id)?;
         let text = world.text(&self.gestures[at].goal, &self.gestures[at].lang);
-        if self.gestures[at].goal.digest(&text) != *confirmed {
+        if self.digest(&self.gestures[at].goal, &text) != *confirmed {
             return Err(Error::Changed);
         }
         let mut gestures = self.gestures.clone();
-        gestures[at].text = text;
-        gestures[at].shown = shown;
-        self.save(fits(gestures)?)
+        let gesture = &mut gestures[at];
+        // Settings that were signed before a stop, or after another text, are not what the person
+        // confirms now, even when they took effect.
+        if gesture.goal.is_for_agent() && (gesture.shown.is_none() || gesture.text != text) {
+            *gesture.pages.last_mut().expect("the settings come last") = Page::default();
+        }
+        gesture.text = text;
+        gesture.shown = Some(shown);
+        self.save(fits(gestures, ROOM + LONGER)?)
+    }
+
+    /// Has the person confirm again all that is under way for this agent, or for every agent. Until
+    /// then `go` sends nothing for it, whatever its step. What was shown before counts for nothing.
+    ///
+    /// **Call it before a stop is sent.** After a cut between the two, the person confirms for
+    /// nothing. The other way round, an agent that is being added would start after the stop: it
+    /// has no home yet, so nothing else keeps a trace of it. When this fails, stop all the same,
+    /// and call it again once the notebook is opened again.
+    pub fn ask_again(&mut self, agent: Option<&AgentId>) -> Result<(), Error> {
+        self.round = named(self.round.as_str().as_bytes(), "round");
+        let mut is_under_way = false;
+        for gesture in &mut self.gestures {
+            // Until its line is answered, a gesture does not know which agent it adds.
+            let is_other = agent.is_some_and(|it| gesture.agent().is_some_and(|one| one != it));
+            if gesture.goal.is_for_agent() && !is_other {
+                gesture.shown = None;
+                is_under_way = true;
+            }
+        }
+        // In memory first: it holds while this program runs, even when the disk is full.
+        if is_under_way {
+            self.shelf.write(&write(&self.gestures)).map_err(Error::Vault)?;
+        }
+        Ok(())
     }
 
     /// Lets go of a gesture, and gives it back: its steps say what was done, and what may still be.
@@ -549,6 +599,9 @@ impl<S: Shelf> Notebook<S> {
         now: Number,
     ) -> Result<Next<W::Why>, Error> {
         let at = self.find(id)?;
+        if self.gestures[at].shown.is_none() {
+            return Ok(Next::Confirm);
+        }
         for rank in 0..self.gestures[at].pages.len() {
             if self.gestures[at].pages[rank].answer.is_some() {
                 continue;
@@ -567,7 +620,7 @@ impl<S: Shelf> Notebook<S> {
         self.gestures.iter().position(|g| g.id == *id).ok_or(Error::Unknown)
     }
 
-    /// What is in memory is never ahead of the disk.
+    /// What is in memory is never ahead of the disk, but for `ask_again`.
     fn save(&mut self, gestures: Vec<Gesture>) -> Result<(), Error> {
         self.shelf.write(&write(&gestures)).map_err(Error::Vault)?;
         self.gestures = gestures;
@@ -599,7 +652,7 @@ impl<S: Shelf> Notebook<S> {
         }
         let hand = hand.filter(|hand| hand.id == self.me).ok_or(Next::Unlock)?;
         // A clock that went back tells nothing of the time that went by.
-        let age = now.get().checked_sub(gesture.shown.get());
+        let age = gesture.shown.and_then(|shown| now.get().checked_sub(shown.get()));
         if age.is_none_or(|age| age > GESTURE)
             || world.text(&gesture.goal, &gesture.lang) != gesture.text
         {
@@ -663,11 +716,20 @@ impl<S: Shelf> Notebook<S> {
                 Answer::Agent(self.agent(at, &ledger)?.ok_or(Next::Later)?)
             }
             (Step::Line, Goal::Found { lines }) => {
-                match world.directory() {
+                let ledger = match world.directory() {
                     Err(Next::Later) => return Err(Next::Later.into()),
-                    // A gesture that was forgotten left the first line there, and nobody in.
-                    Ok(l) if rank == 0 && l.settled() && l.position().number.get() == 1 => {}
-                    _ => _ = world.post(&lines[rank])?,
+                    read => read.ok(),
+                };
+                // Both lines were signed before the click: nothing else compares the text. Once the
+                // first one has left, nothing comes between them.
+                if rank == 0 && world.text(&gesture.goal, &gesture.lang) != gesture.text {
+                    return Err(Next::Confirm.into());
+                }
+                // A gesture that was forgotten left the first line there, and nobody in. Any
+                // member can write there what counts for nothing.
+                let nobody_in = |l: &Ledger| l.settled() && l.checkpoint().lines.get() == 0;
+                if rank > 0 || !ledger.as_ref().is_some_and(nobody_in) {
+                    world.post(&lines[rank])?;
                 }
                 Answer::Yes
             }
@@ -748,9 +810,12 @@ impl<S: Shelf> Notebook<S> {
                 came.iter().for_each(|rank| gesture.pages[*rank].answer = Some(Answer::Yes));
             })?;
         }
-        // Whoever can still come in is told before whoever cannot.
-        let next = missing.into_iter().map(|(_, next)| next);
-        let next = next.min_by_key(|next| matches!(next, Next::Refused(_)));
+        // First what someone has to do, then what comes by itself, then what never will.
+        let next = missing.into_iter().map(|(_, next)| next).min_by_key(|next| match next {
+            Next::Later => 1,
+            Next::Refused(_) => 2,
+            _ => 0,
+        });
         next.map_or(Ok(()), |next| Err(next.into()))
     }
 }
