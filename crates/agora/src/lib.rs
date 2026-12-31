@@ -3,6 +3,7 @@
 //! of the daemon that holds the keys: a keeper for each channel, and what surrounds them.
 //! See `docs/daemon.md` and `docs/harness.md`.
 
+pub mod connect;
 #[cfg(feature = "daemon")]
 pub mod follow;
 #[cfg(feature = "daemon")]
@@ -17,5 +18,6 @@ pub mod server;
 pub mod up;
 pub mod watch;
 mod wire;
+pub mod yaml;
 
 pub use wire::FORMAT;

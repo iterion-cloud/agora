@@ -1,0 +1,53 @@
+name: Go relay
+
+on:
+  pull_request:
+    paths:
+      - 'relay/**'
+      - 'crates/agora-contract/**'
+      - 'docs/relay.md'
+      - '.github/workflows/relay.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'relay/**'
+      - 'crates/agora-contract/**'
+      - 'docs/relay.md'
+      - '.github/workflows/relay.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  relay:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: relay
+    env:
+      GOWORK: 'off'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version: '1.26.x'
+          cache: false
+      - name: Check formatting and module isolation
+        run: |
+          unformatted="$(gofmt -l .)"
+          test -z "$unformatted"
+          go mod tidy -diff
+          go list -deps -test ./... > "$RUNNER_TEMP/relay-deps"
+          if grep -Eq '^github\.com/iterion-cloud/iterion(/|$)' "$RUNNER_TEMP/relay-deps"; then
+            echo "Production and test packages must be independent of Iterion"
+            exit 1
+          fi
+          go mod edit -json | jq -e '(.Replace // []) | length == 0'
+          go vet ./...
+      - name: Run both stores and check the contract vectors
+        run: go test -count=1 -race ./...
+      - name: Compile the Windows journal implementation
+        run: GOOS=windows GOARCH=amd64 go test -c -o "$RUNNER_TEMP/relay.test.exe" .

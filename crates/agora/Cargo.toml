@@ -1,6 +1,6 @@
 [package]
 name = "agora"
-description = "What a program that runs an agent starts: `agora mcp` and `agora watch`, and their link with the daemon."
+description = "What a program that runs an agent starts: `agora mcp` and `agora watch`, what connects them to it, and their link with the daemon."
 edition.workspace = true
 # The one of `sysinfo`.
 rust-version = "1.95"
@@ -32,8 +32,10 @@ agora-vault = { path = "../agora-vault", optional = true }
 # `ureq` writes the token at the level `trace`: this takes that level out of the program.
 log = { version = "0.4", features = ["max_level_debug"], optional = true }
 # Who is at the other end of a socket, without unsafe code here.
-nix = { version = "0.31", default-features = false, features = ["poll", "process", "signal", "socket", "user"] }
+nix = { version = "0.31", default-features = false, features = ["poll", "process", "signal", "socket", "term", "user"] }
 openmls_traits = { workspace = true, optional = true }
+# The YAML of the owner's file, as events that know their line.
+saphyr-parser = "0.5"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 
