@@ -3,7 +3,7 @@
 #![allow(dead_code, reason = "each test file takes its part")]
 pub mod whole;
 use crate::{
-    common::{Grown, clock},
+    common::{self, Grown, clock},
     crowd::Crowd,
     pair::{Dice, Link, Pair, lie::Lie, pair, root},
 };
@@ -16,9 +16,9 @@ use agora_awslc::AwsLc;
 use agora_client::{Arrival, Arrivals, Client, Error, Transport};
 use agora_contract::{
     ids::{DeviceId, Digest, LogId, RequestId},
-    relay::{Kind, Page, Position, Progress},
+    relay::{Append, Entry, Kind, Page, Position, Progress},
 };
-use agora_core::{group::Identity, keys::Machine};
+use agora_core::{directory::Ledger, group::Identity, keys::Machine};
 use openmls_traits::random::OpenMlsRand;
 use std::{
     cell::{Cell, RefCell},
@@ -649,6 +649,23 @@ impl<'a> Player<'a> {
     }
 }
 
+/// The directory with that many lines more, that nobody has posted.
+pub fn ghost(g: &Grown, more: u64) -> Ledger {
+    let mut ledger = g.reader(&g.admin.id);
+    for _ in 0..more {
+        let Append { request, kind, cites, payload } = ledger.blank(&AwsLc).unwrap();
+        let number = common::at(cites.number.get() + 1);
+        let (time, device) = (1u8.into(), g.admin.id.clone());
+        let entry = Entry { number, time, device, request, kind, cites, payload };
+        assert!(ledger.read(&entry, &AwsLc).is_err(), "it counts for nothing");
+    }
+    ledger
+}
+/// How many lines of the directory this device posted.
+pub fn lines(g: &Grown, device: &DeviceId) -> usize {
+    let all = g.world.page(&g.admin.id, &g.log, 0).unwrap();
+    all.iter().filter(|line| line.device == *device).count()
+}
 /// A channel of Alice and Bob, whose homes these are.
 pub fn homes(crowd: &Crowd) -> [Home; 2] {
     let Pair { log, chain, a, first, b, second } = pair(&crowd.g);

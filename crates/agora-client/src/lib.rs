@@ -26,10 +26,12 @@ use std::{
 };
 use store::Store;
 mod arrivals;
+mod blank;
 mod enter;
 mod invite;
 mod store;
 pub use arrivals::Arrivals;
+pub use blank::{holds, post_blank};
 pub use enter::{Arrival, Look, twice};
 
 #[derive(Debug)]
@@ -260,6 +262,10 @@ struct State {
     ahead: BTreeSet<DeviceId>,
     /// The host said that nothing more is to be done here.
     ended: bool,
+    /// The line to post in the directory before the host goes past this entry.
+    blank: Option<(Entry, Append)>,
+    /// How far the directory went each time that the host went past an entry.
+    passed: Vec<Point>,
     /// Who let this device in, until the host says that it knows.
     let_in: Option<DeviceId>,
     inbox: VecDeque<Fetched>,
@@ -306,6 +312,7 @@ impl State {
     }
     fn advance(&mut self, entry: &Entry) -> Result<(), Error> {
         self.settled = self.after(entry)?;
+        self.blank = None;
         let here = self.settled.number;
         if entry.kind == Kind::Change {
             // The relay takes no older note from here on.
@@ -416,6 +423,8 @@ impl Client {
             dropped: vec![],
             ahead: BTreeSet::new(),
             ended: false,
+            blank: None,
+            passed: vec![],
             let_in,
             inbox: VecDeque::new(),
             invitations: Invitations::default(),
@@ -1009,17 +1018,47 @@ impl Client {
     pub fn oldest(&self) -> Result<Option<Entry>, Error> {
         Ok(self.store.read()?.inbox.pop_front().map(|held| held.entry))
     }
+    /// The line to post in the directory before `skip`, when this entry, the oldest one fetched,
+    /// cites a line that is not there: its author may have that line ready. It is drawn after the
+    /// entry came, then kept, so that a crash does not make two of them.
+    pub fn blank(&mut self, number: EntryNumber, ledger: &Ledger) -> Result<Append, Error> {
+        let mut state = self.store.read()?;
+        let head = state.inbox.front().filter(|held| held.twice && held.entry.number == number);
+        let entry = head.ok_or(Error::NotWaiting)?.entry.clone();
+        if let Some((_, line)) = state.blank.as_ref().filter(|(of, _)| *of == entry) {
+            return Ok(line.clone());
+        }
+        let line = ledger.blank(&AwsLc).map_err(|_| Error::Random)?;
+        state.blank = Some((entry, line.clone()));
+        self.store.commit(&state)?;
+        Ok(line)
+    }
+    /// Forget that line, once the entry has another answer: it answers whether there was one.
+    pub fn drop_blank(&mut self) -> Result<bool, Error> {
+        let mut state = self.store.read()?;
+        let had = state.blank.take().is_some();
+        if had {
+            self.store.commit(&state)?;
+        }
+        Ok(had)
+    }
+    /// How far the directory went each time that `skip_in` went past an entry. When one of these
+    /// points was false, this device may be alone in its group: it has to come in again.
+    pub fn passed(&self) -> Result<Vec<Point>, Error> {
+        Ok(self.store.read()?.passed)
+    }
     /// Go past the oldest entry fetched without judging it. For the owner to decide:
     /// it is final, and a change that others apply cuts this device off. The relay
     /// must have given that entry twice.
     pub fn skip(&mut self, number: EntryNumber) -> Result<(), Error> {
-        self.skip_in(number, |_, _| Ok(()))
+        self.skip_in(number, None, |_, _| Ok(()))
     }
     /// The same, with a word of the host before it is stored. An entry that cannot be passed
-    /// gives none.
+    /// gives none. `by` is how far the directory went: `passed` gives it back.
     pub fn skip_in(
         &mut self,
         number: EntryNumber,
+        by: Option<Point>,
         handle: impl FnOnce(&Entry, Position) -> Result<(), Error>,
     ) -> Result<(), Error> {
         let mut state = self.store.read()?;
@@ -1037,6 +1076,7 @@ impl Client {
         }
         handle(&entry, state.after(&entry)?)?;
         state.advance(&entry)?;
+        state.passed.extend(by);
         self.store.commit(&state)
     }
 }

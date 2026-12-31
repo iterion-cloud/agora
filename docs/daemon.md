@@ -179,6 +179,12 @@ badly. The rest is told at once.
   show, or `Skip` an entry. See
   [the client](client.md#reading). **The words say what the entry is, and what is lost by going past it.**
   It is judged once more first: when what stopped it is mended, it is read and not passed.
+- **An entry, or a welcome, that cites a line that the directory does not have is not passed at once.** Its
+  author can have that line ready. The daemon first posts an empty line in the directory, and reads up to
+  it: the line that is awaited can then come no more. When the entry then cites another directory than the
+  one of this device, it stays, and the owner is asked again. After a crash, the same decision goes on
+  with the same line. When the owner approves another directory later, a channel where an entry was passed
+  by the former one is `Over`.
 - **When two directories exist, or the relay shows less of it, a channel goes on being read and nothing
   leaves.** The words give the line and the digest of both: the one that this device read, and the one
   that the channel, or the entry that stops it, goes by, or else the one where the pages of the relay end.

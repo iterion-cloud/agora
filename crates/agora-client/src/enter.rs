@@ -30,6 +30,9 @@ pub(crate) struct Door {
     /// A welcome was refused, and no other one has let this device in since.
     #[serde(default)]
     pub(crate) refused: bool,
+    /// The line to post in the directory before the host goes past this entry.
+    #[serde(default)]
+    blank: Option<(EntryNumber, Append)>,
 }
 
 /// What comes next for this device in a log.
@@ -273,7 +276,7 @@ impl Arrivals {
                         }
                         let after = welcome.number.into();
                         let came_in = Some((at, by.clone()));
-                        let door = Door { ask: None, after, came_in, refused: false };
+                        let door = Door { ask: None, after, came_in, refused: false, blank: None };
                         state.doors.insert(log.clone(), door);
                         self.commit(&mut state)?;
                         return Ok(Arrival::In { client: client.into(), by });
@@ -292,6 +295,35 @@ impl Arrivals {
         }
         self.refuse(log, welcome.number, by, why)
     }
+    /// As `Client::drop_blank`.
+    pub fn drop_blank(&mut self, log: &LogId) -> Result<bool, Error> {
+        let mut state = self.store.read()?;
+        let had = state.doors.get_mut(log).is_some_and(|door| door.blank.take().is_some());
+        if had {
+            self.commit(&mut state)?;
+        }
+        Ok(had)
+    }
+    /// As `Client::blank`, before `skip`, when `Unjudged` says `Directory(Ahead)`.
+    pub fn blank(
+        &mut self,
+        log: &LogId,
+        number: EntryNumber,
+        ledger: &Ledger,
+    ) -> Result<Append, Error> {
+        if number.get() != self.looked(log).get() + 1 {
+            return Err(Error::NotWaiting);
+        }
+        let mut state = self.store.read()?;
+        let door = state.doors.entry(log.clone()).or_default();
+        if let Some((_, line)) = door.blank.as_ref().filter(|(of, _)| *of == number) {
+            return Ok(line.clone());
+        }
+        let line = ledger.blank(&AwsLc).map_err(|_| Error::Random)?;
+        door.blank = Some((number, line.clone()));
+        self.commit(&mut state)?;
+        Ok(line)
+    }
     /// Go past a welcome that stays `Unjudged`. For the owner to decide: if it was a good
     /// one, this device is in the group and cannot read, until a member removes it and
     /// invites it again.
@@ -303,7 +335,8 @@ impl Arrivals {
     }
     fn pass(&mut self, log: &LogId, number: EntryNumber) -> Result<(), Error> {
         let mut state = self.store.read()?;
-        state.doors.entry(log.clone()).or_default().after = number.into();
+        let door = state.doors.entry(log.clone()).or_default();
+        (door.after, door.blank) = (number.into(), None);
         self.commit(&mut state)
     }
     /// The members have this device in their group, and it cannot read there.

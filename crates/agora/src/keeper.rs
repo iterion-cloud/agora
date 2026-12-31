@@ -6,11 +6,11 @@ use crate::{
     room::{self, By, Came, Desk, Order, Room, Standing, What, Words},
 };
 use agora_awslc::AwsLc;
-use agora_client::{Client, Dropped, Error, Read, Transport, logs};
+use agora_client::{Client, Dropped, Error, Read, Transport, holds, logs};
 use agora_contract::{
     frame::Point,
     ids::{DeviceId, EntryNumber, LogId, Number, RequestId},
-    relay::{Code, Entry, Kind, Position, Progress},
+    relay::{Append, Code, Entry, Kind, Position, Progress},
 };
 use agora_core::{
     directory::{Ledger, Sight},
@@ -163,6 +163,12 @@ const FALSE: Two = (
     "this device went by a false directory in this channel: it has to be removed there, and \
      invited again. What it wrote there meanwhile may have been read by nobody, even if it was sent",
     "cet appareil a suivi un faux annuaire dans ce canal : il faut l'en retirer, puis le réinviter. Ce qu'il y a écrit entre-temps n'a peut-être été lu par personne, même envoyé",
+);
+/// What a decision to go past such an entry does first.
+pub(crate) const LATER: Two = (
+    ". That line can still come. So this device first posts an empty line in the directory, that \
+     takes its place, then judges the entry again",
+    ". Cette ligne peut encore venir. Cet appareil poste donc d'abord une ligne vide dans l'annuaire, qui prend sa place, puis il rejuge l'entrée",
 );
 const LEFT: Two = (
     "a device that this one let in reads nothing: an administrator has to take it out, \
@@ -352,8 +358,23 @@ impl<'a> Keeper<'a> {
             Decision::Skip(number) => {
                 // The owner may answer hours later: what stopped it may be mended.
                 let mut ledger = self.follow.read(t).map_err(of_follow)?;
-                match self.consume(t, desk, &mut ledger) {
-                    Ok(()) | Err(Halt::NoSuchLine | Halt::Client(Error::Stopped(_))) => (),
+                let mut judged = self.consume(t, desk, &mut ledger);
+                if let Err(Halt::NoSuchLine) = judged {
+                    // Its author may have that line ready, and post it once this device is past.
+                    let client = self.client.as_mut().ok_or(Error::Reopen)?;
+                    let line = client.blank(number, &ledger)?;
+                    ledger = post_blank(t, self.follow, &self.machine.id, &line)?;
+                    judged = self.consume(t, desk, &mut ledger);
+                }
+                match judged {
+                    Ok(()) | Err(Halt::NoSuchLine) => (),
+                    Err(Halt::Client(why @ Error::Stopped(_))) => {
+                        // The owner decided about a line that was not there. Which directory is
+                        // right is another question.
+                        if self.client.as_mut().ok_or(Error::Reopen)?.drop_blank()? {
+                            return Err(why);
+                        }
+                    }
                     Err(Halt::Client(why)) => return Err(why),
                     Err(Halt::Directory(why)) => return Err(of_follow(why)),
                     Err(_) => return Err(Error::NotWaiting),
@@ -367,7 +388,8 @@ impl<'a> Keeper<'a> {
                 let members = members?;
                 let room = Room { log: &self.place.log, policy: &policy, members: &members };
                 // The numbers of the desk have no gap.
-                client.skip_in(number, |entry, here| {
+                let by = Snapshot::last(&ledger)?.point();
+                client.skip_in(number, Some(by), |entry, here| {
                     Ok(desk.came(room, came(entry, here, What::Nothing))?)
                 })
             }
@@ -448,6 +470,11 @@ impl<'a> Keeper<'a> {
         if ledger.revoked(&self.machine.id).is_some() {
             // Another member takes it out. What comes meanwhile is not for it.
             return Err(group::Error::Revoked.into());
+        }
+        if client.passed()?.into_iter().any(|point| self.follow.disowns(point)) {
+            // No error of the client tells it: this device may be alone since then.
+            let mine = ledger.position().digest;
+            return Err(group::Error::Directory(Sight::Another { mine }).into());
         }
         let Self { machine, place: Place { log, .. }, .. } = self;
         let client = self.client.as_mut().ok_or(Error::Reopen)?;
@@ -598,11 +625,18 @@ impl<'a> Keeper<'a> {
             match step {
                 Ok(Some(())) => (),
                 Ok(None) => return Ok(()),
-                Err(Error::Group(group::Error::Directory(Sight::Ahead | Sight::There))) => {
+                Err(Error::Group(group::Error::Directory(
+                    sight @ (Sight::Ahead | Sight::There),
+                ))) => {
                     let before = ledger.position();
                     *ledger = self.follow.read(t)?;
                     if ledger.position() == before {
-                        return Err(Halt::NoSuchLine);
+                        // One that was restored has the line, and does not count yet.
+                        return Err(if sight == Sight::Ahead {
+                            Halt::NoSuchLine
+                        } else {
+                            Error::Group(group::Error::Directory(sight)).into()
+                        });
                     }
                 }
                 Err(other) => return Err(other.into()),
@@ -819,11 +853,12 @@ impl<'a> Keeper<'a> {
         }
     }
 
-    /// This channel went by a directory, and its owner approved another one. The keepers share
-    /// it: the one of now decides, not the one of this turn.
+    /// This channel went by a directory, or its owner let an entry pass by it, and they approved
+    /// another one. The keepers share it: the one of now decides, not the one of this turn.
     fn went_astray(&self) -> bool {
-        let point = self.client.as_ref().and_then(|client| client.directory().ok());
-        point.is_some_and(|point| self.follow.denies(point))
+        let Some(client) = &self.client else { return false };
+        client.directory().is_ok_and(|point| self.follow.denies(point))
+            || client.passed().is_ok_and(|all| all.iter().any(|one| self.follow.disowns(*one)))
     }
 
     /// The last words on this channel. What was written there by a false directory has to be found
@@ -884,6 +919,9 @@ impl<'a> Keeper<'a> {
                 &format!(" (entrée {n}, {} de l'appareil {by}). La passer : {}", what.1, risk.1),
             );
         }
+        if let Halt::NoSuchLine = halt {
+            why = why.and(LATER.0, LATER.1);
+        }
         let shut_in = |g: &Group| {
             Snapshot::last(&ledger)
                 .is_ok_and(|at| g.check_members(at) == Err(group::Error::Revoked))
@@ -933,7 +971,20 @@ fn at_risk(kind: Kind) -> (Two, Two) {
     }
 }
 
-fn of_follow(why: follow::Error) -> Error {
+/// Post this line in the directory, and read it as far as this very line: the relay has then shown
+/// all that came before.
+pub(crate) fn post_blank(
+    t: &impl Transport,
+    follow: &Follow,
+    device: &DeviceId,
+    line: &Append,
+) -> Result<Arc<Ledger>, Error> {
+    let log = follow.ledger().log().clone();
+    let entry = agora_client::post_blank(t, device, &log, line)?;
+    let ledger = follow.read(t).map_err(of_follow)?;
+    if holds(&ledger, &entry) { Ok(ledger) } else { Err(of_follow(follow::Error::Less)) }
+}
+pub(crate) fn of_follow(why: follow::Error) -> Error {
     match why {
         follow::Error::Relay(why) => why,
         follow::Error::Store(why) => why.into(),
