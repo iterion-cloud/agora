@@ -41,6 +41,10 @@ impl Group {
     pub(super) fn active(&self) -> Result<(), Error> {
         if self.inner.is_active() { Ok(()) } else { Err(Error::Removed) }
     }
+    /// Whether no change took this very device out.
+    pub fn is_in(&self) -> bool {
+        self.inner.is_active()
+    }
     pub(super) fn has(&self, id: &DeviceId) -> bool {
         let id = id.as_str().as_bytes();
         self.inner.members().any(|m| m.credential.serialized_content() == id)
