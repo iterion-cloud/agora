@@ -643,6 +643,8 @@ fn a_stop_anywhere_changes_nothing() {
             }
             let lines = town.ledger.borrow().position().number.get() - before;
             let made = town.channels.borrow().len();
+            // A piece that is signed again is one request more.
+            assert_eq!(town.requests.borrow().len(), [2, 2, 0][which], "{which}, {left}");
             match which {
                 0 => {
                     assert_eq!((lines, made), (2, 0));

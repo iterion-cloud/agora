@@ -202,7 +202,7 @@ pub trait World {
     /// request made is refused: the relay chooses it, and can give one that this device has.
     fn make(&self, request: &RequestId, class: Class) -> Result<LogId, Next<Self::Why>>;
     /// Yes once this log follows this policy, also under another signature, or one that took its
-    /// place. The first entry of the log is there before anyone else has access.
+    /// place.
     fn open(&self, log: &LogId, policy: &[u8]) -> Result<(), Next<Self::Why>>;
     /// Lets these devices in, all at once, and names those who are not in yet. A device is in once
     /// it has its welcome. Whoever this request let in is not named again, also when they were
