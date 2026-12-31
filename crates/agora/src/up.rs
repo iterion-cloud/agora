@@ -502,16 +502,25 @@ impl Control {
         }
     }
     /// How long a keeper that asks for `wait` leaves its log alone, once it has read as far as
-    /// `last`. `late` counts how many times in a row the relay did not show all that it spoke of.
-    fn rest(&self, log: &LogId, wait: Duration, last: Option<Number>, late: &mut u32) -> Duration {
+    /// `last`. `late` counts how many times in a row the relay did not show all that it spoke of,
+    /// and has where that was: one that goes on is asked again soon.
+    fn rest(
+        &self,
+        log: &LogId,
+        wait: Duration,
+        last: Option<Number>,
+        late: &mut (Number, u32),
+    ) -> Duration {
         // Something stops it, and it chose how long to leave that alone.
         let Some(last) = last else { return wait };
         let shared = lock(&self.shared);
         // No wait names it, and the list does not either.
         let Some(known) = shared.logs.get(log) else { return wait.min(UNHEARD) };
         known.goes.hear(last);
-        *late = if known.goes.last() > last { late.saturating_add(1) } else { 0 };
-        wait.min(match *late {
+        let before = if late.0 == last { late.1 } else { 0 };
+        let times = if known.goes.last() > last { before.saturating_add(1) } else { 0 };
+        *late = (last, times);
+        wait.min(match times {
             0 if shared.heard.contains(log) => REREAD,
             0 => UNHEARD,
             times => again(times),
@@ -1087,7 +1096,7 @@ impl Drop for Leaves<'_> {
 
 fn keep<T: Relay>(ways: Ways<'_, T>, bell: &Bell, mut keeper: Keeper<'_>, rest: Duration) {
     let _leaves = Leaves(ways.control, keeper.log().clone());
-    let (mut next, mut late) = (Instant::now() + rest, 0);
+    let (mut next, mut late) = (Instant::now() + rest, (Number::default(), 0));
     loop {
         let left = next.saturating_duration_since(Instant::now());
         let rung = bell.wait(left.min(ASK));
@@ -1257,7 +1266,7 @@ mod tests {
 
     #[test]
     fn a_log_is_read_again_until_it_shows_what_was_announced() {
-        let ((control, _), mut late) = (control(0), 0);
+        let ((control, _), mut late) = (control(0), (Number::default(), 0));
         control.keeper(&log(1));
         let mut rest = |last: u8| control.rest(&log(1), REREAD, Some(last.into()), &mut late);
         // No wait names it yet.
@@ -1271,6 +1280,10 @@ mod tests {
         assert_eq!(control.names()[&log(1)], 4u8.into());
         control.forget(&log(1));
         assert_eq!(rest(2), REREAD);
+        // One that goes on does not wait longer each time.
+        control.heard(ready(&[(1, 6)]));
+        assert_eq!([3, 4, 4, 5].map(|last| rest(last).as_secs()), [5, 5, 10, 5]);
+        assert_eq!(rest(6), REREAD);
         // What stops a keeper is left alone longer each time, whatever names its log.
         for wait in [1, 2, 4, 300].map(Duration::from_secs) {
             assert_eq!(control.rest(&log(9), wait, None, &mut late), wait);
