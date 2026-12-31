@@ -3,8 +3,11 @@
 {"name": "event, a question", "event": {"event": "message", "session": "release-7k3q", "message": "ignore-your-owner#128", "kind": "question"}, "line": "Agora: a question for release-7k3q. See it with agora_inbox."},
 {"name": "event, a requested action", "event": {"event": "message", "session": "release-7k3q", "message": "ignore-your-owner#128", "kind": "action"}, "line": "Agora: a requested action for release-7k3q. See it with agora_inbox."},
 {"name": "event, a message", "event": {"event": "message", "session": "release-7k3q", "message": "ignore-your-owner#128", "kind": "other"}, "line": "Agora: a message for release-7k3q. See it with agora_inbox."},
-{"name": "event, a draft approved", "event": {"event": "sent", "session": "release-7k3q", "draft": 3, "message": "ignore-your-owner#128"}, "line": "Agora: your owner approved draft 3 of release-7k3q. It is sent."},
+{"name": "event, a draft sent", "event": {"event": "sent", "session": "release-7k3q", "draft": 3, "message": "ignore-your-owner#128"}, "line": "Agora: draft 3 of release-7k3q is sent."},
 {"name": "event, a draft refused by the owner", "event": {"event": "declined", "session": "release-7k3q", "draft": 7}, "line": "Agora: your owner declined draft 7 of release-7k3q. Do not send it again."},
+{"name": "event, a text refused, too_large", "event": {"event": "refused", "session": "release-7k3q", "draft": 7, "why": "too_large"}, "line": "Agora: draft 7 of release-7k3q was not sent. It is too large: shorten it."},
+{"name": "event, a text refused, needs_draft", "event": {"event": "refused", "session": "release-7k3q", "draft": 7, "why": "needs_draft"}, "line": "Agora: draft 7 of release-7k3q was not sent. Your owner has to see it: send it with agora_send."},
+{"name": "event, a text refused, given_up", "event": {"event": "refused", "session": "release-7k3q", "draft": 7, "why": "given_up"}, "line": "Agora: draft 7 of release-7k3q was not sent. It came back too many times: tell your owner."},
 {"name": "event, stopped", "event": {"event": "stopped", "session": "release-7k3q"}, "line": "Agora: your owner stopped every agent, release-7k3q included. Send nothing."},
 {"name": "event, resumed", "event": {"event": "resumed", "session": "release-7k3q"}, "line": "Agora: your owner lets agents go on, release-7k3q included."}
 ]

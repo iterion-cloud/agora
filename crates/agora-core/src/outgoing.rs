@@ -198,9 +198,10 @@ pub enum Verdict {
     /// It leaves.
     Go,
     /// The owner sees it first. The body goes in the home, in a message that takes
-    /// everything else from the one to send, but for an `id` of its own. `there`
+    /// everything else from the one to send, but for an `id` of its own. The client alone
+    /// knows the draft that it `replaces`. `there`
     /// stays on this machine, beside the draft.
-    Hold { body: Draft, there: There },
+    Hold { body: Box<Draft>, there: There },
     /// It does not leave, and nobody is asked.
     Refused(Refused),
 }
@@ -439,7 +440,13 @@ impl Here<'_> {
             None => self.sources.0.keys().cloned().collect(),
         };
         Verdict::Hold {
-            body: Draft { channel: self.channel.clone(), kind, why, sources },
+            body: Box::new(Draft {
+                channel: self.channel.clone(),
+                kind,
+                why,
+                sources,
+                replaces: None,
+            }),
             there: There {
                 channel: self.channel.clone(),
                 people: present,
@@ -456,9 +463,9 @@ impl Here<'_> {
             limits.channels.as_ref().is_some_and(|each| !each.as_slice().contains(self.label));
         let hops = limits.hops.or(base.hops).map(u16::from);
         let most = limits.per_hour.or(base.per_hour).map(u16::from);
-        // A time that is ahead of this clock counts: it is not an hour old.
+        // A clock can be set back: a time far ahead of it is no better known than an old one.
         let recent =
-            self.wrote.iter().filter(|at| self.now.get().saturating_sub(at.get()) < HOUR).count();
+            self.wrote.iter().filter(|at| self.now.get().abs_diff(at.get()) < HOUR).count();
         [
             (self.home.stopped(), Refused::Stopped),
             (elsewhere, Refused::Channel),

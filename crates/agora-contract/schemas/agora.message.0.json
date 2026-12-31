@@ -172,7 +172,8 @@
           "minItems": 1,
           "uniqueItems": true
         },
-        "sources": { "type": "array", "items": { "$ref": "#/$defs/Id" }, "maxItems": 256, "uniqueItems": true }
+        "sources": { "type": "array", "items": { "$ref": "#/$defs/Id" }, "maxItems": 256, "uniqueItems": true },
+        "replaces": { "$ref": "#/$defs/Id" }
       },
       "if": { "properties": { "why": { "contains": { "const": "wider_audience" } } } },
       "then": { "required": ["sources"], "properties": { "sources": { "minItems": 1 } } },

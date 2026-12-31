@@ -32,6 +32,8 @@ pub(super) struct House {
     digests: BTreeMap<u64, Digest>,
     /// The agent was stopped on this machine, and the log has not shown it yet.
     pub halt: Option<MessageId>,
+    /// The relay will never take this stop: the owner sees it here.
+    pub is_mute: bool,
 }
 
 impl House {
@@ -40,6 +42,7 @@ impl House {
             home: Home::new(me.agent.clone(), me.owner.clone(), at),
             digests: [(at.get(), digest)].into(),
             halt: None,
+            is_mute: false,
         }
     }
 
@@ -94,17 +97,23 @@ impl Book {
         self.home().is_none_or(|(_, _, house)| house.is_stopped())
     }
 
-    /// The owner stops the agent on this machine. Nothing leaves from now on, and the others
-    /// hear of it through the home. Without a home, the agent is stopped already, and starts
-    /// only with a configuration.
+    /// The owner stops the agent on this machine. Nothing leaves from now on, and the others hear
+    /// of it through the home. Without a home, the next one hears of it. No file is read here: a
+    /// disk that does not answer holds no stop back.
     pub fn halt(&mut self, given: &Given) {
-        for (log, channel) in &mut self.channels {
+        let open = self.channels.iter_mut().filter(|(_, channel)| !channel.is_over());
+        let mut has_home = false;
+        for (log, channel) in open {
             if let Some(house) = &mut channel.house {
                 house.halt.get_or_insert_with(|| given.id());
                 self.stirred.insert(log.clone());
+                has_home = true;
             }
         }
-        self.settle(given);
+        if !has_home {
+            self.halt.get_or_insert_with(|| given.id());
+        }
+        self.decide(given.now);
     }
 
     pub(super) fn stop(id: &MessageId) -> Message {
@@ -152,6 +161,8 @@ impl Book {
                 let home = self.home().expect("it was found").2.home.clone();
                 let item = self.items.get_mut(&n).expect("it was found");
                 let Stage::Asks { bytes, there, door, .. } = &item.stage else { return };
+                // Nobody signs the time of an entry: a day starts now at the latest.
+                let time = time.min(super::number(given.now));
                 let read = (approval, time);
                 let device = Some(by.enrolled);
                 if Approved::read(&home, read, device, bytes.as_bytes(), holds).is_err() {
@@ -210,6 +221,11 @@ impl Book {
                 }
             };
             if starts_again {
+                if self.door.as_ref().map(|door| &door.log)
+                    != decided.door.as_ref().map(|door| &door.log)
+                {
+                    item.shown = None;
+                }
                 item.stage = Stage::Ready;
             }
         }

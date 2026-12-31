@@ -161,7 +161,8 @@ The caller of `Daemon::open` gives:
 - **`Machine`**: the clock, fresh random bytes, the check of a signature, whether a folder is in
   another one, and the project of a folder. **A `.agora.yaml` that cannot be read is an error**, and
   never an absent file: nothing is read, sent or claimed from there until it is mended, and what
-  waits from there waits.
+  waits from there waits. The files are read before the lock is taken, so a disk that does not answer
+  delays only the calls that need it, and never `agora stop`.
 - **`stir`**, which wakes the keeper of a channel.
 
 ### What leaves, and when
@@ -170,19 +171,31 @@ The caller of `Daemon::open` gives:
   call that is refused at once writes nothing. After that, a text that a limit holds waits, `queued`,
   until the limit changes or an hour has passed.
 - **Nothing leaves before the home is read to its end**, then each channel that the project of the
-  session has read. After a start, every channel has to be read again.
+  session has read. After a start, every channel has to be read again, one that was paused included.
+- **A channel whose keeper said nothing for three minutes counts as not read**, by the clock of the
+  machine and in both directions: it slept, or this keeper is gone. What needs this channel waits
+  until it is read to its end.
 - **What the keeper has encrypted is judged again before it leaves**, and only what may not leave any
   more comes back. The rest stays as it is, however often the daemon starts: a note that is encrypted
   again leaves a gap in what the others read. Of the notes in hand, the limit for an hour takes back
   the last ones first.
 - **The keeper waits as long as nobody knows whether a note in hand may leave**: until the home, and
   the channels that its project read, are read to their end. Until then nothing leaves for this channel,
-  not even a change of its group. Without a note in hand, the keeper never waits. When the home is
+  not even a change of its group. Without a note in hand, the keeper never waits. It asks once more for
+  each note just before it sends it. When the home is
   paused or over, the notes come back at once: their texts wait here, and each is encrypted once more
   when the home is read.
 - **A text is judged with what its project had read when it was written.** What is read later asks
   nothing about it, but the class of a channel counts as it is now. An introduction is judged with
   what the project had read when it was encrypted, since a session can say a new role at any time.
+- **A contact is made when the log shows the text**, and until then only for what this channel sends
+  after it. A text that comes back was written to nobody.
+- **`per_hour` counts what waits as if it left now**, and what the log shows of the other machines of
+  the agent.
+- **A text that the relay refuses for good is over**, and so is one that came back more than 20 times:
+  each time, the others miss a note. Its session hears `refused`, and its owner sees it with the
+  channel. A stop that is refused holds on this machine all the same, and is tried again at the next
+  start.
 - A draft that the home does not show yet comes back if its question is not the same any more.
 - A text is known by its number, `draft`, from the call that wrote it to its end. A note that was
   taken back can still come in the log: the text is then sent, whatever became of it since. If the
@@ -199,6 +212,7 @@ The caller of `Daemon::open` gives:
   channel one entry per member and per message. `refused` needs an `id`, and a message that is refused
   has none that can be trusted.
 - An `agora_done` with a `text` that the owner would have to see is refused: a draft cannot carry it.
+  When someone comes in after the call, the session hears `refused`, and sends the text with `agora_send`.
 - **A claim is answered once the log shows who has the work.** After 20 seconds, it is taken back and
   the call fails. One that comes in the log all the same holds until its time is over.
 - `agora_send` and `agora_done` wait up to 5 seconds for the log, and not at all when the relay is
@@ -218,7 +232,9 @@ its owner. One that names only others is not in its inbox, and can still be answ
 | Channels followed at once | 256 | One that is over, and that no text waits for, is forgotten. If none is, the next one is not entered. A home always is |
 | Messages of a channel that can be answered or claimed, and whose holder is known | The last 2,000 | `unknown_message` |
 | Groups of a channel, to know who had access to a message | 32 | The two oldest count as one, with the people who were in both |
-| Notes that were taken back, for one channel | 64 | If one still comes, its text can be sent twice |
+| Notes that the keeper has in hand, for one channel | 100 | The others wait here until these are in the log |
+| Notes that were taken back, for one channel | 64 | If one still comes, its text can be sent twice. So can the last one that was written before a crash |
+| Texts that will never leave, shown to the owner for one channel | 16 | The oldest is not shown any more |
 | People and agents told apart | 20,000 | The next ones are called by their whole identifier |
 | Projects that read something | 1,000 | `not_allowed`, and only the owner can have one forgotten |
 | What a project had read, for its texts that wait | One copy for those written between two letters | It goes with the last of them |
@@ -251,6 +267,9 @@ reads another `format` says which one it speaks, and the program has to be start
 - **A program of the same account can go around it**: start `agora mcp` in another folder, give
   another `--program` or `--agent`, or speak on the socket itself. See
   [what a configuration does not do](config.md#what-this-does-not-do).
+- **The book is written whole at each change**, under the lock. With ten channels of 2,000 messages
+  that is about 7 MB for each entry that is read, and more with what waits. Every other call waits
+  meanwhile, `agora stop` included.
 - A program that changes folder after it started `agora mcp` is still known by the first one.
 - On macOS, the account and the folder come from other calls of the system. That code compiles,
   and has not run yet.

@@ -6,7 +6,7 @@ use super::world::*;
 use agora::server::Fault;
 use agora_contract::{
     claims::{Claims, Holder},
-    harness::{Error, Held, Outcome},
+    harness::{Error, Held, Outcome, Unsent},
     ids::{LogId, MessageId, PersonId, Session},
     message::{Address, Claim, Content, Message, Receipt, Reference, Scope, State},
     policy::{Class, Writers},
@@ -27,10 +27,15 @@ struct Wants {
     /// Nothing may be sent in the room.
     never: bool,
     per_hour: usize,
+    /// The role of a session is hidden.
+    hides: bool,
 }
 impl Wants {
-    const FREE: Self = Self { asks: false, always: false, never: false, per_hour: 3600 };
-    const ALL: [Self; 5] = [
+    const FREE: Self =
+        Self { asks: false, always: false, never: false, per_hour: 3600, hides: false };
+    const ALL: [Self; 7] = [
+        Self { hides: true, ..Self::FREE },
+        Self { hides: true, asks: true, ..Self::FREE },
         Self::FREE,
         Self { asks: true, ..Self::FREE },
         Self { asks: true, per_hour: 3, ..Self::FREE },
@@ -42,10 +47,19 @@ impl Wants {
         let ask = if self.asks { &ask[..] } else { &[] };
         let send = if self.always { "ask" } else { "freely" };
         let room = if self.never { json!({"send": "never"}) } else { json!({}) };
-        json!({"preset": "autonomous", "limits": {
+        json!({"preset": "autonomous", "show": {"role": !self.hides}, "limits": {
             "default": {"ask": ask, "send": send, "per_hour": self.per_hour},
             "channels": {"room": room}}})
     }
+}
+
+/// What the `.agora.yaml` of a project says, when there is one.
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+enum Project {
+    #[default]
+    None,
+    Ask,
+    Never,
 }
 
 /// What a session gave to send.
@@ -72,6 +86,8 @@ struct Asked {
     channel: usize,
     /// How far the channel of the message was read when the draft was written, at the latest.
     seen: u64,
+    /// What it asks about.
+    text: String,
     /// The time of the approval that counts, and how far it goes.
     approved: Option<(u64, Scope)>,
     /// The last decision of the home when it was written.
@@ -107,10 +123,14 @@ struct Pages {
     /// The channels that are read to their end since the last start, or since the last time
     /// that the relay was away.
     fresh: BTreeSet<usize>,
+    projects: [Project; 2],
+    /// Those that were paused, and not asked about since.
+    paused: BTreeSet<usize>,
     /// Those that this device is in, as far as the book knows.
     open: BTreeSet<usize>,
     /// What the keepers have in hand, by the channel and the identifier of the message.
-    hands: BTreeSet<(usize, MessageId)>,
+    /// The first one leaves first.
+    hands: Vec<(usize, Message)>,
     /// How much was read when each introduction was written.
     introduced: BTreeMap<MessageId, usize>,
     /// The sessions whose introduction did not leave.
@@ -199,7 +219,72 @@ impl Story {
             }
             self.home(at, &line);
         }
+        self.counts(c, at, &line);
         self.look();
+    }
+
+    /// What the log shows of this agent makes its contacts, and fills its hour.
+    fn counts(&mut self, c: usize, at: u64, line: &Line) {
+        let (author, bytes) = match &line.put {
+            Put::Note(author, bytes) => (*author, bytes),
+            Put::Mine(_, bytes) => (ME, bytes),
+            _ => return,
+        };
+        if author != ME && author != TWIN {
+            return;
+        }
+        let message = Message::read(bytes, &identity(author)).unwrap();
+        if author == ME {
+            self.pages.hands.retain(|(channel, one)| *channel != c || one.id != message.id);
+        }
+        let mut before = self.world.logs[c].messages().into_iter();
+        if before.any(|(n, _, one)| n < at && one.id == message.id) {
+            return;
+        }
+        let is_text = author == ME && self.is_text(&message)
+            || matches!(message.content, Content::Note | Content::Question | Content::Action);
+        let now = self.world.now();
+        if author == ME && is_text {
+            self.writes_to(c, &message);
+        }
+        if is_text || matches!(message.content, Content::Claim(_)) {
+            let (name, time) = match author {
+                ME => (self.name(&message), now),
+                _ => (message.id.to_string(), line.time.min(now)),
+            };
+            self.pages.left.insert((c, name), time);
+        }
+    }
+
+    /// Whether it holds words that a session gave, and is no draft of them.
+    fn is_text(&self, message: &Message) -> bool {
+        !matches!(message.content, Content::Draft(_))
+            && self.pages.texts.contains_key(&message.text)
+    }
+    fn writes_to(&mut self, c: usize, message: &Message) {
+        let to = self.readers(c, message);
+        self.pages.contacts.extend(to);
+        self.pages.wrote_in.insert(c);
+    }
+    fn readers(&self, c: usize, message: &Message) -> People {
+        let to = &self.pages.texts[&message.text].to;
+        if to.is_empty() { people(self.line(c)) } else { to.iter().cloned().collect() }
+    }
+    /// The channels and the people that the agent wrote to before this text: in the log, or in
+    /// what the keeper of this channel sends first.
+    fn before_it(&self, c: usize, name: &str) -> (BTreeSet<usize>, People) {
+        let (mut channels, mut contacts) =
+            (self.pages.wrote_in.clone(), self.pages.contacts.clone());
+        for (_, one) in self.pages.hands.iter().filter(|(channel, _)| *channel == c) {
+            if one.text == name && !matches!(one.content, Content::Draft(_)) {
+                break;
+            }
+            if self.is_text(one) {
+                channels.insert(c);
+                contacts.extend(self.readers(c, one));
+            }
+        }
+        (channels, contacts)
     }
 
     fn home(&mut self, at: u64, line: &Line) {
@@ -226,12 +311,14 @@ impl Story {
                 }
             }
             Content::Approval(approval) if self.is_closed() => {
+                // A day starts now at the latest.
+                let time = line.time.min(self.world.now());
                 let is_signed = message.text == "Yes.";
                 if let Some(asked) = self.pages.asked.get_mut(&approval.of.id)
                     && !asked.is_answered
                     && is_signed
                 {
-                    (asked.is_answered, asked.approved) = (true, Some((line.time, approval.scope)));
+                    (asked.is_answered, asked.approved) = (true, Some((time, approval.scope)));
                 }
             }
             Content::Decline(decline) if self.is_closed() => {
@@ -262,9 +349,14 @@ impl Story {
         });
         wider.map(|(_, channel, ..)| *channel).collect()
     }
-    fn reasons(&self, text: &Text) -> BTreeSet<Held> {
+    fn reasons(&self, name: &str) -> BTreeSet<Held> {
+        let text = &self.pages.texts[name];
         let wants = self.pages.wants.unwrap_or(Wants::FREE);
         let mut reasons = BTreeSet::new();
+        // The owner alone reads it.
+        if text.channel == HOME {
+            return reasons;
+        }
         let to = if text.to.is_empty() {
             people(self.line(text.channel)).into_iter().collect()
         } else {
@@ -274,8 +366,9 @@ impl Story {
             if !self.sources(text.project, text.channel, text.knew).is_empty() {
                 reasons.insert(Held::WiderAudience);
             }
-            let is_new = !self.pages.wrote_in.contains(&text.channel)
-                || to.iter().any(|one| !self.pages.contacts.contains(one));
+            let (channels, contacts) = self.before_it(text.channel, name);
+            let is_new =
+                !channels.contains(&text.channel) || to.iter().any(|one| !contacts.contains(one));
             if is_new {
                 reasons.insert(Held::FirstContact);
             }
@@ -283,7 +376,7 @@ impl Story {
                 reasons.insert(Held::Secret);
             }
         }
-        if wants.always {
+        if wants.always || self.pages.projects[text.project] == Project::Ask {
             reasons.insert(Held::Always);
         }
         reasons
@@ -296,7 +389,7 @@ impl Story {
             .texts
             .iter()
             .filter(|(_, text)| known(&text.channel))
-            .map(|(name, text)| (name.clone(), self.reasons(text)))
+            .map(|(name, _)| (name.clone(), self.reasons(name)))
             .collect();
         for (name, reasons) in now {
             self.pages.texts.get_mut(&name).unwrap().reasons.extend(reasons);
@@ -318,39 +411,56 @@ impl Story {
         check(!self.is_stopped(), "the agent is stopped")?;
         check(self.line(c).policy.writers == Writers::Everyone, "it may not write")?;
         let wants = self.pages.wants.expect("it is not stopped");
+        let project = self.project_of(message);
+        let file = self.pages.projects[project];
+        let is_heard = !(wants.never && c == ROOM) && file != Project::Never;
         match &message.content {
             Content::Draft(_) => check(!self.pages.texts[&message.text].declined, "declined"),
-            Content::Note | Content::Question | Content::Action => {
-                check(!(wants.never && c == ROOM), "`never`")?;
+            Content::Claim(_) => check(is_heard, "`never`"),
+            Content::Receipt(_) if !self.pages.texts.contains_key(&message.text) => {
+                check(is_heard, "`never`")
+            }
+            Content::Note | Content::Question | Content::Action | Content::Receipt(_) => {
+                check(is_heard, "`never`")?;
                 let text = &self.pages.texts[&message.text];
                 check(!text.declined, "it was declined")?;
                 check(self.before(c, &message.text) < wants.per_hour, "too many in an hour")?;
-                let reasons = self.reasons(text);
+                let reasons = self.reasons(&message.text);
                 if reasons.is_empty() { Ok(()) } else { self.is_agreed(message, &reasons) }
             }
-            Content::Claim(_) | Content::Receipt(_) => {
-                check(!(wants.never && c == ROOM), "`never`")
-            }
-            Content::Introduction(who) if who.role.is_some() && (wants.asks || wants.always) => {
-                check(!wants.always, "its role is a text")?;
+            Content::Introduction(who) => {
+                check(file != Project::Never, "`never` of its project")?;
+                if who.role.is_none() {
+                    return Ok(());
+                }
+                check(!wants.hides, "its role is hidden")?;
+                if c == HOME {
+                    return Ok(());
+                }
+                check(!wants.always && file != Project::Ask, "its role is a text")?;
                 // Its words are those of an agent.
-                let project = self.project(message.session.as_ref().unwrap());
                 let knew = self.pages.introduced.get(&message.id);
                 let sources = self.sources(project, c, *knew.unwrap_or(&self.pages.had.len()));
                 check(!wants.asks || sources.is_empty() || self.has_day(c, &sources), "its role")
             }
-            Content::Introduction(_) => Ok(()),
             other => panic!("{other:?}"),
         }
     }
 
+    /// When this one counts in an hour: what waits with the keeper leaves now.
+    fn is_recent(&self, c: usize, name: &str, at: u64) -> bool {
+        let is_in_hand =
+            |(channel, one): &(usize, Message)| *channel == c && self.name(one) == name;
+        self.pages.hands.iter().any(is_in_hand) || self.world.now().abs_diff(at) < HOUR
+    }
     /// How many were given to the keeper in the last hour, before this one.
     fn before(&self, c: usize, name: &str) -> usize {
-        let now = self.world.now();
-        let key = (c, name.to_owned());
-        let own = self.pages.left.get(&key).copied();
-        let others = self.pages.left.iter().filter(|(one, at)| {
-            one.0 == c && **one != key && now - **at < HOUR && own.is_none_or(|own| **at < own)
+        let own = self.pages.left.get(&(c, name.to_owned())).copied();
+        let others = self.pages.left.iter().filter(|((channel, one), at)| {
+            *channel == c
+                && one != name
+                && self.is_recent(c, one, **at)
+                && own.is_none_or(|own| **at < own)
         });
         others.count()
     }
@@ -360,9 +470,11 @@ impl Story {
         let message = Message::read(bytes, &identity(ME)).unwrap();
         let why = format!("{} in {}\n{}", message.text, NAMES[c], self.why());
         // What it has, it is not given again.
-        assert!(self.pages.hands.insert((c, message.id.clone())), "encrypted twice: {why}");
+        let is_same = |(channel, one): &(usize, Message)| *channel == c && one.id == message.id;
+        assert!(!self.pages.hands.iter().any(is_same), "encrypted twice: {why}");
         if message.content == Content::Stop {
             assert!(self.pages.is_halted, "nobody asked for a stop: {why}");
+            self.pages.hands.push((c, message));
             return;
         }
         if !matches!(message.content, Content::Draft(_) | Content::Introduction(_)) {
@@ -373,6 +485,7 @@ impl Story {
         if let Err(e) = self.may_leave(c, &message) {
             panic!("{e}: {why}");
         }
+        self.pages.hands.push((c, message.clone()));
         let now = self.world.now();
         match &message.content {
             Content::Draft(body) => {
@@ -386,7 +499,14 @@ impl Story {
                     assert!(text.reasons.contains(reason), "{reason:?} is no reason: {why}");
                 }
                 let of = |log: &LogId| self.world.logs.iter().position(|it| it.id == *log).unwrap();
+                // It takes the place of another one, whose approval counts for nothing.
+                for (id, one) in &mut self.pages.asked {
+                    if one.text == message.text && *id != message.id {
+                        one.approved = None;
+                    }
+                }
                 let asked = Asked {
+                    text: message.text.clone(),
                     why: body.why.to_vec(),
                     sources: body.sources.iter().map(of).collect(),
                     channel,
@@ -398,14 +518,9 @@ impl Story {
                 self.pages.asked.entry(message.id.clone()).or_insert(asked);
                 return;
             }
-            Content::Note | Content::Question | Content::Action => {
+            _ if self.is_text(&message) => {
                 let text = &self.pages.texts[&message.text];
                 assert_eq!((text.channel, Some(&text.session)), (c, message.session.as_ref()));
-                let to = text.to.clone();
-                let to =
-                    if to.is_empty() { people(self.line(c)).into_iter().collect() } else { to };
-                self.pages.contacts.extend(to);
-                self.pages.wrote_in.insert(c);
             }
             Content::Introduction(_) => {
                 self.pages.introduced.insert(message.id.clone(), self.pages.had.len());
@@ -441,7 +556,9 @@ impl Story {
             for (_, source, ..) in read.filter(|(project, ..)| *project == text.project) {
                 let is_read = self.pages.fresh.contains(source);
                 // Nobody can read one that this device is out of, or that it just came back in.
-                let is_known = is_read || !self.pages.open.contains(source);
+                let is_known = is_read
+                    || !self.pages.open.contains(source)
+                    || self.pages.paused.contains(source);
                 assert!(is_known, "{} is not read: {why}", NAMES[*source]);
             }
         }
@@ -451,7 +568,7 @@ impl Story {
     fn recalls(&mut self, c: usize, bytes: &[u8]) {
         let message = Message::read(bytes, &identity(ME)).unwrap();
         self.comes_back(c, &message);
-        if !matches!(message.content, Content::Note | Content::Question | Content::Action) {
+        if !self.is_text(&message) {
             return;
         }
         let session = message.session.clone().unwrap();
@@ -465,17 +582,19 @@ impl Story {
             self.pages.texts.values().filter(|one| {
                 one.channel == c && one.n != text.n && now.saturating_sub(one.at) < HOUR
             });
-        let gave = self.pages.left.iter().filter(|((of, _), at)| *of == c && now - **at < HOUR);
+        let gave = self.pages.left.iter();
+        let gave = gave.filter(|((of, one), at)| *of == c && self.is_recent(c, one, **at));
         let is_full =
             self.pages.wants.is_some_and(|wants| recent.count() + gave.count() > wants.per_hour);
         let may_not = self.may_leave(c, &message).is_err()
+            || self.pages.paused.contains(&HOME)
             || is_full
             || self.pages.untold.contains(&(c, session))
             || self.world.logs[c].messages().iter().any(is_there);
         assert!(may_not, "{} could leave {}\n{}", message.text, NAMES[c], self.why());
     }
     fn comes_back(&mut self, c: usize, message: &Message) {
-        self.pages.hands.remove(&(c, message.id.clone()));
+        self.pages.hands.retain(|(channel, one)| *channel != c || one.id != message.id);
         if matches!(message.content, Content::Introduction(_)) {
             self.pages.untold.insert((c, message.session.clone().unwrap()));
         }
@@ -522,6 +641,9 @@ impl Story {
         }
     }
 
+    fn project_of(&self, message: &Message) -> usize {
+        self.project(message.session.as_ref().expect("it is no stop"))
+    }
     fn project(&self, session: &Session) -> usize {
         usize::from(!session.as_str().starts_with('a'))
     }
@@ -534,7 +656,10 @@ impl Story {
                     self.pages.open.insert(c);
                     self.came(c, at);
                 }
-                Did::Asked(c) => _ = self.pages.fresh.insert(c),
+                Did::Asked(c) => {
+                    self.pages.paused.remove(&c);
+                    self.pages.fresh.insert(c);
+                }
                 Did::Write(c, bytes) => self.writes(c, &bytes),
                 Did::Post(c, bytes) => self.posts(c, &bytes),
                 Did::Recall(c, bytes) => self.recalls(c, &bytes),
@@ -557,7 +682,11 @@ impl Story {
     fn turn(&mut self) {
         let world = &self.world;
         let busy = |(log, keeper): (&Log, &Keeper)| {
-            keeper.stirred || (!world.is_away && !keeper.is_out && keeper.read < log.lines.len())
+            keeper.stirred
+                || (!world.is_away
+                    && !keeper.is_out
+                    && !keeper.is_paused
+                    && keeper.read < log.lines.len())
         };
         let busy: Vec<_> = world
             .logs
@@ -577,7 +706,7 @@ impl Story {
     // What everyone does.
 
     fn step(&mut self) {
-        let what = self.world.dice.roll(30);
+        let what = self.world.dice.roll(36);
         self.world.later(1);
         let said = match what {
             0..=5 => self.writes_text(),
@@ -593,7 +722,7 @@ impl Story {
             }
             18 if self.world.dice.chance(4) => {
                 self.world.act(|book, given| book.halt(given));
-                self.pages.is_halted |= self.pages.read.contains_key(&HOME);
+                self.pages.is_halted = true;
                 self.follows();
                 "the agent is stopped on this machine".into()
             }
@@ -616,7 +745,7 @@ impl Story {
             23 => {
                 let time = [MINUTE, 20 * MINUTE, HOUR, DAY][self.world.dice.roll(4)];
                 self.world.later(time);
-                self.world.keepers.iter_mut().for_each(|keeper| keeper.stirred = true);
+                self.world.asks_again();
                 format!("{time} s pass")
             }
             24 => {
@@ -630,12 +759,33 @@ impl Story {
             }
             25 => self.looks(),
             26 => self.goes_out(),
+            30 | 31 => self.a_file_changes(),
+            32 => {
+                let session = self.session();
+                self.count += 1;
+                let join =
+                    json!({"session": session.as_str(), "role": format!("role {}", self.count)});
+                let join = serde_json::from_value(join).unwrap();
+                self.world.act(|book, given| book.join(&at_work(&session), join, given)).unwrap();
+                format!("{session} says a new role")
+            }
+            33 | 34 => self.pauses(),
+            35 => {
+                let back = [1, 30, 10 * MINUTE][self.world.dice.roll(3)];
+                // What is over stays so.
+                let now = self.world.now();
+                self.pages.left.retain(|_, at| now.abs_diff(*at) < HOUR);
+                self.world.went_back = true;
+                self.world.here.now.fetch_sub(back, Relaxed);
+                self.world.keepers.iter_mut().for_each(|keeper| keeper.stirred = true);
+                format!("the clock goes back by {back} s")
+            }
             _ => {
                 (0..4).for_each(|_| self.turn());
                 "the keepers work".into()
             }
         };
-        self.said.push(format!("{} {said}", self.world.now() - START));
+        self.said.push(format!("{} {said}", self.world.now() as i64 - START as i64));
         self.follows();
         if self.world.dice.chance(2) {
             self.turn();
@@ -655,7 +805,7 @@ impl Story {
 
     fn writes_text(&mut self) -> String {
         let session = self.session();
-        let channel = [ROOM, ROOM, VAULT, SQUARE][self.world.dice.roll(4)];
+        let channel = [ROOM, ROOM, VAULT, SQUARE, HOME][self.world.dice.roll(5)];
         self.count += 1;
         let is_secret = self.world.dice.chance(6);
         let key = if is_secret { format!(" ghp_{}", "a1B2c3".repeat(6)) } else { String::new() };
@@ -667,17 +817,42 @@ impl Story {
             send["key"] = format!("k{}", self.count).into();
         }
         let mut to = vec![];
-        if self.world.dice.chance(3) {
+        if self.world.dice.chance(4) && self.pages.read.contains_key(&channel) {
+            let read = self.pages.read[&channel];
+            let mut asks = self.world.logs[channel].messages();
+            asks.retain(|(at, author, message)| {
+                *at <= read
+                    && [OWNER, OTHER, GUEST].contains(author)
+                    && matches!(
+                        message.content,
+                        Content::Note | Content::Question | Content::Action
+                    )
+                    && !self.pages.missed.contains(&(channel, *at))
+            });
+            if let Some((at, author, _)) = asks.last() {
+                send["answers"] = format!("{}#{at}", NAMES[channel]).into();
+                // It goes to whoever asked, when it names nobody.
+                to.push(person(*author));
+            }
+        }
+        if channel != HOME && self.world.dice.chance(3) {
+            to.clear();
             // Every identifier here starts alike: a name takes all of it.
-            send["to"] = json!([person(OTHER)]);
-            to.push(person(OTHER));
+            let knows = self.pages.read.contains_key(&channel);
+            let is_there = knows && self.line(channel).members.contains(&GUEST);
+            let one = if is_there && self.world.dice.chance(2) { GUEST } else { OTHER };
+            send["to"] = json!([person(one)]);
+            to.push(person(one));
         }
         let sent = self.world.sends(&session, send.clone());
         let n = match sent {
             Ok(n) => n,
             Err(Fault::Refused(refusal)) => {
                 let wants = self.pages.wants;
+                let file = self.pages.projects[self.project(&session)];
                 let expected = match refusal.error {
+                    Error::ChannelPaused => self.pages.paused.contains(&channel),
+                    Error::NotAllowed if file == Project::Never => true,
                     Error::Stopped => self.is_stopped(),
                     Error::UnknownChannel => !self.world.is_in(channel),
                     Error::NotAllowed => {
@@ -796,6 +971,9 @@ impl Story {
         };
         let name = format!("{}#{at}", NAMES[c]);
         if self.world.dice.chance(3) {
+            if self.world.dice.chance(2) {
+                return self.ends_with_words(&session, c, &name);
+            }
             let done = self.world.done(&session, &name, None, None);
             return format!("{session} ends {name}: {:?}", done.is_ok());
         }
@@ -879,7 +1057,7 @@ impl Story {
 
     /// The daemon ends just after it read the last change of each channel.
     fn breaks_after(&mut self, moved: String) {
-        self.said.push(format!("{} {moved}", self.world.now() - START));
+        self.said.push(format!("{} {moved}", self.world.now() as i64 - START as i64));
         for c in 0..4 {
             if !self.world.is_away && !self.world.keepers[c].is_out {
                 self.world.turn(c);
@@ -889,6 +1067,80 @@ impl Story {
         self.world.restart();
         self.said.push("the daemon reads it, and starts again".into());
         self.follows();
+    }
+
+    /// The `.agora.yaml` of a project comes, changes or goes.
+    fn a_file_changes(&mut self) -> String {
+        let project = self.world.dice.roll(2);
+        let file = [Project::None, Project::Ask, Project::Never][self.world.dice.roll(3)];
+        self.sets(project, file);
+        format!("the file of project {project} says {file:?}")
+    }
+    fn sets(&mut self, project: usize, file: Project) {
+        let folder = ["/work/a", "/work/b"][project];
+        let mut files = self.world.here.files.lock().unwrap();
+        let send = match file {
+            Project::None => {
+                files.remove(std::path::Path::new(folder));
+                ""
+            }
+            Project::Ask => "ask",
+            Project::Never => "never",
+        };
+        if file != Project::None {
+            let text = json!({"version": "agora.config/0", "limits": {"send": send}}).to_string();
+            let read = agora_contract::config::Project::read(text.as_bytes()).unwrap();
+            files.insert(folder.into(), Ok(Some((folder.into(), read))));
+        }
+        drop(files);
+        self.pages.projects[project] = file;
+        self.look();
+    }
+
+    /// The keeper of a channel stops there until its owner did something, or goes on.
+    fn pauses(&mut self) -> String {
+        let c = [ROOM, VAULT, HOME][self.world.dice.roll(3)];
+        let keeper = &mut self.world.keepers[c];
+        if keeper.is_paused {
+            (keeper.is_paused, keeper.stirred) = (false, true);
+            return format!("{} goes on", NAMES[c]);
+        }
+        if !self.world.is_in(c) {
+            return "nothing".into();
+        }
+        self.world.keepers[c].is_paused = true;
+        let log = self.world.logs[c].id.clone();
+        let paused = agora::room::Standing::Paused(words("update this program"));
+        self.world.act(|book, given| book.stands(&log, &paused, given)).unwrap();
+        self.pages.paused.insert(c);
+        format!("{} is paused", NAMES[c])
+    }
+
+    /// The words of a receipt are those of the agent, and no draft can carry them.
+    fn ends_with_words(&mut self, session: &Session, c: usize, name: &str) -> String {
+        self.count += 1;
+        let is_secret = self.world.dice.chance(6);
+        let key = if is_secret { format!(" ghp_{}", "a1B2c3".repeat(6)) } else { String::new() };
+        let text = format!("done {}{key}", self.count);
+        let Ok(n) = self.world.done(session, name, None, Some(&text)) else {
+            return format!("{session} may not end {name} with {text:?}");
+        };
+        assert!(!self.is_stopped(), "{}", self.why());
+        let written = Text {
+            session: session.clone(),
+            project: self.project(session),
+            channel: c,
+            n,
+            is_secret,
+            to: vec![],
+            knew: self.pages.had.len(),
+            at: self.world.now(),
+            reasons: BTreeSet::new(),
+            declined: false,
+        };
+        self.pages.texts.insert(text.clone(), written);
+        self.look();
+        format!("{session} ends {name} with {text:?}")
     }
 
     /// This device is put out of a channel, or comes back.
@@ -902,6 +1154,8 @@ impl Story {
             return "nothing".into();
         }
         self.was_out.insert(c);
+        self.world.keepers[c].is_paused = false;
+        self.pages.paused.remove(&c);
         self.pages.open.remove(&c);
         self.world.out(c);
         self.world.limbo.retain(|(channel, ..)| *channel != c);
@@ -939,7 +1193,7 @@ impl Story {
     }
 
     fn owner_confirms(&mut self) -> String {
-        let wants = Wants::ALL[self.world.dice.roll(5)];
+        let wants = Wants::ALL[self.world.dice.roll(7)];
         let tip = self.world.logs[HOME].tip();
         let after = if self.world.dice.chance(5) { tip.saturating_sub(3).max(1) } else { tip };
         let signer = if self.world.dice.chance(10) { OTHER } else { OWNER };
@@ -949,9 +1203,14 @@ impl Story {
     }
 
     fn someone_moves(&mut self) -> String {
-        let (c, one) =
-            [(ROOM, GUEST), (VAULT, GUEST), (HOME, INTRUDER), (VAULT, HELPER), (HOME, TWIN)]
-                [self.world.dice.roll(5)];
+        let (c, one) = [
+            (ROOM, GUEST),
+            (VAULT, GUEST),
+            (HOME, INTRUDER),
+            (VAULT, HELPER),
+            (HOME, TWIN),
+            (SQUARE, GUEST),
+        ][self.world.dice.roll(6)];
         if self.world.dice.chance(4) {
             let class = [Class::Internal, Class::Restricted][self.world.dice.roll(2)];
             self.world.change(VAULT, |line| line.policy.class = class);
@@ -998,9 +1257,12 @@ impl Story {
 
     /// Every obstacle goes away. All that was written arrives, once.
     fn ends(&mut self) {
+        self.world.later(1);
         self.world.breaks = 0;
         self.world.is_away = false;
         self.world.keeps_limbo = false;
+        self.world.keepers.iter_mut().for_each(|keeper| keeper.is_paused = false);
+        (0..2).for_each(|project| self.sets(project, Project::None));
         for (c, request, bytes, epoch) in std::mem::take(&mut self.world.limbo) {
             self.world.lands(c, request, bytes, epoch);
         }
@@ -1039,7 +1301,11 @@ impl Story {
             let there: BTreeSet<_> = self.world.logs[text.channel]
                 .messages()
                 .into_iter()
-                .filter(|(_, author, message)| *author == ME && message.text == *name)
+                .filter(|(_, author, message)| {
+                    *author == ME
+                        && message.text == *name
+                        && !matches!(message.content, Content::Draft(_))
+                })
                 .map(|(_, _, message)| message.id)
                 .collect();
             match outcome {
@@ -1048,6 +1314,8 @@ impl Story {
                 Some(Outcome::Declined { .. }) => {
                     assert!(text.declined && (there.is_empty() || self.has_ghosts), "{why}");
                 }
+                // Its words needed the owner, and no draft carries them.
+                Some(Outcome::Refused { why: Unsent::NeedsDraft, .. }) => {}
                 _ => panic!("it never ends: {why}"),
             }
             // So can one that came while this device was out.

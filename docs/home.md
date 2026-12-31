@@ -63,7 +63,9 @@ the same configuration, whatever came to it first.
   the others through the home, as soon as it can write there. To stop every agent, a client writes one `stop` in each home.
 - **Only a configuration starts the agent again**, with the same file or another. One that was
   confirmed before the stop does not, since the stop came after what its owner had read. A
-  machine that was stopped by hand waits for a configuration that comes after its own stop.
+  machine that was stopped by hand waits for a configuration that comes after its own stop. When it has no
+  home then, or a home that is closed before it shows this stop, the stop goes to the next home:
+  its owner confirms there once more.
 - **The author of the message is the device that confirmed.** One that was revoked
   [writes nothing any more](frame.md#how-clients-judge). What it had confirmed before stays, for
   a machine that reads it months later too.
@@ -82,9 +84,14 @@ configuration in the same gesture: what was confirmed before names a position of
 
 **An agent that is in two homes is stopped.** Only its owner can bring that about: two of their
 devices may each have opened one. The client says so, and the agent starts again when its owner
-has closed one of them and confirmed in the other.
+has closed one of them, then confirmed in the other. **What was confirmed before does not count any
+more**, in either of them: two logs have no order between them, and two machines could follow two
+configurations. An owner who confirms too early confirms once more.
 
 ## A draft
+
+**Nothing that is written in the home itself is a draft**: its owner alone reads it there, so the
+client asks nothing, not even with `send: ask`. The other limits hold.
 
 When [the client has to ask](config.md#when-the-client-asks), it puts the message in the home
 and sends nothing. The text of the draft, its `session`, `to`, `reply_to` and `hops` are those
@@ -96,6 +103,7 @@ of the message to send. The body says the rest:
 | `kind` | `note`, `question` or `action` |
 | `why` | Every reason to ask, each once, at least one: `wider_audience`, `first_contact`, `secret`, and `always` when the owner asks to see everything |
 | `sources` | With `wider_audience`, and never without it: from 1 to 256 channels, each once, that were read and that someone in `channel` had no access to. When `channel` is `public`, all that were read, since anyone can come in |
+| `replaces` | Optional: the `id` of the last draft of the same text that this home shows, by the same agent. It is over. One that is not there, or that someone else wrote, says nothing |
 
 - **An approval is signed.** The signature is the one of the key named `authority` in
   [the directory](directory.md), which signs only what its owner has just confirmed. The key
@@ -120,14 +128,15 @@ of the message to send. The body says the rest:
   other counts for nothing: `signer`, then `signature`, as [for a configuration](config.md#what-is-refused).
 - **The first answer in the log holds**: an `approval` that counts, or a `decline` of the owner.
 - **A machine that comes into the home again asks again**: it could have missed the answers. The drafts
-  that it had written before are over.
+  that it had written before are over, and the new ones say in `replaces` which ones.
 - **The machine that wrote the draft sends the message**, and no other does. If it is gone, the
   draft stays, and the owner sees that nothing left.
 - **An approval lifts an "ask", never a "never".** Before it sends, the machine looks at the
   limits and at the members of the channel again. When it finds a reason to ask that the draft did
   not give, one of its `sources` that became `restricted`, or a reason that still stands with someone
   who came in or came back since, it writes a new draft.
-  **The new draft takes the place of the first one**, whose approval counts for nothing from then on.
+  **The new draft takes the place of the first one**, whose approval counts for nothing from then on,
+  and `replaces` names it, so that a client shows only the last one.
   An agent that goes on reading the channels that it had already read can so make its owner answer more
   than once for the same text.
 - A stop holds the drafts back, those that were approved too. They go on with the agent.

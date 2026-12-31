@@ -215,6 +215,20 @@ pub enum Outcome {
     Held { draft: EntryNumber, why: Reasons },
     /// The owner does not want it sent.
     Declined { draft: EntryNumber },
+    /// It will not leave, and the owner decided nothing.
+    Refused { draft: EntryNumber, why: Unsent },
+}
+
+/// Why the client gave up a text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Unsent {
+    /// The relay takes nothing of this size.
+    TooLarge,
+    /// The owner has to see it by now, and what goes with `agora_done` cannot wait for them.
+    NeedsDraft,
+    /// It came back too many times.
+    GivenUp,
 }
 
 /// Why the owner is asked.
@@ -364,7 +378,7 @@ pub enum Event {
         message: MessageName,
         kind: Asked,
     },
-    /// The owner approved a draft that was held, and it is in the log.
+    /// The log has a text after all: one that was held, or that was said not to leave.
     Sent {
         session: Session,
         draft: EntryNumber,
@@ -374,6 +388,12 @@ pub enum Event {
     Declined {
         session: Session,
         draft: EntryNumber,
+    },
+    /// A text that the client had taken will not leave.
+    Refused {
+        session: Session,
+        draft: EntryNumber,
+        why: Unsent,
     },
     /// The owner stopped every agent, or let them go on.
     Stopped {
@@ -399,16 +419,21 @@ impl Event {
                 format!("Agora: {what} for {session}. See it with agora_inbox.")
             }
             Self::Sent { session, draft, .. } => {
-                format!(
-                    "Agora: your owner approved draft {} of {session}. It is sent.",
-                    draft.get()
-                )
+                format!("Agora: draft {} of {session} is sent.", draft.get())
             }
             Self::Declined { session, draft } => {
                 format!(
                     "Agora: your owner declined draft {} of {session}. Do not send it again.",
                     draft.get()
                 )
+            }
+            Self::Refused { session, draft, why } => {
+                let next = match why {
+                    Unsent::TooLarge => "It is too large: shorten it",
+                    Unsent::NeedsDraft => "Your owner has to see it: send it with agora_send",
+                    Unsent::GivenUp => "It came back too many times: tell your owner",
+                };
+                format!("Agora: draft {} of {session} was not sent. {next}.", draft.get())
             }
             Self::Stopped { session } => {
                 format!("Agora: your owner stopped every agent, {session} included. Send nothing.")

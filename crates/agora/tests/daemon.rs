@@ -3,10 +3,10 @@
 mod world;
 
 use agora::{
-    book::{Machine, inside},
+    book::{Carried, Machine, Stands, Unreadable, inside},
     daemon::{Daemon, Store},
     room::{Came, Desk, Order, Standing},
-    server::{Fault, Service},
+    server::{Caller, Fault, Service},
 };
 use agora_contract::{
     harness::{self, Error, Event, Held, Outcome},
@@ -20,7 +20,7 @@ use std::{
     os::unix::fs::symlink,
     path::Path,
     sync::{
-        Arc, Mutex, OnceLock,
+        Arc, Condvar, Mutex, OnceLock,
         atomic::{AtomicBool, Ordering::SeqCst},
         mpsc::{Receiver, channel},
     },
@@ -56,7 +56,7 @@ impl Machine for Shared {
     fn draw(&self) -> [u8; 16] {
         self.0.draw()
     }
-    fn project(&self, folder: &Path) -> Result<agora::book::Carried, agora::book::Unreadable> {
+    fn project(&self, folder: &Path) -> Result<Carried, Unreadable> {
         self.0.project(folder)
     }
     fn inside(&self, limit: &agora_contract::ids::Folder, folder: &Path) -> bool {
@@ -245,7 +245,7 @@ fn what_cannot_be_stored_did_not_happen() {
     // An agent reads it: no word of the system.
     assert!(matches!(&sent, Err(Fault::Failed(why)) if !why.contains("home")), "{sent:?}");
     let log = keepers.logs.logs[ROOM].id.clone();
-    assert!(daemon.stands(&log, Standing::Over("closed".into())).is_err());
+    assert!(daemon.stands(&log, Standing::Over(words("closed"))).is_err());
     assert!(daemon.stop().is_err() && !daemon.is_stopped());
     assert_eq!(*disk.bytes.lock().unwrap(), before);
     disk.is_full.store(false, SeqCst);
@@ -313,4 +313,198 @@ fn a_folder_is_itself_by_any_of_its_names() {
     assert!(!is("~/work/pro", "work/project") && !is("~/work/project", "work"));
     // One that is not there yet holds what will be in it.
     assert!(is("~/new", "new/project") && !is("~/new", "work"));
+}
+
+/// A folder of `/net` answers when the test lets it.
+struct Far {
+    here: Arc<Here>,
+    gate: Arc<(Mutex<bool>, Condvar)>,
+}
+impl Far {
+    fn waits(&self, folder: &Path) {
+        if folder.starts_with("/net") {
+            let is_shut = self.gate.0.lock().unwrap();
+            drop(self.gate.1.wait_while(is_shut, |is_shut| *is_shut).unwrap());
+        }
+    }
+}
+impl Machine for Far {
+    fn clock(&self) -> u64 {
+        self.here.clock()
+    }
+    fn draw(&self) -> [u8; 16] {
+        self.here.draw()
+    }
+    fn project(&self, folder: &Path) -> Result<Carried, Unreadable> {
+        self.waits(folder);
+        self.here.project(folder)
+    }
+    fn inside(&self, limit: &agora_contract::ids::Folder, folder: &Path) -> bool {
+        self.waits(folder);
+        self.here.inside(limit, folder)
+    }
+    fn holds(&self, key: &[u8], signed: &[u8], signature: &[u8]) -> bool {
+        self.here.holds(key, signed, signature)
+    }
+}
+
+type Steps = Daemon<Disk, Far, fn(&LogId)>;
+
+/// A daemon whose keepers are called one step at a time.
+struct Bench {
+    daemon: Arc<Steps>,
+    here: Arc<Here>,
+    gate: Arc<(Mutex<bool>, Condvar)>,
+    world: World,
+}
+impl Bench {
+    fn new() -> Self {
+        let here = Arc::new(Here::default());
+        here.now.store(START, SeqCst);
+        let gate = Arc::new((Mutex::new(false), Condvar::new()));
+        let far = Far { here: here.clone(), gate: gate.clone() };
+        let stir: fn(&LogId) = |_| ();
+        let daemon = Arc::new(Daemon::open(me(), Disk::default(), far, stir).unwrap());
+        let mut world = World::new(1);
+        world.configure(free());
+        let mut bench = Self { daemon, here, gate, world };
+        [HOME, ROOM].iter().for_each(|c| bench.reads(*c));
+        bench
+    }
+    fn log(&self, c: usize) -> LogId {
+        self.world.logs[c].id.clone()
+    }
+    fn reads(&mut self, c: usize) {
+        let log = self.log(c);
+        while self.world.keepers[c].read < self.world.logs[c].lines.len() {
+            let i = self.world.keepers[c].read;
+            let line = &self.world.logs[c].lines[i];
+            let (at, digest) = (i as u64 + 1, self.world.logs[c].digest(i as u64 + 1));
+            in_room(&log, line, |room| {
+                if i == 0 {
+                    let at = Position { number: number(at), digest };
+                    return self.daemon.entered(room, &device(OWNER), at);
+                }
+                in_what(&line.put, |what| {
+                    let time = number(line.time);
+                    self.daemon.came(room, Came { number: entry(at), digest, time, what })
+                })
+            })
+            .unwrap();
+            self.world.keepers[c].read += 1;
+        }
+        assert_eq!(self.next(c, &[]), Order::Nothing);
+    }
+    fn next(&self, c: usize, waiting: &[RequestId]) -> Order {
+        let line = self.world.logs[c].last();
+        in_room(&self.log(c), line, |room| Desk::next(&*self.daemon, room, waiting)).unwrap()
+    }
+    fn later(&self, seconds: u64) {
+        self.here.now.fetch_add(seconds, SeqCst);
+    }
+}
+
+/// A `.agora.yaml` on a disk that does not answer.
+#[test]
+fn a_stop_waits_for_no_file() {
+    let mut bench = Bench::new();
+    let slow = caller("/net/project");
+    let join = |topic: &str| of::<harness::Join>(json!({"topic": topic, "role": "tests"}));
+    bench.daemon.join(&slow, join("a")).unwrap();
+    // A message waits for a session of that folder.
+    bench.world.says(ROOM, OTHER, Content::Note, "hello", vec![to(ME, None)]);
+    bench.reads(ROOM);
+    *bench.gate.0.lock().unwrap() = true;
+    let daemon = bench.daemon.clone();
+    let stuck = thread::spawn(move || daemon.join(&caller("/net/project"), join("b")).unwrap());
+    thread::sleep(Duration::from_millis(100));
+    let (tell, told) = channel();
+    let daemon = bench.daemon.clone();
+    thread::spawn(move || tell.send(daemon.stop().is_ok()));
+    let stopped = told.recv_timeout(Duration::from_secs(5));
+    *bench.gate.0.lock().unwrap() = false;
+    bench.gate.1.notify_all();
+    assert_eq!(stopped, Ok(true));
+    stuck.join().unwrap();
+    assert!(bench.daemon.is_stopped());
+}
+
+/// The machine slept, or the keeper of the home is gone. The room is read first.
+#[test]
+fn a_home_whose_keeper_is_silent_is_not_read() {
+    // The clock can be set back too.
+    for (seconds, back, waits) in [(180, false, false), (181, false, true), (HOUR, true, true)] {
+        let mut bench = Bench::new();
+        let a = joins_in(&bench.daemon, "/work/a");
+        let note = note(&a, "hello");
+        bench.daemon.send(&caller("/work/a"), note).unwrap();
+        let mut waiting = vec![];
+        while let Order::Write(_) = bench.next(ROOM, &waiting) {
+            let request: RequestId = bench.world.id();
+            bench.daemon.queued(&bench.log(ROOM), &request).unwrap();
+            waiting.push(request);
+        }
+        if back {
+            bench.here.now.fetch_sub(seconds, SeqCst);
+        } else {
+            bench.later(seconds);
+        }
+        // Nobody wrote it down until now.
+        assert_eq!(bench.daemon.has_work(&bench.log(HOME)).unwrap(), waits);
+        assert_eq!(bench.daemon.may_leave(&bench.log(ROOM), &waiting[0]).unwrap(), !waits);
+        assert_eq!(bench.daemon.has_work(&bench.log(ROOM)).unwrap(), waits);
+        // Asking again changes nothing: only a reading does.
+        assert_eq!(bench.daemon.has_work(&bench.log(HOME)).unwrap(), waits);
+        let order = if waits { Order::Wait } else { Order::Nothing };
+        assert_eq!(bench.next(ROOM, &waiting), order);
+        assert!(!bench.daemon.has_work(&bench.log(ROOM)).unwrap());
+        bench.reads(HOME);
+        assert_eq!(bench.next(ROOM, &waiting), Order::Nothing);
+        assert!(bench.daemon.may_leave(&bench.log(ROOM), &waiting[0]).unwrap());
+    }
+}
+
+/// The room goes on while the keeper of the home says nothing.
+#[test]
+fn a_keeper_that_is_gone_holds_what_waits() {
+    let mut bench = Bench::new();
+    for _ in 0..4 {
+        bench.later(MINUTE);
+        bench.daemon.has_work(&bench.log(ROOM)).unwrap();
+    }
+    let stands = |bench: &Bench, c: usize| {
+        let followed = bench.daemon.followed().into_iter().find(|one| one.log == bench.log(c));
+        followed.unwrap().stands
+    };
+    bench.reads(ROOM);
+    assert_eq!((stands(&bench, HOME), stands(&bench, ROOM)), (Stands::Away, Stands::Follows));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_folder_that_is_no_text_is_refused() {
+    use std::os::unix::ffi::OsStrExt;
+    let bench = Bench::new();
+    let folder = std::ffi::OsStr::from_bytes(b"/work/caf\xe9").to_owned().into();
+    let caller = Caller { folder, program: None };
+    let join = of(json!({"topic": "a", "role": "tests"}));
+    assert_eq!(error(bench.daemon.join(&caller, join)), harness::Error::NotAllowed);
+}
+
+/// A thousand sessions join while a call waits for the log.
+#[test]
+fn a_text_of_a_session_that_is_forgotten_is_queued() {
+    let bench = Bench::new();
+    let a = joins_in(&bench.daemon, "/work/a");
+    let daemon = bench.daemon.clone();
+    let waits = thread::spawn(move || daemon.send(&caller("/work/a"), note(&a, "hello")));
+    thread::sleep(Duration::from_millis(300));
+    bench.later(1);
+    (0..1000).for_each(|_| _ = joins_in(&bench.daemon, "/work/b"));
+    let sent = waits.join().unwrap().unwrap();
+    assert!(matches!(sent, Outcome::Queued { .. }), "{sent:?}");
+    assert!(matches!(bench.next(ROOM, &[]), Order::Write(_)));
+}
+fn joins_in(daemon: &Steps, folder: &str) -> Session {
+    daemon.join(&caller(folder), of(json!({"topic": "a", "role": "tests"}))).unwrap().session
 }

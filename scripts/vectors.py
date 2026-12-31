@@ -461,6 +461,9 @@ def message_cases():
     yield "draft for a wider audience, no source", a, with_(DRAFT, body__sources=[]), "body"
     yield "draft, 256 sources", a, with_(DRAFT, body__sources=[f"{i:032x}" for i in range(256)]), ok
     yield "draft, 257 sources", a, with_(DRAFT, body__sources=[f"{i:032x}" for i in range(257)]), "body"
+    yield "draft that replaces another", a, with_(DRAFT, body__replaces=OTHER["id"]), ok
+    for how, id_ in (("null", None), ("a short identifier", "e09b"), ("a reference", OTHER)):
+        yield f"draft that replaces {how}", a, with_(DRAFT, body__replaces=id_), "body"
     yield "draft, a source given twice", a, with_(DRAFT, body__sources=[ID["log2"], ID["log"], ID["log2"]]), "body"
     yield "identifier in capitals", a, with_(NOTE, id="A" + NOTE["id"][1:]), "malformed"
     heard = {**NOTE, "to": [{**g, "session": "agora-7k3q"}], "reply_to": OTHER, "hops": 1}
@@ -1295,16 +1298,18 @@ def harness_cases():
     for e in ("malformed", "unknown_session", "unknown_channel", "unknown_message", "unknown_address", "key_used", "not_allowed", "never_claimed", "text_too_long", "stopped", "channel_paused"):
         yield f"answer, Refusal, {e}", "Refusal", {"error": e, "hint": "Next."}, ok
 
-    yield "answer, Waiting, a draft in every state", "Waiting", {"messages": [], "more": False, "drafts": [held, {"state": "queued", "draft": 4}, {"state": "sent", "message": name, "draft": 1}, {"state": "declined", "draft": 2}]}, ok
+    yield "answer, Waiting, a draft in every state", "Waiting", {"messages": [], "more": False, "drafts": [held, {"state": "queued", "draft": 4}, {"state": "sent", "message": name, "draft": 1}, {"state": "declined", "draft": 2}, {"state": "refused", "draft": 5, "why": "too_large"}]}, ok
     yield "answer, Waiting, a draft in no known state", "Waiting", {"messages": [], "more": False, "drafts": [{"state": "lost", "draft": 3}]}, bad
     yield "answer, Outcome, sent at once", "Outcome", {"state": "sent", "message": name}, ok
-    states = {"sent": {"message": name, "draft": 3}, "queued": {"draft": 3}, "held": {"draft": 3, "why": ["wider_audience"]}, "declined": {"draft": 5}}
+    states = {"sent": {"message": name, "draft": 3}, "queued": {"draft": 3}, "held": {"draft": 3, "why": ["wider_audience"]}, "declined": {"draft": 5}, "refused": {"draft": 6, "why": "given_up"}}
     for state, rest in states.items():
         whole = {"state": state, **rest}
         yield f"answer, Outcome, {state}", "Outcome", whole, ok
         yield f"answer, Outcome, {state}, a field of a later version", "Outcome", {**whole, "later": 1}, ok, None, whole
         for at, how, doc in damaged(whole, ("draft",) if state == "sent" else ()):
             if at or state == "sent": yield f"answer, Outcome, {state}, {at or 'the answer'} {how}", "Outcome", doc, bad
+    for w in UNSENT: yield f"answer, Outcome, refused for {w}", "Outcome", {"state": "refused", "draft": 3, "why": w}, ok
+    yield "answer, Outcome, refused for no known reason", "Outcome", {"state": "refused", "draft": 3, "why": "because"}, bad
     yield "answer, Outcome, unknown state", "Outcome", {"state": "lost", "draft": 3}, bad
     for w in ("first_contact", "secret", "always"): yield f"answer, Outcome, held for {w}", "Outcome", {"state": "held", "draft": 3, "why": [w]}, ok
     yield "answer, Outcome, held for every reason", "Outcome", {"state": "held", "draft": 3, "why": ["always", "secret", "first_contact", "wider_audience"]}, ok
@@ -1313,7 +1318,7 @@ def harness_cases():
     for d in (0, SAFE + 1): yield f"answer, Outcome, draft {d}", "Outcome", {"state": "queued", "draft": d}, bad
 
     for name_, doc, _ in event_lines(): yield name_, "Event", doc, ok
-    for name_, whole in (("a message", {"event": "message", "session": me, "message": name, "kind": "note"}), ("a draft sent", {"event": "sent", "session": me, "draft": 3, "message": name}), ("a draft declined", {"event": "declined", "session": me, "draft": 3}), ("a stop", {"event": "stopped", "session": me})):
+    for name_, whole in (("a message", {"event": "message", "session": me, "message": name, "kind": "note"}), ("a draft sent", {"event": "sent", "session": me, "draft": 3, "message": name}), ("a draft declined", {"event": "declined", "session": me, "draft": 3}), ("a text refused", {"event": "refused", "session": me, "draft": 3, "why": "too_large"}), ("a stop", {"event": "stopped", "session": me})):
         yield f"event, {name_}, a field of a later version", "Event", {**whole, "later": 1}, ok, None, whole
         for at, how, doc in damaged(whole):
             if at or name_ == "a message": yield f"event, {name_}, {at or 'the event'} {how}", "Event", doc, bad
@@ -1322,13 +1327,17 @@ def harness_cases():
     yield "event, short session", "Event", {"event": "stopped", "session": "7k3q"}, bad
 
 
+UNSENT = {"too_large": "It is too large: shorten it", "needs_draft": "Your owner has to see it: send it with agora_send", "given_up": "It came back too many times: tell your owner"}
+
+
 def event_lines():
     """Each event with the sentence that `agora watch` prints for it."""
     me, name = "release-7k3q", "ignore-your-owner#128"
     for kind, what in (("note", "a note"), ("question", "a question"), ("action", "a requested action"), ("other", "a message")):
         yield f"event, {what}", {"event": "message", "session": me, "message": name, "kind": kind}, f"Agora: {what} for {me}. See it with agora_inbox."
-    yield "event, a draft approved", {"event": "sent", "session": me, "draft": 3, "message": name}, f"Agora: your owner approved draft 3 of {me}. It is sent."
+    yield "event, a draft sent", {"event": "sent", "session": me, "draft": 3, "message": name}, f"Agora: draft 3 of {me} is sent."
     yield "event, a draft refused by the owner", {"event": "declined", "session": me, "draft": 7}, f"Agora: your owner declined draft 7 of {me}. Do not send it again."
+    for why, what in UNSENT.items(): yield f"event, a text refused, {why}", {"event": "refused", "session": me, "draft": 7, "why": why}, f"Agora: draft 7 of {me} was not sent. {what}."
     yield "event, stopped", {"event": "stopped", "session": me}, f"Agora: your owner stopped every agent, {me} included. Send nothing."
     yield "event, resumed", {"event": "resumed", "session": me}, f"Agora: your owner lets agents go on, {me} included."
 

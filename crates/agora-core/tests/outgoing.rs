@@ -164,7 +164,7 @@ impl Place {
 
     fn held(&self, message: &Message) -> (Draft, There) {
         match self.judge(message) {
-            Verdict::Hold { body, there } => (body, there),
+            Verdict::Hold { body, there } => (*body, there),
             other => panic!("expected a draft, got {other:?}"),
         }
     }
@@ -732,7 +732,7 @@ fn the_day_of_a_draft_hides_nothing_of_it() {
     place.limits = place.limits.tighten(limits(r#"{"send":"ask"}"#));
     let Verdict::Hold { body, there } = place.release(&first) else { panic!() };
     assert_eq!(body.why.to_vec(), [Held::WiderAudience, Held::Always]);
-    let again = approve(&place.home, &note("hello"), body, there, Scope::Once, NOW + 1);
+    let again = approve(&place.home, &note("hello"), *body, there, Scope::Once, NOW + 1);
     assert_eq!(place.release(&again), Verdict::Go);
 }
 
@@ -856,7 +856,7 @@ fn what_is_read_later_does_not_hold_a_draft_again() {
     let Verdict::Hold { body, there } = place.release(&approved) else { panic!() };
     assert_eq!(body.sources, [log(9)]);
     place.sources.read(&log(7), Restricted, &[agent(0)]).unwrap();
-    let again = approve(&place.home, &note("hello"), body, there, Scope::Once, NOW);
+    let again = approve(&place.home, &note("hello"), *body, there, Scope::Once, NOW);
     assert_eq!(place.release(&again), Verdict::Go);
 }
 
@@ -1130,7 +1130,7 @@ impl World {
                     day: None,
                     decisions: self.decisions,
                 };
-                self.waiting.push(Asked { body, there: saved(&there), scope, consent });
+                self.waiting.push(Asked { body: *body, there: saved(&there), scope, consent });
             }
             Verdict::Refused(refused) => panic!("{refused:?}"),
         }
@@ -1167,7 +1167,12 @@ impl World {
                     day: None,
                     decisions: self.decisions,
                 };
-                self.waiting.push(Asked { body, there: saved(&there), scope, consent: again });
+                self.waiting.push(Asked {
+                    body: *body,
+                    there: saved(&there),
+                    scope,
+                    consent: again,
+                });
             }
             Verdict::Refused(refused) => panic!("{refused:?}"),
         }

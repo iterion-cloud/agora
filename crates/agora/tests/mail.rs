@@ -1035,6 +1035,7 @@ fn session_of(event: &Event) -> &Session {
         Event::Message { session, .. }
         | Event::Sent { session, .. }
         | Event::Declined { session, .. }
+        | Event::Refused { session, .. }
         | Event::Stopped { session }
         | Event::Resumed { session } => session,
     }

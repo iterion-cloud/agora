@@ -3,7 +3,7 @@
 
 use crate::{
     book::{Book, Followed, Given, Machine, Me},
-    room::{Came, Desk, Order, Room, Standing},
+    room::{Came, Desk, Dropped, Order, Room, Standing},
     server::{Caller, Fault, Heard, Service},
 };
 use agora_contract::{
@@ -15,6 +15,7 @@ use agora_contract::{
 };
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::BTreeMap,
     io::{self, ErrorKind},
     sync::{Condvar, Mutex, MutexGuard, PoisonError},
     time::{Duration, Instant},
@@ -27,6 +28,9 @@ const FORMAT: &str = "agora.book/0";
 const SOON: Duration = Duration::from_secs(5);
 /// The same for a claim, which has no other answer to give.
 const CLAIMED: Duration = Duration::from_secs(20);
+/// Each keeper asks once a minute. After a longer silence, in seconds, nobody knows what its log
+/// says by now.
+const SILENT: u64 = 180;
 
 /// Where a book is kept. Nobody else can read it, nor write in it.
 pub trait Store: Send + Sync {
@@ -60,6 +64,9 @@ pub struct Daemon<S, M, F> {
     machine: M,
     /// Wakes the keeper of a channel.
     stir: F,
+    /// When each keeper called last, by the clock: another measure would not count the time that
+    /// the machine sleeps.
+    heard: Mutex<BTreeMap<LogId, u64>>,
 }
 
 impl<S: Store, M: Machine, F: Fn(&LogId) + Send + Sync + 'static> Daemon<S, M, F> {
@@ -86,7 +93,14 @@ impl<S: Store, M: Machine, F: Fn(&LogId) + Send + Sync + 'static> Daemon<S, M, F
         }
         book.start(&Given::new(clock / 1000, &machine));
         let stirred = book.stirred();
-        let daemon = Self { book: Mutex::new(book), changed: Condvar::new(), store, machine, stir };
+        let daemon = Self {
+            book: Mutex::new(book),
+            changed: Condvar::new(),
+            store,
+            machine,
+            stir,
+            heard: Mutex::default(),
+        };
         daemon.save(&daemon.book())?;
         stirred.iter().for_each(&daemon.stir);
         Ok(daemon)
@@ -101,13 +115,36 @@ impl<S: Store, M: Machine, F: Fn(&LogId) + Send + Sync + 'static> Daemon<S, M, F
         self.store.store(&serde_json::to_vec(&Saved { format: FORMAT, book })?)
     }
 
+    /// What this call would make of the book. The files are read while nobody waits: a call that
+    /// lacks one is made again, on a new copy, once it is read.
+    fn tries<T>(&self, call: impl Fn(&mut Book, &Given) -> T) -> (MutexGuard<'_, Book>, Book, T) {
+        let given = Given::new(self.machine.clock() / 1000, &self.machine);
+        loop {
+            let book = self.book();
+            let mut next = book.clone();
+            given.holds(true);
+            let heard = self.heard();
+            let is_silent =
+                |log: &LogId| heard.get(log).is_none_or(|at| given.now.abs_diff(*at) > SILENT);
+            next.silent(is_silent);
+            drop(heard);
+            let answer = call(&mut next, &given);
+            if !given.lacks() {
+                return (book, next, answer);
+            }
+            drop(book);
+            given.completes();
+        }
+    }
+
+    fn heard(&self) -> MutexGuard<'_, BTreeMap<LogId, u64>> {
+        self.heard.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// One transaction: what it changes is stored before anyone sees it. When that fails,
     /// nothing changed.
-    fn act<T>(&self, change: impl FnOnce(&mut Book, &Given) -> T) -> io::Result<T> {
-        let given = Given::new(self.machine.clock() / 1000, &self.machine);
-        let mut book = self.book();
-        let mut next = book.clone();
-        let answer = change(&mut next, &given);
+    fn act<T>(&self, call: impl Fn(&mut Book, &Given) -> T) -> io::Result<T> {
+        let (mut book, mut next, answer) = self.tries(call);
         let stirred = next.stirred();
         if next != *book {
             self.save(&next)?;
@@ -120,11 +157,26 @@ impl<S: Store, M: Machine, F: Fn(&LogId) + Send + Sync + 'static> Daemon<S, M, F
         Ok(answer)
     }
 
+    /// The same for the keeper of this channel.
+    fn keeper<T>(
+        &self,
+        log: &LogId,
+        call: impl Fn(&mut Book, &Given) -> io::Result<T>,
+    ) -> io::Result<T> {
+        let answer = self.act(call)??;
+        self.heard().insert(log.clone(), self.machine.clock() / 1000);
+        Ok(answer)
+    }
+
     /// The same for a tool.
     fn tool<T>(
         &self,
-        call: impl FnOnce(&mut Book, &Given) -> Result<T, Fault>,
+        caller: &Caller,
+        call: impl Fn(&mut Book, &Given) -> Result<T, Fault>,
     ) -> Result<T, Fault> {
+        if caller.folder.to_str().is_none() {
+            return Err(crate::book::unnamed());
+        }
         // The words of the system could hold the name of a folder.
         let failed = |_| Fault::Failed("the daemon could not save it. Try again later".into());
         self.act(call).map_err(failed)?
@@ -149,7 +201,8 @@ impl<S: Store, M: Machine, F: Fn(&LogId) + Send + Sync + 'static> Daemon<S, M, F
 
     /// What became of a text, once the log has it, the owner is asked, or it takes too long.
     fn outcome(&self, session: &Session, n: u64) -> Result<Outcome, Fault> {
-        let forgotten = || Fault::Failed("this session was forgotten meanwhile".into());
+        // The session was forgotten meanwhile. Its text leaves all the same.
+        let queued = || Outcome::Queued { draft: crate::book::draft(n) };
         let is_over = |outcome: &Outcome| !matches!(outcome, Outcome::Queued { .. });
         let look = |book: &mut Book| {
             let outcome = book.outcome(session, n);
@@ -159,7 +212,7 @@ impl<S: Store, M: Machine, F: Fn(&LogId) + Send + Sync + 'static> Daemon<S, M, F
         if let Some(outcome) = self.until(SOON, look)
             && outcome.as_ref().is_none_or(is_over)
         {
-            return outcome.ok_or_else(forgotten);
+            return Ok(outcome.unwrap_or_else(queued));
         }
         let waited = self.act(|book, _| {
             book.waited(session, n);
@@ -167,7 +220,7 @@ impl<S: Store, M: Machine, F: Fn(&LogId) + Send + Sync + 'static> Daemon<S, M, F
         });
         // The text is safe, whatever becomes of this mark.
         let outcome = waited.unwrap_or_else(|_| self.book().outcome(session, n));
-        outcome.ok_or_else(forgotten)
+        Ok(outcome.unwrap_or_else(queued))
     }
 
     /// The owner stops the agent on this machine, whatever the relay does.
@@ -188,36 +241,51 @@ impl<S: Store, M: Machine, F: Fn(&LogId) + Send + Sync + 'static> Daemon<S, M, F
 
 impl<S: Store, M: Machine, F: Fn(&LogId) + Send + Sync + 'static> Desk for Daemon<S, M, F> {
     fn entered(&self, room: Room<'_>, by: &DeviceId, at: Position) -> io::Result<()> {
-        self.act(|book, given| book.entered(room, by, at, given))?
+        self.keeper(room.log, |book, given| book.entered(room, by, at, given))
     }
     fn came(&self, room: Room<'_>, came: Came<'_>) -> io::Result<()> {
-        self.act(|book, given| book.came(room, came, given))?
+        self.keeper(room.log, |book, given| book.came(room, came, given))
     }
     fn next(&self, room: Room<'_>, waiting: &[RequestId]) -> io::Result<Order> {
-        self.act(|book, given| book.next(room, waiting, given))?
+        self.keeper(room.log, |book, given| book.next(room, waiting, given))
+    }
+    fn has_work(&self, log: &LogId) -> io::Result<bool> {
+        let (book, _, answer) = self.tries(|book, given| {
+            io::Result::Ok((book.has_work(log, given)?, book.is_followed(log)))
+        });
+        drop(book);
+        let (has_work, is_followed) = answer?;
+        // One that was silent too long stays so until it has read its log.
+        if is_followed {
+            self.heard().insert(log.clone(), self.machine.clock() / 1000);
+        }
+        Ok(has_work)
+    }
+    fn may_leave(&self, log: &LogId, request: &RequestId) -> io::Result<bool> {
+        Ok(self.tries(|book, given| book.may_leave(log, request, given)).2)
     }
     fn queued(&self, log: &LogId, request: &RequestId) -> io::Result<()> {
-        self.act(|book, _| book.queued(log, request))?
+        self.keeper(log, |book, _| book.queued(log, request))
     }
-    fn dropped(&self, log: &LogId, request: &RequestId) -> io::Result<()> {
-        self.act(|book, _| book.dropped(log, request))?
+    fn dropped(&self, log: &LogId, request: &RequestId, why: Dropped) -> io::Result<()> {
+        self.keeper(log, |book, given| book.dropped(log, request, why, given))
     }
     fn stands(&self, log: &LogId, standing: Standing) -> io::Result<()> {
-        self.act(|book, given| book.stands(log, &standing, given))?
+        self.keeper(log, |book, given| book.stands(log, &standing, given))
     }
 }
 
 impl<S: Store, M: Machine, F: Fn(&LogId) + Send + Sync + 'static> Service for Daemon<S, M, F> {
     fn join(&self, caller: &Caller, join: Join) -> Result<Joined, Fault> {
-        self.tool(|book, given| book.join(caller, join, given))
+        self.tool(caller, |book, given| book.join(caller, join.clone(), given))
     }
 
     fn inbox(&self, caller: &Caller, inbox: Inbox) -> Result<Waiting, Fault> {
-        self.tool(|book, given| book.inbox(caller, inbox, given))
+        self.tool(caller, |book, given| book.inbox(caller, inbox.clone(), given))
     }
 
     fn read(&self, caller: &Caller, read: Read) -> Result<Letter, Fault> {
-        self.tool(|book, given| book.read(caller, read, given))
+        self.tool(caller, |book, given| book.read(caller, read.clone(), given))
     }
 
     fn got(&self, caller: &Caller, read: Read) {
@@ -232,13 +300,13 @@ impl<S: Store, M: Machine, F: Fn(&LogId) + Send + Sync + 'static> Service for Da
 
     fn send(&self, caller: &Caller, send: Sends) -> Result<Outcome, Fault> {
         let session = send.session.clone();
-        let n = self.tool(|book, given| book.send(caller, send, given))?;
+        let n = self.tool(caller, |book, given| book.send(caller, send.clone(), given))?;
         self.outcome(&session, n)
     }
 
     fn claim(&self, caller: &Caller, claim: Claim) -> Result<Claimed, Fault> {
         let session = claim.session.clone();
-        let (n, at) = self.tool(|book, given| book.claim(caller, claim, given))?;
+        let (n, at) = self.tool(caller, |book, given| book.claim(caller, claim.clone(), given))?;
         let look = |book: &mut Book| {
             let given = Given::new(self.machine.clock() / 1000, &self.machine);
             book.claimed(&session, (n, &at), &given)
@@ -246,7 +314,7 @@ impl<S: Store, M: Machine, F: Fn(&LogId) + Send + Sync + 'static> Service for Da
         if let Some(claimed) = self.until(CLAIMED, look) {
             return claimed;
         }
-        self.tool(|book, given| {
+        self.tool(caller, |book, given| {
             let late = || Err(Fault::Failed(crate::book::LATE.into()));
             book.claimed(&session, (n, &at), given).unwrap_or_else(|| {
                 book.cancel(n);
@@ -257,7 +325,7 @@ impl<S: Store, M: Machine, F: Fn(&LogId) + Send + Sync + 'static> Service for Da
 
     fn done(&self, caller: &Caller, done: Done) -> Result<Outcome, Fault> {
         let session = done.session.clone();
-        let n = self.tool(|book, given| book.done(caller, done, given))?;
+        let n = self.tool(caller, |book, given| book.done(caller, done.clone(), given))?;
         self.outcome(&session, n)
     }
 
@@ -268,7 +336,8 @@ impl<S: Store, M: Machine, F: Fn(&LogId) + Send + Sync + 'static> Service for Da
         after: Option<Number>,
         wait: Duration,
     ) -> Result<Heard, Fault> {
-        let (hears, heard) = self.tool(|book, given| book.watch(caller, session, after, given))?;
+        let (hears, heard) =
+            self.tool(caller, |book, given| book.watch(caller, session, after, given))?;
         if heard.event.is_some() {
             return Ok(heard);
         }

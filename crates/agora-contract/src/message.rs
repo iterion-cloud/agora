@@ -293,6 +293,9 @@ pub struct Draft {
     /// that someone in `channel` had no access to, each once.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub sources: Vec<LogId>,
+    /// The last draft of the same text that this home shows: it is over.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub replaces: Option<MessageId>,
 }
 
 #[derive(Deserialize)]
@@ -302,6 +305,8 @@ struct RawDraft {
     why: Reasons,
     #[serde(default)]
     sources: Vec<LogId>,
+    #[serde(default, deserialize_with = "present")]
+    replaces: Option<MessageId>,
 }
 
 impl TryFrom<RawDraft> for Draft {
@@ -314,7 +319,8 @@ impl TryFrom<RawDraft> for Draft {
         if r.sources.len() > SOURCES || !each_once {
             return Err("up to 256 sources, each once");
         }
-        Ok(Self { channel: r.channel, kind: r.kind, why: r.why, sources: r.sources })
+        let RawDraft { channel, kind, why, sources, replaces } = r;
+        Ok(Self { channel, kind, why, sources, replaces })
     }
 }
 

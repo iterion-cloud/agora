@@ -185,7 +185,7 @@
       }
     },
     "Waiting": {
-      "description": "The oldest first. more: others wait after these. drafts: what this session wrote and that had to wait, for a day after it was sent or declined.",
+      "description": "The oldest first. more: others wait after these. drafts: what this session wrote and that had to wait, for a day after it was sent, declined or refused.",
       "type": "object",
       "required": ["messages", "more", "drafts"],
       "properties": {
@@ -228,7 +228,7 @@
       }
     },
     "Outcome": {
-      "description": "sent: it is in the channel. queued: the relay is out of reach, and it leaves on its own later. held: the owner has to agree first. declined: they do not want it sent.",
+      "description": "sent: it is in the channel. queued: the relay is out of reach, and it leaves on its own later. held: the owner has to agree first. declined: they do not want it sent. refused: it will never leave.",
       "type": "object",
       "required": ["state"],
       "oneOf": [
@@ -243,6 +243,14 @@
         {
           "required": ["draft"],
           "properties": { "state": {"enum": ["queued", "declined"]}, "draft": {"$ref": "#/$defs/Draft"} }
+        },
+        {
+          "required": ["draft", "why"],
+          "properties": {
+            "state": { "const": "refused" },
+            "draft": { "$ref": "#/$defs/Draft" },
+            "why": { "$ref": "#/$defs/Unsent" }
+          }
         },
         {
           "required": ["draft", "why"],
@@ -320,9 +328,21 @@
           "properties": { "event": {"const": "declined"}, "draft": {"$ref": "#/$defs/Draft"} }
         },
         {
+          "required": ["draft", "why"],
+          "properties": {
+            "event": { "const": "refused" },
+            "draft": { "$ref": "#/$defs/Draft" },
+            "why": { "$ref": "#/$defs/Unsent" }
+          }
+        },
+        {
           "properties": { "event": {"enum": ["stopped", "resumed"]} }
         }
       ]
+    },
+    "Unsent": {
+      "description": "too_large: for the relay. needs_draft: the owner has to see it, and agora_done carries no draft. given_up: it came back too many times.",
+      "enum": ["too_large", "needs_draft", "given_up"]
     },
     "MessageName": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,31}(\\.[0-9a-f]{4,32})?#[1-9][0-9]{0,15}$" },
     "Address": { "type": "string", "pattern": "^[a-z0-9][a-z0-9./-]{0,63}$" },

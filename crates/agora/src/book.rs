@@ -11,14 +11,14 @@ mod home;
 mod outbox;
 mod rules;
 
-pub use channel::{GONE, GROUPS, KNOWN, Stands};
-pub use outbox::DAYS;
+pub use channel::{GONE, GROUPS, KNOWN, LOST, Lost, Stands};
+pub use outbox::{DAYS, IN_HAND, RETURNS};
 pub use rules::{Carried, Given, Machine, Unreadable};
 
 use crate::{
     mail::{Arrived, At, Hears, Mail},
     names::Labels,
-    room::{Came, Room, Standing, What as Entry},
+    room::{Came, Room, Standing, What as Entry, Words},
     server::{Caller, Fault, Heard},
 };
 use agora_contract::{
@@ -26,20 +26,20 @@ use agora_contract::{
     directory::{Device, Owner, fingerprint},
     harness::{
         self, CLAIM_SECONDS, Claimed, DRAFT_SECONDS, Error, Inbox, Join, Joined, Letter, MEMBERS,
-        Outcome, Read, Refusal, Sent, Standing as Whose, Waiting,
+        Outcome, Read, Refusal, Sent, Standing as Whose, Unsent, Waiting,
     },
     ids::{
-        AgentId, DeviceId, Digest, EntryNumber, Folder, Harness, Key, LogId, MessageName, Model,
-        Number, Party, PersonId, Role, Session,
+        AgentId, DeviceId, Digest, EntryNumber, Folder, Harness, Key, LogId, MessageId,
+        MessageName, Model, Number, Party, PersonId, Role, Session,
     },
     message::{self, Content, HOPS, Identity, Message, Receipt, Rejected, State},
     policy::Class,
     relay::Position,
 };
 use agora_core::outgoing::{Contacts, Day, Refused, Sources, Verdict};
-use channel::{Channel, identity, stricter};
+use channel::{Channel, identity};
 use home::{Decided, Door, House};
-use outbox::{Item, Look, Place, Stage, What};
+use outbox::{DONE, Item, Look, Place, READ, Stage, What, has_words};
 use rules::{is_there, reaches, rules_of};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -87,6 +87,7 @@ const POLICY: &str = "Agents may not write in this channel. You can read it.";
 const LIMIT: &str = "A limit of your owner does not allow it. Do not try another way: ask them.";
 const PROJECT: &str = "The .agora.yaml of this project does not allow it. Tell your owner.";
 const UNREADABLE: &str = "The .agora.yaml of this project cannot be read, so nothing is done here. Tell your owner to correct it.";
+const FOLDER: &str = "The path of this folder is not plain text, so no session can work here. Tell your owner to rename it.";
 const HOUR_FULL: &str = "Too many messages went to this channel in an hour. Try again later.";
 const TOO_MANY_HOPS: &str =
     "Agents have answered each other too many times here. Ask your owner to answer.";
@@ -96,7 +97,7 @@ const KEYS_FULL: &str = "This session has written too many messages. Call agora_
 const NEVER: &str =
     "This session never had this claim. Give the generation that agora_claim answered, or none.";
 const READ_FULL: &str = "This project has read from too many channels. Only your owner can have it forget them. Tell them.";
-const LOST: &str =
+const TAKEN: &str =
     "Someone else took it first. Go on with something else, or read the message again to see who.";
 const AWAY: &str =
     "the relay does not answer, and nobody would know of this claim. Try again later";
@@ -108,12 +109,17 @@ fn no(error: Error, hint: impl Into<String>) -> Fault {
     Refusal { error, hint: hint.into() }.into()
 }
 
+/// The store keeps the folder of each session as text.
+pub(crate) fn unnamed() -> Fault {
+    no(Error::NotAllowed, FOLDER)
+}
+
 fn number(n: u64) -> Number {
     n.try_into().expect("numbers and times stay below 2^53")
 }
 
 /// How the agent calls what it wrote and that waits.
-fn draft(n: u64) -> EntryNumber {
+pub(crate) fn draft(n: u64) -> EntryNumber {
     n.try_into().expect("they start at 1")
 }
 
@@ -165,6 +171,7 @@ struct Said {
 enum End {
     Sent(MessageName),
     Declined,
+    Refused(Unsent),
 }
 
 /// A text of a session, that the same call must not write again.
@@ -175,6 +182,8 @@ struct Wrote {
     call: Option<Digest>,
     /// The agent heard that it had to wait.
     waited: bool,
+    /// Its owner was asked.
+    held: bool,
     end: Option<(End, u64)>,
 }
 
@@ -244,8 +253,10 @@ pub struct Followed {
     /// The device that let this one in.
     pub by: DeviceId,
     pub stands: Stands,
-    /// Why it is paused or over, in words of this program.
-    pub why: String,
+    /// Why it is paused or over, or what its owner has to know while it goes on.
+    pub why: Option<Words>,
+    /// What will never leave, the oldest first.
+    pub lost: Vec<Lost>,
     /// It is the home of the agent.
     pub is_home: bool,
 }
@@ -274,6 +285,8 @@ pub struct Book {
     decided: Decided,
     /// The home where the drafts and the days are.
     door: Option<Door>,
+    /// The agent was stopped on this machine while it had no home: the next one hears of it.
+    halt: Option<MessageId>,
     /// The channels whose keeper may have something to do.
     #[serde(skip)]
     stirred: BTreeSet<LogId>,
@@ -298,6 +311,7 @@ impl Book {
             last: 0,
             decided: Decided::NOTHING,
             door: None,
+            halt: None,
             stirred: BTreeSet::new(),
         }
     }
@@ -312,8 +326,12 @@ impl Book {
         self.mail.start(given.now);
         let mut there = vec![];
         for (log, channel) in &mut self.channels {
-            if channel.stands == Stands::Follows {
+            if matches!(channel.stands, Stands::Follows | Stands::Paused) {
                 channel.stands = Stands::Away;
+                channel.why = None;
+            }
+            if let Some(house) = &mut channel.house {
+                house.is_mute = false;
             }
             there.push((log.clone(), channel.owners(), channel.policy.class));
         }
@@ -330,6 +348,21 @@ impl Book {
         self.settle(given);
     }
 
+    /// These keepers said nothing for a while: the machine slept, or they are gone. What waits
+    /// for their channels waits until each is read again to its end.
+    pub fn silent(&mut self, is_silent: impl Fn(&LogId) -> bool) {
+        let mut any = false;
+        for (log, channel) in &mut self.channels {
+            if channel.stands == Stands::Follows && is_silent(log) {
+                channel.stands = Stands::Away;
+                any = true;
+            }
+        }
+        if any {
+            self.doubt();
+        }
+    }
+
     /// The keepers that may have something to do since the last time.
     pub fn stirred(&mut self) -> BTreeSet<LogId> {
         std::mem::take(&mut self.stirred)
@@ -343,6 +376,7 @@ impl Book {
             by: channel.by.clone(),
             stands: channel.stands,
             why: channel.why.clone(),
+            lost: channel.lost.iter().cloned().collect(),
             is_home: home == Some(log),
         };
         self.channels.iter().map(shown).collect()
@@ -353,6 +387,11 @@ impl Book {
         self.decide(given.now);
         self.tidy(given.now);
         self.wake(given);
+    }
+
+    /// Whether this channel was read to its end a moment ago.
+    pub fn is_followed(&self, log: &LogId) -> bool {
+        self.channels.get(log).is_some_and(|channel| channel.stands == Stands::Follows)
     }
 
     // What the keepers say.
@@ -389,15 +428,18 @@ impl Book {
         let label = self.labels.give(log, &room.policy.name, &file);
         let mut new = Channel::new(room, label, by, at.number);
         if Self::is_house(&self.me, &new) {
-            new.house = Some(House::new(&self.me, at.number, at.digest));
+            let mut house = House::new(&self.me, at.number, at.digest);
+            // A stop that no home has shown goes with the agent.
+            house.halt = self.halt.take();
+            new.house = Some(house);
         }
         if self.channels.contains_key(log) {
             // Nobody was there, as far as this device knows.
             self.stay(log, &[]);
-            self.abandon(log);
+            self.abandon(log, given);
             let channel = self.channel(log)?;
             if let (Some(new), Some(old)) = (&mut new.house, channel.house.take()) {
-                new.halt = old.halt;
+                new.halt = old.halt.or(new.halt.take());
             }
             channel.again(new);
         } else {
@@ -405,6 +447,12 @@ impl Book {
             self.channels.insert(log.clone(), new);
         }
         self.reclassify(log, room.policy.class);
+        let homes = self.channels.values().filter(|one| !one.is_over() && one.house.is_some());
+        if homes.count() > 1 {
+            // The owner closes one, then confirms in the other.
+            let houses = self.channels.values_mut().filter_map(|one| one.house.as_mut());
+            houses.for_each(|house| house.home.stop(house.home.last()));
+        }
         // It may be another home, or hold what nobody could read until now.
         self.doubt();
         self.review(given);
@@ -491,6 +539,8 @@ impl Book {
             return Err(io::Error::new(io::ErrorKind::InvalidData, why));
         }
         channel.last = number.get();
+        // Whatever it is, it may count for what is in hand.
+        channel.doubt();
         if let Some(house) = &mut channel.house {
             house.read(number, digest);
         }
@@ -504,6 +554,7 @@ impl Book {
                     let channel = self.channel(log)?;
                     let effect = channel.hear(at, &author, &message, false);
                     if effect != agora_contract::claims::Effect::Duplicate {
+                        self.elsewhere(log, at, &author, &message, given);
                         self.decides(log, at, by, &message, given);
                         self.comes(log, number, &message, given);
                     }
@@ -515,6 +566,23 @@ impl Book {
         }
         self.settle(given);
         Ok(())
+    }
+
+    /// Another device of this agent wrote: its hour is the same.
+    fn elsewhere(
+        &mut self,
+        log: &LogId,
+        (_, time): (EntryNumber, Number),
+        author: &Identity,
+        message: &Message,
+        given: &Given,
+    ) {
+        let counts = has_words(message) || matches!(message.content, Content::Claim(_));
+        if *author == self.myself() && counts {
+            self.last += 1;
+            let channel = self.channels.get_mut(log).expect("it is known");
+            channel.wrote.insert(self.last, time.get().min(given.now));
+        }
     }
 
     /// A message of the log goes to the sessions that it is for.
@@ -576,13 +644,15 @@ impl Book {
         let channel = if is_over { self.channel(log)? } else { self.live(log)? };
         let was = std::mem::replace(&mut channel.stands, standing.into());
         channel.why = match standing {
-            Standing::Paused(why) | Standing::Over(why) => why.clone(),
-            Standing::Follows | Standing::Away => String::new(),
+            Standing::Warns(why) | Standing::Paused(why) | Standing::Over(why) => Some(why.clone()),
+            Standing::Follows | Standing::Away => None,
         };
         if channel.stands == was {
             return Ok(());
         }
         if channel.is_over() {
+            let untold = channel.house.as_mut().and_then(|house| house.halt.take());
+            self.halt = self.halt.take().or(untold);
             // Texts wait for the channel to come back. Nobody waits for the rest.
             let is_text = |item: &Item| matches!(item.what, What::Said { .. } | What::Done { .. });
             self.items.retain(|_, item| item.place.channel != *log || is_text(item));
@@ -721,7 +791,7 @@ impl Book {
         let mut letter = letter.ok_or_else(|| no(Error::UnknownMessage, NO_MESSAGE))?;
         let channel = &self.channels[&at.channel];
         let group = channel.group(at.number);
-        let class = stricter(group.class, channel.policy.class);
+        let class = channel.class_since(at.number);
         if class != Class::Public {
             let had = group.people.clone();
             let project = self.speakers[&read.session].project.clone();
@@ -792,13 +862,15 @@ impl Book {
         let Some(known) = known else { return };
         let receipt =
             Receipt { of: known.name.clone(), state: State::Read, generation: None, reason: None };
-        let message = self.from(session, "Read.", Content::Receipt(receipt), given);
+        let message = self.from(session, READ, Content::Receipt(receipt), given);
         let item = Item {
             id: message.id.clone(),
             place: Self::place(&seat.folder.clone(), &at.channel),
             what: What::Read { bytes: self.written(&message) },
             stage: Stage::Ready,
             reading: self.reading(session),
+            returned: [0; 2],
+            shown: None,
         };
         self.keep(item, given);
         let receipts = self.items.iter().filter(|(_, item)| matches!(item.what, What::Read { .. }));
@@ -868,7 +940,7 @@ impl Book {
                     place,
                     limits,
                     sources: self.sources(reading),
-                    contacts: &self.contacts,
+                    contacts: &self.contacts(&place.channel, None),
                     given,
                 };
                 self.judge(&look, message, None)
@@ -964,10 +1036,22 @@ impl Book {
         let verdict = self.first_look(&place, reading, &message, false, given)?;
         let bytes = String::from_utf8(bytes).expect("JSON");
         let what = What::Said { session: session.clone(), bytes };
-        let item = Item { id: message.id.clone(), place, what, stage: Stage::Ready, reading };
+        let item = Item {
+            id: message.id.clone(),
+            place,
+            what,
+            stage: Stage::Ready,
+            reading,
+            returned: [0; 2],
+            shown: None,
+        };
         let n = self.keep(item, given);
         let call = send.key.is_some().then_some(call);
-        self.wrote(session, n, Wrote { key: send.key.clone(), call, waited: false, end: None });
+        self.wrote(
+            session,
+            n,
+            Wrote { key: send.key.clone(), call, waited: false, held: false, end: None },
+        );
         self.mail.wrote(session, &log, given.now);
         // Before the home is read, nobody knows whether the owner has to be asked.
         if matches!(verdict, Verdict::Hold { .. }) && self.is_current(reading) {
@@ -1008,6 +1092,7 @@ impl Book {
                 Outcome::Sent { message: message.clone(), draft: wrote.waited.then(|| draft(n)) }
             }
             Some((End::Declined, _)) => Outcome::Declined { draft: draft(n) },
+            Some((End::Refused(why), _)) => Outcome::Refused { draft: draft(n), why: *why },
             None => match self.items.get(&n).map(|item| &item.stage) {
                 Some(Stage::Asks { why, .. }) => {
                     Outcome::Held { draft: draft(n), why: why.clone() }
@@ -1066,7 +1151,15 @@ impl Book {
         let reading = self.reading(session);
         self.first_look(&place, reading, &message, false, given)?;
         self.has(session, &at, given);
-        let item = Item { id: message.id, place, what, stage: Stage::Ready, reading };
+        let item = Item {
+            id: message.id,
+            place,
+            what,
+            stage: Stage::Ready,
+            reading,
+            returned: [0; 2],
+            shown: None,
+        };
         let n = self.keep(item, given);
         self.settle(given);
         Ok((n, at))
@@ -1109,7 +1202,7 @@ impl Book {
             let (_, generation) = channel.claims.holder(&known.name, now);
             Some(Claimed { generation: generation.try_into().ok()?, until })
         });
-        Some(held.ok_or_else(|| no(Error::Taken, LOST)))
+        Some(held.ok_or_else(|| no(Error::Taken, TAKEN)))
     }
 
     /// Nobody waits for this claim any more.
@@ -1156,16 +1249,28 @@ impl Book {
         }
         let receipt = Receipt { of, state: State::Done, generation: done.generation, reason: None };
         let words = done.text.is_some();
-        let text = done.text.as_deref().unwrap_or("Done.");
+        let text = done.text.as_deref().unwrap_or(DONE);
         let message = self.from(session, text, Content::Receipt(receipt), given);
         let place = Self::place(&caller.folder, &at.channel);
         let reading = self.reading(session);
         self.first_look(&place, reading, &message, !words, given)?;
         self.has(session, &at, given);
         let what = What::Done { session: session.clone(), bytes: self.written(&message), words };
-        let item = Item { id: message.id, place, what, stage: Stage::Ready, reading };
+        let item = Item {
+            id: message.id,
+            place,
+            what,
+            stage: Stage::Ready,
+            reading,
+            returned: [0; 2],
+            shown: None,
+        };
         let n = self.keep(item, given);
-        self.wrote(session, n, Wrote { key: None, call: Some(call), waited: false, end: None });
+        self.wrote(
+            session,
+            n,
+            Wrote { key: None, call: Some(call), waited: false, held: false, end: None },
+        );
         self.mail.wrote(session, &at.channel, given.now);
         self.settle(given);
         Ok(n)

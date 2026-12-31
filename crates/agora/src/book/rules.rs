@@ -12,7 +12,7 @@ use agora_contract::{
     message::{self, Identity},
 };
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
 };
@@ -43,19 +43,74 @@ pub struct Given<'a> {
     /// In seconds since 1970.
     pub now: u64,
     pub machine: &'a dyn Machine,
-    projects: RefCell<BTreeMap<PathBuf, Result<Carried, Unreadable>>>,
+    projects: RefCell<BTreeMap<PathBuf, Option<Result<Carried, Unreadable>>>>,
+    inside: RefCell<BTreeMap<(Folder, PathBuf), Option<bool>>>,
+    /// Someone waits: no file can be read now.
+    is_held: Cell<bool>,
+    lacks: Cell<bool>,
 }
 
 impl<'a> Given<'a> {
     pub fn new(now: u64, machine: &'a dyn Machine) -> Self {
-        Self { now, machine, projects: RefCell::default() }
+        Self {
+            now,
+            machine,
+            projects: RefCell::default(),
+            inside: RefCell::default(),
+            is_held: Cell::new(false),
+            lacks: Cell::new(false),
+        }
+    }
+
+    /// While a lock is held, what the files say has to be here already. What is not makes
+    /// [`Given::lacks`] true, and the call then counts for nothing.
+    pub fn holds(&self, is_held: bool) {
+        self.is_held.set(is_held);
+    }
+
+    pub fn lacks(&self) -> bool {
+        self.lacks.get()
+    }
+
+    /// Reads what a call lacked, without a lock.
+    pub fn completes(&self) {
+        self.is_held.set(false);
+        self.lacks.set(false);
+        for (folder, found) in self.projects.borrow_mut().iter_mut() {
+            if found.is_none() {
+                *found = Some(self.machine.project(folder));
+            }
+        }
+        for ((limit, folder), found) in self.inside.borrow_mut().iter_mut() {
+            found.get_or_insert_with(|| self.machine.inside(limit, folder));
+        }
     }
 
     /// Each file is read once in a call.
     pub(super) fn project(&self, folder: &Path) -> Result<Carried, Unreadable> {
         let mut projects = self.projects.borrow_mut();
-        let read = || self.machine.project(folder);
-        projects.entry(folder.to_owned()).or_insert_with(read).clone()
+        let found = projects.entry(folder.to_owned()).or_default();
+        if found.is_none() {
+            if self.is_held.get() {
+                self.lacks.set(true);
+                return Err(Unreadable);
+            }
+            *found = Some(self.machine.project(folder));
+        }
+        found.clone().expect("it was just read")
+    }
+
+    pub(super) fn inside(&self, limit: &Folder, folder: &Path) -> bool {
+        let mut inside = self.inside.borrow_mut();
+        let found = inside.entry((limit.clone(), folder.to_owned())).or_default();
+        if found.is_none() {
+            if self.is_held.get() {
+                self.lacks.set(true);
+                return false;
+            }
+            *found = Some(self.machine.inside(limit, folder));
+        }
+        found.expect("it was just read")
     }
 
     pub(super) fn id<T: TryFrom<String>>(&self) -> T {
@@ -172,7 +227,7 @@ impl<'a> Rules<'a> {
     }
 
     pub fn without_project(&self, log: &LogId, folder: &Path, of: Option<&Project>) -> Limits {
-        let inside = |limit: &Folder| self.given.machine.inside(limit, folder);
+        let inside = |limit: &Folder| self.given.inside(limit, folder);
         self.config().limits(&self.setting(log), inside, of)
     }
 

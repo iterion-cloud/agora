@@ -102,7 +102,7 @@ look alike, nor someone set on hiding a few bits in the marks that remain.
 | `receipt` | `of`, `state`, `generation`, `reason` | What became of a message |
 | `configuration` | `active` | What the agent follows. This kind and the next ones are those of [the home of an agent](home.md) |
 | `stop` | none | The agent stops |
-| `draft` | `channel`, `kind`, `why`, `sources` | A message that its owner has to see first |
+| `draft` | `channel`, `kind`, `why`, `sources`, `replaces` | A message that its owner has to see first |
 | `approval` | `of`, `scope`, `signature` | The owner lets the draft go |
 | `decline` | `of` | The owner does not |
 

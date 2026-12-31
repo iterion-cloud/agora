@@ -8,7 +8,7 @@ use agora::{
     book::{
         CHANNELS, DAYS, GONE, GROUPS, HAD, KEYS, KNOWN, MET, PROJECTS, RECEIPTS, TEXTS, Unreadable,
     },
-    room::{Order, Standing},
+    room::{Dropped, Order, Standing},
     server::Fault,
 };
 use agora_contract::{
@@ -39,23 +39,6 @@ fn is_queued(outcome: &Outcome) -> bool {
 }
 fn is_sent(outcome: &Outcome) -> bool {
     matches!(outcome, Outcome::Sent { .. })
-}
-/// What the book tells the keeper of a channel that has read all of it, with these notes in hand.
-fn next(world: &mut World, c: usize, waiting: &[RequestId]) -> Order {
-    let (log, line) = (world.logs[c].id.clone(), world.logs[c].last().clone());
-    world.act(|book, given| in_room(&log, &line, |room| book.next(room, waiting, given))).unwrap()
-}
-/// The same, when it has to be a note, that the keeper then queues.
-fn queues(world: &mut World, c: usize, waiting: &[RequestId]) -> (RequestId, Vec<u8>) {
-    let order = next(world, c, waiting);
-    let Order::Write(bytes) = order else { panic!("{order:?}") };
-    let (log, request) = (world.logs[c].id.clone(), world.id::<RequestId>());
-    world.act(|book, _| book.queued(&log, &request)).unwrap();
-    (request, bytes)
-}
-fn drops(world: &mut World, c: usize, request: &RequestId) {
-    let log = world.logs[c].id.clone();
-    world.act(|book, _| book.dropped(&log, request)).unwrap();
 }
 /// The one draft that the home shows, answered or not.
 fn draft(world: &World, i: usize) -> Vec<u8> {
@@ -127,7 +110,7 @@ fn an_agent_with_two_homes_is_stopped() {
     world.settle();
     assert!(world.book.is_stopped());
     let log = world.logs[HOME].id.clone();
-    let over = Standing::Over("closed".into());
+    let over = Standing::Over(words("closed"));
     world.act(|book, given| book.stands(&log, &over, given)).unwrap();
     // The one that is left was never confirmed in.
     assert!(world.book.is_stopped());
@@ -219,7 +202,7 @@ fn a_stop_takes_back_what_waits_and_it_goes_on_with_the_agent() {
     world.turn(HOME);
     while let Order::Recall(request) = next(&mut world, &requests) {
         requests.retain(|one| *one != request);
-        world.act(|book, _| book.dropped(&log, &request)).unwrap();
+        world.act(|book, given| book.dropped(&log, &request, Dropped::Recalled, given)).unwrap();
     }
     assert_eq!(requests, []);
     assert!(is_queued(&world.outcome(&a, n)));
@@ -661,7 +644,7 @@ fn what_waits_is_judged_again_when_a_class_changes_and_not_for_a_letter() {
     assert_eq!(waiting.len(), 2);
     while let Some(first) = waiting.first().cloned() {
         assert_eq!(next(&mut world, &waiting), Order::Recall(first.clone()));
-        world.act(|book, _| book.dropped(&log, &first)).unwrap();
+        world.act(|book, given| book.dropped(&log, &first, Dropped::Recalled, given)).unwrap();
         waiting.remove(0);
     }
     assert_eq!(next(&mut world, &waiting), Order::Nothing);
@@ -739,7 +722,7 @@ fn a_day_goes_with_its_home() {
     world.approve(&draft(&world, 0), Scope::Day, OWNER);
     world.settle();
     let log = world.logs[HOME].id.clone();
-    let over = Standing::Over("closed".into());
+    let over = Standing::Over(words("closed"));
     world.act(|book, given| book.stands(&log, &over, given)).unwrap();
     world.keepers[HOME].is_out = true;
     let second = world.open("home-again", Class::Restricted, &[OWNER, ME]);
@@ -1217,35 +1200,6 @@ fn a_receipt_waits_for_what_introduces_it() {
     assert_eq!(world.mine(ROOM).len(), 4);
 }
 
-/// The keeper encrypts all that this channel has to write, and stops before any of it leaves.
-fn holds(world: &mut World, c: usize) {
-    loop {
-        let waiting: Vec<_> = world.keepers[c].outbox.iter().map(|out| out.0.clone()).collect();
-        let order = next(world, c, &waiting);
-        let Order::Write(bytes) = order else { return assert_eq!(order, Order::Nothing) };
-        let (log, request) = (world.logs[c].id.clone(), world.id::<RequestId>());
-        world.act(|book, _| book.queued(&log, &request)).unwrap();
-        let epoch = world.logs[c].epoch(world.keepers[c].read);
-        world.keepers[c].outbox.push((request, bytes, epoch, false));
-    }
-}
-/// The texts that the keeper of this channel has in hand.
-fn in_hand(world: &World, c: usize) -> Vec<String> {
-    let has = world.keepers[c].outbox.iter();
-    let read = |bytes: &[u8]| Message::read(bytes, &identity(ME)).unwrap();
-    let texts = has.map(|out| read(&out.1)).filter(|it| it.content == Content::Note);
-    texts.map(|message| message.text).collect()
-}
-/// How many notes were encrypted, how many taken back, and how often the keeper had to wait.
-fn did(world: &mut World, c: usize) -> (usize, usize, usize) {
-    let did = std::mem::take(&mut world.did);
-    let count = |is: fn(&Did) -> Option<usize>| did.iter().filter(|it| is(it) == Some(c)).count();
-    (
-        count(|did| if let Did::Write(c, _) = did { Some(*c) } else { None }),
-        count(|did| if let Did::Recall(c, _) = did { Some(*c) } else { None }),
-        count(|did| if let Did::Wait(c) = did { Some(*c) } else { None }),
-    )
-}
 /// The daemon starts again, or only the relay was away.
 fn comes_again(world: &mut World, is_start: bool) {
     if is_start {
@@ -1349,7 +1303,7 @@ fn only_what_may_not_leave_any_more_comes_back() {
 /// Nobody will read it soon. The text stays, and is encrypted again once the home is read.
 #[test]
 fn a_home_that_is_paused_or_over_takes_the_notes_back() {
-    let standings = [Standing::Paused("update".into()), Standing::Over("closed".into())];
+    let standings = [Standing::Paused(words("update")), Standing::Over(words("closed"))];
     for standing in standings {
         let mut world = World::running(free());
         let a = world.join("a", "/work/a");
@@ -1833,9 +1787,9 @@ fn a_channel_that_stopped_says_so() {
         world.act(|book, given| book.stands(&log, &standing, given)).unwrap();
     };
     let n = world.send(&a, ROOM, "hello").unwrap();
-    stands(&mut world, Standing::Paused("update this program".into()));
+    stands(&mut world, Standing::Paused(words("update this program")));
     assert_eq!(error(world.send(&a, ROOM, "again")), Error::ChannelPaused);
-    stands(&mut world, Standing::Over("closed".into()));
+    stands(&mut world, Standing::Over(words("closed")));
     assert_eq!(error(world.send(&a, ROOM, "again")), Error::UnknownChannel);
     let join = serde_json::from_value(json!({"session": a.as_str()})).unwrap();
     let joined = world.act(|book, given| book.join(&at_work(&a), join, given)).unwrap();
@@ -2127,7 +2081,7 @@ fn so_many_channels_are_followed() {
     let more = world.open("one-more", Class::Internal, &[OWNER, ME]);
     assert!(enter(&mut world, more).is_err());
     let over: LogId = world.logs[ROOM].id.clone();
-    world.act(|book, given| book.stands(&over, &Standing::Over("closed".into()), given)).unwrap();
+    world.act(|book, given| book.stands(&over, &Standing::Over(words("closed")), given)).unwrap();
     enter(&mut world, more).unwrap();
     assert!(world.book.followed().iter().all(|one| one.log != over));
 }
@@ -2224,18 +2178,25 @@ fn so_many_notes_that_were_let_go_are_known() {
     for (times, copies) in [(GONE, 1), (GONE + 1, 2)] {
         let mut world = World::running(free());
         let a = world.join("a", "/work/a");
-        world.send(&a, ROOM, "hello").unwrap();
+        world.send(&a, ROOM, "one").unwrap();
         let who = queues(&mut world, ROOM, &[]);
-        let mut gone = vec![];
-        for _ in 0..times {
-            let what = queues(&mut world, ROOM, std::slice::from_ref(&who.0));
+        let first = queues(&mut world, ROOM, std::slice::from_ref(&who.0));
+        drops(&mut world, ROOM, &first.0);
+        let mut waiting = vec![who.0.clone()];
+        for i in 1..times {
+            // No text comes back too many times.
+            if i % 15 == 1 {
+                waiting.push(queues(&mut world, ROOM, &waiting).0);
+                world.send(&a, ROOM, &format!("another {i}")).unwrap();
+            }
+            let what = queues(&mut world, ROOM, &waiting);
             drops(&mut world, ROOM, &what.0);
-            gone.push(what);
         }
-        for (request, bytes) in [who, gone.remove(0)] {
+        for (request, bytes) in [who, first] {
             world.put(ROOM, Put::Mine(request, bytes));
         }
         world.settle();
-        assert_eq!(world.texts(ROOM).len(), copies);
+        let texts = world.texts(ROOM);
+        assert_eq!(texts.iter().filter(|text| *text == "one").count(), copies);
     }
 }

@@ -5,7 +5,7 @@
 use agora::{
     book::{Book, Carried, Given, Machine, Me, Unreadable},
     mail::At,
-    room::{By, Came, Order, Room, Standing, What},
+    room::{By, Came, Dropped, Order, Room, Standing, What, Words},
     server::{Caller, Fault},
 };
 use agora_contract::{
@@ -95,6 +95,9 @@ pub fn sign(key: &[u8], signed: &[u8]) -> Vec<u8> {
     digest.as_bytes().iter().copied().cycle().take(4627).collect()
 }
 
+pub fn words(en: &str) -> Words {
+    Words { en: en.into(), fr: format!("{en}, en français") }
+}
 pub fn session(name: &str) -> Session {
     name.try_into().unwrap()
 }
@@ -206,6 +209,8 @@ pub struct Keeper {
     pub stirred: bool,
     /// This device was put out of the channel.
     pub is_out: bool,
+    /// It cannot go on without the owner.
+    pub is_paused: bool,
     /// The change that lets it in again.
     pub back: Option<usize>,
 }
@@ -242,6 +247,9 @@ pub struct World {
     pub dice: Dice,
     /// One step in this many stops halfway. 0 for never.
     pub breaks: usize,
+    /// The clock was set back: a second can come twice, with something else true in it.
+    pub went_back: bool,
+    seed: u64,
     pub is_away: bool,
     /// Notes that were given up and that the relay may still take.
     pub limbo: Vec<(usize, RequestId, Vec<u8>, usize)>,
@@ -262,6 +270,8 @@ impl World {
             keepers: vec![],
             dice: Dice::new(seed),
             breaks: 0,
+            went_back: false,
+            seed,
             is_away: false,
             limbo: vec![],
             keeps_limbo: false,
@@ -424,7 +434,7 @@ impl World {
         let had = std::mem::take(&mut self.keepers[channel].outbox);
         self.did.extend(had.into_iter().map(|out| Did::Lost(channel, out.1)));
         let log = self.logs[channel].id.clone();
-        let over = Standing::Over("this device is out".into());
+        let over = Standing::Over(words("this device is out"));
         self.act(|book, given| book.stands(&log, &over, given)).unwrap();
     }
     /// Whether the book knows that this device is in this channel.
@@ -490,7 +500,7 @@ impl World {
 
     fn turns(&mut self, c: usize) -> Option<()> {
         let log = self.logs[c].id.clone();
-        if self.keepers[c].is_out {
+        if self.keepers[c].is_out || self.keepers[c].is_paused {
             return Some(());
         }
         if self.is_away && !self.is_in(c) {
@@ -531,15 +541,17 @@ impl World {
                     if !is_old {
                         self.did.push(Did::Recall(c, bytes));
                     }
-                    self.drops(c, &request)?;
+                    self.drops(c, &request, Dropped::Recalled)?;
                 }
                 Order::Wait => {
                     assert!(!waiting.is_empty(), "nothing waits");
                     self.did.push(Did::Wait(c));
+                    self.rests(c);
                     return Some(());
                 }
                 Order::Nothing => {
                     if !self.posts_all(c) {
+                        self.rests(c);
                         return Some(());
                     }
                 }
@@ -547,8 +559,23 @@ impl World {
         }
     }
 
+    /// The keeper has all that there is for it at this moment.
+    fn rests(&self, c: usize) {
+        let name = NAMES.get(c).unwrap_or(&"another");
+        assert!(!self.has_work(c), "seed {}: it has more to do in {name}", self.seed);
+    }
+    pub fn has_work(&self, c: usize) -> bool {
+        let given = Given::new(self.now(), &self.here);
+        // One that is over, or that this device never came in, has to be read again.
+        self.book.has_work(&self.logs[c].id, &given).unwrap_or(true)
+    }
+    pub fn may_leave(&self, c: usize, request: &RequestId) -> bool {
+        let given = Given::new(self.now(), &self.here);
+        self.book.may_leave(&self.logs[c].id, request, &given)
+    }
+
     /// The keeper lets go of a note, then says so.
-    fn drops(&mut self, c: usize, request: &RequestId) -> Option<()> {
+    fn drops(&mut self, c: usize, request: &RequestId, why: Dropped) -> Option<()> {
         let log = self.logs[c].id.clone();
         let place = self.keepers[c].outbox.iter().position(|out| out.0 == *request);
         if let Some(i) = place {
@@ -561,7 +588,7 @@ impl World {
         if self.stops() {
             return None;
         }
-        self.tells(|book, _| book.dropped(&log, request))
+        self.tells(|book, given| book.dropped(&log, request, why, given))
     }
 
     fn reads(&mut self, c: usize) -> Option<()> {
@@ -594,12 +621,12 @@ impl World {
             Put::Mine(request, _) => {
                 self.keepers[c].outbox.retain(|out| out.0 != *request);
             }
-            Put::Late(request) => self.drops(c, request)?,
+            Put::Late(request) => self.drops(c, request, Dropped::Behind)?,
             Put::Change(_) => {
                 let waiting = self.keepers[c].outbox.to_vec();
                 for (request, _, epoch, posted) in waiting {
                     if !posted && epoch < self.logs[c].epoch(i + 1) {
-                        self.drops(c, &request)?;
+                        self.drops(c, &request, Dropped::Behind)?;
                     }
                 }
             }
@@ -615,6 +642,10 @@ impl World {
             let (request, bytes, epoch, posted) = self.keepers[c].outbox[i].clone();
             if posted {
                 continue;
+            }
+            if !self.may_leave(c, &request) {
+                assert!(self.went_back, "seed {}: it was just judged", self.seed);
+                return any;
             }
             self.keepers[c].outbox[i].3 = true;
             self.did.push(Did::Post(c, bytes.clone()));
@@ -632,7 +663,11 @@ impl World {
     pub fn settle(&mut self) {
         for _ in 0..200 {
             let busy = |(log, keeper): (&Log, &Keeper)| {
-                keeper.stirred || (!self.is_away && !keeper.is_out && keeper.read < log.lines.len())
+                keeper.stirred
+                    || (!self.is_away
+                        && !keeper.is_out
+                        && !keeper.is_paused
+                        && keeper.read < log.lines.len())
             };
             let busy = self.logs.iter().zip(&self.keepers).position(busy);
             let Some(c) = busy else { return };
@@ -642,8 +677,14 @@ impl World {
     }
     /// A minute goes by: each keeper asks once more.
     pub fn tick(&mut self) {
-        self.keepers.iter_mut().for_each(|keeper| keeper.stirred = true);
+        self.asks_again();
         self.settle();
+    }
+    /// What each keeper does once a minute.
+    pub fn asks_again(&mut self) {
+        for c in 0..self.keepers.len() {
+            self.keepers[c].stirred |= self.is_away || self.has_work(c);
+        }
     }
 
     // The agent.
@@ -782,4 +823,78 @@ pub fn to(one: usize, session: Option<&Session>) -> Address {
         Identity::Person(person) => Address::Person(person),
         Identity::Agent(agent) => Address::Agent(agent, session.cloned()),
     }
+}
+
+// One keeper, step by step.
+
+/// What the book tells the keeper of a channel that has read all of it, with these notes in hand.
+pub fn next(world: &mut World, c: usize, waiting: &[RequestId]) -> Order {
+    let (log, line) = (world.logs[c].id.clone(), world.logs[c].last().clone());
+    world.act(|book, given| in_room(&log, &line, |room| book.next(room, waiting, given))).unwrap()
+}
+/// The same, when it has to be a note, that the keeper then queues.
+pub fn queues(world: &mut World, c: usize, waiting: &[RequestId]) -> (RequestId, Vec<u8>) {
+    let order = next(world, c, waiting);
+    let Order::Write(bytes) = order else { panic!("{order:?}") };
+    let (log, request) = (world.logs[c].id.clone(), world.id::<RequestId>());
+    world.act(|book, _| book.queued(&log, &request)).unwrap();
+    (request, bytes)
+}
+pub fn drops(world: &mut World, c: usize, request: &RequestId) {
+    let log = world.logs[c].id.clone();
+    world.act(|book, given| book.dropped(&log, request, Dropped::Recalled, given)).unwrap();
+}
+/// The keeper encrypts all that this channel has to write, and stops before any of it leaves.
+pub fn holds(world: &mut World, c: usize) {
+    loop {
+        let waiting: Vec<_> = world.keepers[c].outbox.iter().map(|out| out.0.clone()).collect();
+        let order = next(world, c, &waiting);
+        let Order::Write(bytes) = order else { return assert_eq!(order, Order::Nothing) };
+        let (log, request) = (world.logs[c].id.clone(), world.id::<RequestId>());
+        world.act(|book, _| book.queued(&log, &request)).unwrap();
+        let epoch = world.logs[c].epoch(world.keepers[c].read);
+        world.keepers[c].outbox.push((request, bytes, epoch, false));
+    }
+}
+/// The texts that the keeper of this channel has in hand.
+pub fn in_hand(world: &World, c: usize) -> Vec<String> {
+    let has = world.keepers[c].outbox.iter();
+    let read = |bytes: &[u8]| Message::read(bytes, &identity(ME)).unwrap();
+    let texts = has.map(|out| read(&out.1)).filter(|it| it.content == Content::Note);
+    texts.map(|message| message.text).collect()
+}
+/// How many notes were encrypted, how many taken back, and how often the keeper had to wait.
+pub fn did(world: &mut World, c: usize) -> (usize, usize, usize) {
+    let did = std::mem::take(&mut world.did);
+    let count = |is: fn(&Did) -> Option<usize>| did.iter().filter(|it| is(it) == Some(c)).count();
+    (
+        count(|did| if let Did::Write(c, _) = did { Some(*c) } else { None }),
+        count(|did| if let Did::Recall(c, _) = did { Some(*c) } else { None }),
+        count(|did| if let Did::Wait(c) = did { Some(*c) } else { None }),
+    )
+}
+
+/// The keeper reads one more entry, and asks nothing.
+pub fn reads_one(world: &mut World, c: usize) {
+    let i = world.keepers[c].read;
+    let (log, line) = (world.logs[c].id.clone(), world.logs[c].lines[i].clone());
+    let (at, digest) = (i as u64 + 1, world.logs[c].digest(i as u64 + 1));
+    world
+        .act(|book, given| {
+            in_room(&log, &line, |room| {
+                in_what(&line.put, |what| {
+                    let came = Came { number: entry(at), digest, time: number(line.time), what };
+                    book.came(room, came, given)
+                })
+            })
+        })
+        .unwrap();
+    world.keepers[c].read += 1;
+}
+/// This channel ends for this device.
+pub fn over(world: &mut World, c: usize) {
+    let log = world.logs[c].id.clone();
+    let standing = Standing::Over(words("closed"));
+    world.act(|book, given| book.stands(&log, &standing, given)).unwrap();
+    world.keepers[c].is_out = true;
 }

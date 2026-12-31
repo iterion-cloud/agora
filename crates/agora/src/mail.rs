@@ -128,6 +128,7 @@ fn session(event: &Event) -> &Session {
         Event::Message { session, .. }
         | Event::Sent { session, .. }
         | Event::Declined { session, .. }
+        | Event::Refused { session, .. }
         | Event::Stopped { session }
         | Event::Resumed { session } => session,
     }
@@ -421,7 +422,7 @@ impl Mail {
             // This answer does not say that agents are stopped, or go on.
             let is_said = match &stored.event {
                 Event::Message { message, .. } => listed(message),
-                Event::Sent { .. } | Event::Declined { .. } => true,
+                Event::Sent { .. } | Event::Declined { .. } | Event::Refused { .. } => true,
                 Event::Stopped { .. } | Event::Resumed { .. } => false,
             };
             self::session(&stored.event) != session || !is_said

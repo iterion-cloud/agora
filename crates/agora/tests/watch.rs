@@ -48,7 +48,7 @@ fn every_event_of_the_contract() {
         assert_eq!(lines.line(), case["line"].as_str().unwrap());
         assert_eq!(serde_json::from_str::<Value>(&documents.line()).unwrap(), case["event"]);
     }
-    assert_eq!(cases.len(), 8);
+    assert_eq!(cases.len(), 11);
 }
 
 #[test]

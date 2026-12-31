@@ -1,17 +1,20 @@
 //! One channel, as far as its keeper has read it.
 
 use super::{Me, home::House};
-use crate::room::{Room, Standing};
+use crate::room::{Room, Standing, Words};
 use agora_contract::{
     claims::{Claims, Effect},
     directory::Owner,
-    harness::{Asked, MEMBERS},
+    harness::{Asked, MEMBERS, Unsent},
     ids::{ChannelLabel, DeviceId, EntryNumber, MessageName, Number, RequestId, Session},
     message::{Address, Content, Identity, Message, Reference},
     policy::{Class, Policy},
 };
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::{
+    collections::{BTreeMap, BTreeSet, VecDeque},
+    path::PathBuf,
+};
 
 /// How many messages of one channel are known by their number: those that can be answered and
 /// claimed, and whose holder is known.
@@ -20,6 +23,8 @@ pub const KNOWN: usize = 2000;
 pub const GROUPS: usize = 32;
 /// How many notes that were let go are still recognised in the log of one channel.
 pub const GONE: usize = 64;
+/// How many texts that will never leave are shown to the owner, for one channel.
+pub const LOST: usize = 16;
 
 /// Who a device speaks for.
 pub(super) fn identity(owner: &Owner) -> Identity {
@@ -92,10 +97,12 @@ pub(super) enum Part {
     Introduction {
         session: Session,
         n: u64,
+        /// Where the session works: this note can outlive the message.
+        folder: PathBuf,
         /// Its words may be more recent than those of the message.
         reading: Option<u64>,
         /// What the channel knew of the session until then.
-        before: Option<super::Said>,
+        before: Option<Box<super::Said>>,
     },
     Stop,
 }
@@ -106,6 +113,20 @@ pub(super) struct Written {
     pub bytes: String,
     /// When it was last found that it may leave. Nothing when something was decided since.
     pub judged: Option<u64>,
+    /// Its place among what the keeper has: they leave in this order.
+    pub place: u64,
+    /// What introduced its session came back: it cannot leave as it is.
+    pub is_orphan: bool,
+}
+
+/// Something that will never leave.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Lost {
+    /// The text, by its session and its number. Nothing for the stop that was typed here.
+    pub text: Option<(Session, u64)>,
+    pub why: Unsent,
+    /// In seconds since 1970.
+    pub at: u64,
 }
 
 /// [`Standing`], as the store keeps it.
@@ -120,7 +141,7 @@ pub enum Stands {
 impl From<&Standing> for Stands {
     fn from(standing: &Standing) -> Self {
         match standing {
-            Standing::Follows => Self::Follows,
+            Standing::Follows | Standing::Warns(_) => Self::Follows,
             Standing::Away => Self::Away,
             Standing::Paused(_) => Self::Paused,
             Standing::Over(_) => Self::Over,
@@ -148,7 +169,10 @@ pub(super) struct Channel {
     pub known: BTreeMap<u64, Known>,
     pub claims: Claims,
     pub stands: Stands,
-    pub why: String,
+    /// What the owner has to know: why it is paused or over, or a warning while it goes on.
+    pub why: Option<Words>,
+    /// The keeper was last told to wait.
+    pub waits: bool,
     /// When it is the home of this agent, or was opened to be one.
     pub house: Option<House>,
     /// The last note that the keeper was given, and has not answered about.
@@ -157,6 +181,9 @@ pub(super) struct Channel {
     pub out: BTreeMap<RequestId, Written>,
     /// What it let go of, the oldest first. The log can show it all the same.
     pub gone: VecDeque<(RequestId, Written)>,
+    /// There were more: a note that nobody knows can be one of them.
+    pub forgot: bool,
+    pub lost: VecDeque<Lost>,
     /// When the agent wrote here in the last hour, each message once.
     pub wrote: BTreeMap<u64, u64>,
 }
@@ -176,11 +203,14 @@ impl Channel {
             known: BTreeMap::new(),
             claims: Claims::default(),
             stands: Stands::Away,
-            why: String::new(),
+            why: None,
+            waits: false,
             house: None,
             writing: None,
             out: BTreeMap::new(),
             gone: VecDeque::new(),
+            forgot: false,
+            lost: VecDeque::new(),
             wrote: BTreeMap::new(),
         };
         channel.regroup();
@@ -195,6 +225,7 @@ impl Channel {
         self.known.values_mut().for_each(|known| known.kind = None);
         self.spoke = old.spoke;
         self.wrote = old.wrote;
+        self.lost = old.lost;
         let mut groups = old.groups;
         groups.append(&mut self.groups);
         self.groups = groups;
@@ -230,6 +261,12 @@ impl Channel {
     pub fn group(&self, number: EntryNumber) -> &Group {
         let before = self.groups.range(..=number.get()).next_back();
         before.or_else(|| self.groups.first_key_value()).expect("there is always one").1
+    }
+
+    /// The strictest class that the channel had since this entry.
+    pub fn class_since(&self, number: EntryNumber) -> Class {
+        let since = self.groups.range(number.get()..).map(|(_, group)| group.class);
+        since.fold(self.group(number).class, stricter)
     }
 
     /// A message counts, at this number of the log.
@@ -313,6 +350,33 @@ impl Channel {
         self.gone.push_back((request, written));
         if self.gone.len() > GONE {
             self.gone.pop_front();
+            self.forgot = true;
+        }
+    }
+
+    /// The keeper speaks of a note that nobody knows. It is the last one that it was given, whose
+    /// answer a crash took away, unless it can be one that was let go too long ago.
+    pub fn unanswered(&mut self) -> Option<Written> {
+        if self.forgot { None } else { self.writing.take() }
+    }
+
+    /// What the keeper has of this text.
+    pub fn hand(&self, n: u64) -> Option<&Written> {
+        let mut all = self.out.values().chain(&self.writing);
+        all.find(|written| written.part == Part::Message(n))
+    }
+
+    /// The requests that the keeper has, the first to leave first.
+    pub fn waiting(&self) -> Vec<RequestId> {
+        let mut all: Vec<_> = self.out.iter().collect();
+        all.sort_by_key(|(_, written)| written.place);
+        all.into_iter().map(|(request, _)| request.clone()).collect()
+    }
+
+    pub fn loses(&mut self, lost: Lost) {
+        self.lost.push_back(lost);
+        if self.lost.len() > LOST {
+            self.lost.pop_front();
         }
     }
 
@@ -324,7 +388,7 @@ impl Channel {
         if let Some(i) = self.gone.iter().position(|(gone, _)| gone == request) {
             return self.gone.remove(i).map(|(_, written)| written);
         }
-        self.writing.take()
+        self.unanswered()
     }
 
     /// How the agent calls this message.
