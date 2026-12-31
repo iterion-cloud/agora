@@ -10,10 +10,11 @@ import (
 	"fmt"
 	"maps"
 	"math"
-	mathrand "math/rand/v2"
 	"slices"
 	"sync"
 	"time"
+
+	"github.com/iterion-cloud/agora/relay/internal/storage"
 )
 
 // Limits are the settings a refusal can name, and what a client is told.
@@ -129,23 +130,6 @@ func contentDigest(a Append) string {
 }
 
 func (r *Relay) clock() int64 { return r.now().Unix() }
-
-// turns calls step until it is done, for as long as another write comes first.
-func turns(ctx context.Context, step func() error) error {
-	pause := 2 * time.Millisecond
-	for {
-		err := step()
-		if !errors.Is(err, ErrTaken) {
-			return err
-		}
-		select {
-		case <-ctx.Done():
-			return fmt.Errorf("agora: other writes kept coming first: %w", ctx.Err())
-		case <-time.After(mathrand.N(pause)):
-		}
-		pause = min(2*pause, 200*time.Millisecond)
-	}
-}
 
 // place answers the place that counts for c, nil for none.
 func (l Log) place(c Caller) *Place {
@@ -320,7 +304,7 @@ func (r *Relay) Create(ctx context.Context, c Caller, n CreateLog) (LogView, err
 		Places: []Place{{Account: c.Account, Membership: c.Membership, Role: RoleAdministrator}},
 	}
 	v := &volume{relay: r, org: c.Org, bytes: rowBytes}
-	err = turns(ctx, func() error {
+	err = storage.Turns(ctx, ErrTaken, func() error {
 		made, err := r.store.LogMadeBy(ctx, c.Org, l.Request)
 		switch {
 		case err == nil && !made.readableBy(c):
@@ -360,7 +344,7 @@ func reused() error {
 func (r *Relay) Close(ctx context.Context, c Caller, id string) error {
 	ctx, cancel := context.WithTimeout(ctx, writeTimeout)
 	defer cancel()
-	return turns(ctx, func() error {
+	return storage.Turns(ctx, ErrTaken, func() error {
 		head, _, err := r.store.Tail(ctx, id, "")
 		if err != nil {
 			return err
@@ -402,7 +386,7 @@ func (r *Relay) Append(ctx context.Context, c Caller, id string, read func() (Ap
 	e := Entry{Org: c.Org, Log: id, Request: requestDigest(c.Device, a.Request), Content: contentDigest(a)}
 	v := &volume{relay: r, org: c.Org, bytes: rowBytes + int64(len(a.Payload))}
 	var out Appended
-	err = turns(ctx, func() error {
+	err = storage.Turns(ctx, ErrTaken, func() error {
 		head, known, err := r.store.Tail(ctx, id, e.Request)
 		if err != nil {
 			return err
@@ -719,7 +703,7 @@ func (r *Relay) swap(ctx context.Context, c Caller, id, account string, decide f
 		return notAllowed("this account is not of the organisation")
 	}
 	var after *Place
-	err = turns(ctx, func() error {
+	err = storage.Turns(ctx, ErrTaken, func() error {
 		l, err := r.again(ctx, &c, id, r.managed)
 		if err != nil {
 			return err
@@ -821,7 +805,7 @@ func (r *Relay) Take(ctx context.Context, c Caller, t Take) (Taken, error) {
 	mark := digest([]byte("agora take"), []byte(request), []byte(t.Device))
 	v := &volume{relay: r, org: c.Org, bytes: rowBytes}
 	var out Taken
-	err := turns(ctx, func() error {
+	err := storage.Turns(ctx, ErrTaken, func() error {
 		now := r.clock()
 		h, p, err := r.store.HandedOut(ctx, request, now)
 		if err != nil {

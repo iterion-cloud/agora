@@ -62,8 +62,8 @@ impl std::error::Error for Full {}
 impl Sources {
     /// One message is given to the agent. `had` is the group that it was encrypted
     /// for, and `class` the stricter of the classes that the channel had then and has
-    /// now. Tells whether there is something to save, in the transaction that marks
-    /// the message as read.
+    /// now. Tells whether this call changed something to save, in the transaction that marks
+    /// the message as read. A `reclassify` just before may have changed something too.
     pub fn read(&mut self, channel: &LogId, class: Class, had: &[Owner]) -> Result<bool, Full> {
         let had = people(had);
         if let Some(source) = self.0.get_mut(channel) {
@@ -121,7 +121,8 @@ impl Contacts {
     /// This message left for these people. Saved in the transaction that puts it in
     /// the outbox. One without a word of the agent is no contact.
     pub fn wrote(&mut self, channel: &LogId, message: &Message, present: &[Owner]) {
-        if is_wordless(message) {
+        // An introduction is written to nobody.
+        if is_wordless(message) || matches!(message.content, Content::Introduction(_)) {
             return;
         }
         self.channels.insert(channel.clone());
@@ -129,10 +130,11 @@ impl Contacts {
     }
 
     fn first(&self, channel: &LogId, message: &Message, present: &[Owner]) -> bool {
+        // An introduction has no addressee: the channel alone counts.
+        let to_nobody = matches!(message.content, Content::Introduction(_));
+        let stranger = |person: &Option<&PersonId>| person.is_none_or(|p| !self.people.contains(p));
         !self.channels.contains(channel)
-            || addressees(message, present)
-                .iter()
-                .any(|person| person.is_none_or(|p| !self.people.contains(p)))
+            || (!to_nobody && addressees(message, present).iter().any(stranger))
     }
 }
 
@@ -233,6 +235,8 @@ impl Refused {
 /// What the machine that wrote a draft knew then, and that the draft does not say.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct There {
+    /// The channel of the draft.
+    channel: LogId,
     /// Those who were there then, and never left since.
     people: BTreeSet<PersonId>,
     /// The channels read by then. The text of a draft holds nothing of the others.
@@ -259,7 +263,6 @@ impl There {
 pub struct Approved {
     message: Message,
     body: Draft,
-    there: There,
     scope: Scope,
     /// The time of the entry that holds the approval.
     at: Number,
@@ -275,7 +278,6 @@ impl Approved {
         (approval, at): (&Approval, Number),
         device: Option<&Device>,
         draft: &[u8],
-        there: There,
         holds: impl Fn(&[u8], &[u8], &[u8]) -> bool,
     ) -> Result<Self, Rejected> {
         home.approves(approval, draft, device, holds)?;
@@ -292,7 +294,7 @@ impl Approved {
             Sent::Action => Content::Action,
         };
         let message = Message { content, ..message };
-        Ok(Self { message, body, there, scope: approval.scope, at })
+        Ok(Self { message, body, scope: approval.scope, at })
     }
 
     /// The message to send, and nothing else. It keeps the `id` of the draft, so a
@@ -301,13 +303,13 @@ impl Approved {
         &self.message
     }
 
-    /// What the owner agreed to for a day, if they did.
-    pub fn day(&self) -> Option<Day> {
+    /// What the owner agreed to for a day, if they did. `there` is the one of this draft.
+    pub fn day(&self, there: &There) -> Option<Day> {
         let day = self.scope == Scope::Day && !self.body.sources.is_empty();
-        day.then(|| Day {
+        (day && there.channel == self.body.channel).then(|| Day {
             channel: self.body.channel.clone(),
             sources: self.body.sources.iter().cloned().collect(),
-            there: self.there.clone(),
+            there: there.clone(),
             from: self.at,
         })
     }
@@ -315,13 +317,14 @@ impl Approved {
     /// The owner saw all of this, and nobody came in since.
     fn covers(
         &self,
+        there: &There,
         here: &Here,
         present: &BTreeSet<PersonId>,
         why: &[Held],
         sources: &BTreeSet<LogId>,
     ) -> bool {
-        present.is_subset(&self.there.people)
-            && here.sources.restricted(sources).is_subset(&self.there.restricted)
+        present.is_subset(&there.people)
+            && here.sources.restricted(sources).is_subset(&there.restricted)
             && why.iter().all(|reason| self.body.why.contains(reason))
             && sources.iter().all(|source| self.body.sources.contains(source))
     }
@@ -365,15 +368,17 @@ impl Here<'_> {
     }
 
     /// The same for a draft that its owner lets go: the limits, the people there and
-    /// the reasons are looked at again. It goes to its own channel only.
-    pub fn release(&self, approved: &Approved) -> Verdict {
-        if approved.body.channel != *self.channel {
+    /// the reasons are looked at again. It goes to its own channel only. `there` is the one
+    /// that came with this very draft: with the one of a later draft of the same channel,
+    /// whoever came in between would pass for someone that the owner knew of.
+    pub fn release(&self, approved: &Approved, there: &There) -> Verdict {
+        if approved.body.channel != *self.channel || there.channel != *self.channel {
             return Verdict::Refused(Refused::Channel);
         }
-        self.verdict(&approved.message, Some(approved))
+        self.verdict(&approved.message, Some((approved, there)))
     }
 
-    fn verdict(&self, message: &Message, approved: Option<&Approved>) -> Verdict {
+    fn verdict(&self, message: &Message, approved: Option<(&Approved, &There)>) -> Verdict {
         // A limit that nobody gave is the one of the preset that applies by default.
         let base = Preset::Careful.limits();
         let send = self.limits.send.or(base.send);
@@ -391,10 +396,17 @@ impl Here<'_> {
         let mut sources = BTreeSet::new();
         if asks(Ask::WiderAudience) {
             sources = self.sources.wider(self.class, &present);
-            if let Some(approved) = approved {
-                sources.retain(|source| approved.there.read.contains(source));
+            if let Some((_, there)) = approved {
+                sources.retain(|source| there.read.contains(source));
             }
-            if self.days.iter().any(|day| day.covers(self, &present, &sources)) {
+            // The day that this very draft gave hides nothing of it: the owner would be asked
+            // again for a source that a new draft leaves out.
+            let own = approved.and_then(|(approved, there)| approved.day(there));
+            let is_own = |day: &&Day| {
+                own.as_ref().is_some_and(|own| (own.from, &own.sources) == (day.from, &day.sources))
+            };
+            let mut days = self.days.iter().filter(|day| !is_own(day));
+            if days.any(|day| day.covers(self, &present, &sources)) {
                 sources.clear();
             }
         }
@@ -408,7 +420,7 @@ impl Here<'_> {
             (Held::Always, send == Some(Sending::Ask)),
         ];
         let why: Vec<_> = reasons.into_iter().filter(|(_, is)| *is).map(|(why, _)| why).collect();
-        if approved.is_some_and(|a| a.covers(self, &present, &why, &sources)) {
+        if approved.is_some_and(|(a, there)| a.covers(there, self, &present, &why, &sources)) {
             return Verdict::Go;
         }
         let Ok(why) = Reasons::try_from(why) else { return Verdict::Go };
@@ -423,12 +435,18 @@ impl Here<'_> {
         let sources = sources.into_iter().collect();
         // The text is the one of the first draft: it knows nothing more.
         let read = match approved {
-            Some(approved) => approved.there.read.clone(),
+            Some((_, there)) => there.read.clone(),
             None => self.sources.0.keys().cloned().collect(),
         };
         Verdict::Hold {
             body: Draft { channel: self.channel.clone(), kind, why, sources },
-            there: There { people: present, read, restricted, decided: self.home.last() },
+            there: There {
+                channel: self.channel.clone(),
+                people: present,
+                read,
+                restricted,
+                decided: self.home.last(),
+            },
         }
     }
 

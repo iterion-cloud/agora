@@ -7,9 +7,11 @@ members = [
     "crates/agora-conformance",
     "crates/agora-contract",
     "crates/agora-core",
+    "crates/agora-desk",
     "crates/agora-kem",
     "crates/agora-setup",
     "crates/agora-transport",
+    "crates/agora-vault",
 ]
 
 [workspace.package]
@@ -36,3 +38,9 @@ openmls = { version = "=0.10.0", default-features = false, features = ["draft-ie
 openmls_memory_storage = { version = "=0.7.0", features = ["draft-ietf-mls-pq-ciphersuites"] }
 hpke-rs = { version = "0.8", default-features = false, features = ["hazmat", "serialization"] }
 hpke-rs-crypto = "0.8"
+
+# Argon2id takes seconds without optimisation, and the tests of the vault call it often.
+[profile.dev.package.argon2]
+opt-level = 3
+[profile.dev.package.blake2]
+opt-level = 3

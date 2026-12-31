@@ -3,6 +3,7 @@
 use crate::{Failure, Https, link::WAIT};
 use agora_contract::relay::{Code, Ready, Refusal, Wait, read};
 use std::{
+    collections::BTreeSet,
     thread::sleep,
     time::{Duration, Instant},
 };
@@ -13,7 +14,8 @@ const MOST: Duration = Duration::from_secs(60);
 /// A relay that has nothing to say holds the request. One that is about to stop answers at
 /// once.
 const HELD: Duration = Duration::from_secs(1);
-/// A request that lasted that long reached the relay, whatever ended it.
+/// A request that lasted that long reached the relay, unless the settings give longer to
+/// connect.
 const REACHED: Duration = Duration::from_secs(20);
 
 impl Https {
@@ -21,13 +23,15 @@ impl Https {
     ///
     /// It asks again until then, more and more rarely while the relay does not answer. After
     /// `until`, it returns with the last answer or the last failure. A request under way is not
-    /// cut: that adds `Settings::wait` at most, and the time to connect. A final refusal and an
-    /// answer that is not one of the relay return at once.
+    /// cut: that adds, at most, the `connect` and `transfer` of `Settings` twice, its `answer`
+    /// and its `wait`. A final refusal and an answer that is not one of the relay return at once.
     pub fn wait(&self, wait: &Wait, until: Instant) -> Result<Ready, Failure> {
         let mut misses = 0;
         // A log that this server shows lower is asked from where the server is: it then holds
         // the request, and the news of the other logs come at once.
         let mut shown = wait.clone();
+        // Those that came back to where the client is: only one of the servers lags.
+        let mut back = BTreeSet::new();
         loop {
             let asked = Instant::now();
             let mut result = self.wait_once(&shown);
@@ -35,7 +39,14 @@ impl Https {
             let mut news = false;
             if let Ok(ready) = &mut result {
                 news = is_news(ready, wait);
-                shown.after.extend(ready.logs.iter().map(|(log, last)| (log.clone(), *last)));
+                for (log, last) in &ready.logs {
+                    if *last == wait.after[log] {
+                        back.insert(log.clone());
+                    }
+                    if !back.contains(log) || *last >= wait.after[log] {
+                        shown.after.insert(log.clone(), *last);
+                    }
+                }
                 // Every log that ends elsewhere than the client says, the lower ones too.
                 let elsewhere = shown.after.iter().filter(|(log, n)| **n != wait.after[*log]);
                 ready.logs = elsewhere.map(|(log, n)| (log.clone(), *n)).collect();
@@ -57,6 +68,11 @@ impl Https {
                 misses = 0;
             }
             if !held {
+                // A relay that answers is there: its news do not wait for a minute, even after the
+                // first failure that follows.
+                if result.is_ok() {
+                    misses = misses.min(2);
+                }
                 sleep(spread(misses).min(until.saturating_duration_since(Instant::now())));
                 misses += 1;
             }

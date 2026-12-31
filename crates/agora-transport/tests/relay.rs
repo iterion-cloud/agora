@@ -94,8 +94,8 @@ fn a_breakdown_says_what_it_is_and_loses_nothing() {
     let g = grown();
     let (server, instead) = relay(g, vec![(TOKEN, &g.member.id)]);
     let settings = Settings {
-        answer: Duration::from_millis(400),
-        transfer: Duration::from_millis(400),
+        answer: Duration::from_secs(2),
+        transfer: Duration::from_secs(2),
         answer_bytes: 100_000,
         ..server.settings()
     };
@@ -145,7 +145,7 @@ fn a_breakdown_says_what_it_is_and_loses_nothing() {
         ("not HTTP", Reply::Cut(b"SSH-2.0-server\r\n\r\n".to_vec()), false, Some(&foreign)),
         (
             "from a cache",
-            reply(200, "Age: 3\r\n", br#"{"entries":[],"last":1}"#),
+            reply(200, "Age: 4\r\n", br#"{"entries":[],"last":1}"#),
             false,
             Some(&foreign),
         ),
@@ -156,7 +156,7 @@ fn a_breakdown_says_what_it_is_and_loses_nothing() {
         *instead.lock().unwrap() = Some(reply);
         let start = Instant::now();
         let error = bob.client().pull(&https).unwrap_err();
-        assert!(start.elapsed() < Duration::from_secs(3), "{name}: {:?}", start.elapsed());
+        assert!(start.elapsed() < Duration::from_secs(4), "{name}: {:?}", start.elapsed());
         let right = match error {
             Error::Transport => transport,
             Error::Protocol => !transport,
@@ -251,13 +251,25 @@ fn only_the_address_of_a_server_and_a_path_under_it_are_taken() {
         "http://relay.example.org",
         "relay.example.org",
         "https://",
+        "https://:8443",
+        "https://[]",
+        "https://.:8443",
+        "https://-",
         "https://someone@relay.example.org",
         "https://relay.example.org/?a=b",
         "https://relay.example.org/#a",
         "https://127.0.0.1:99999",
         "https://127.0.0.1:44x",
+        "https://[::1]8443",
+        "https://[::1]x:8443",
+        "https://[::1].example.org:8443",
     ] {
         assert!(Https::new(address, &token, &server.settings()).is_err(), "{address}");
+    }
+    for address in
+        ["https://[::1]", "https://[::1]:8443/api/agora", "https://relay.example.org:8443"]
+    {
+        assert!(Https::new(address, &token, &server.settings()).is_ok(), "{address}");
     }
     let https = server.https(&server.settings());
     for path in ["", "0/versions", "@127.0.0.1/", ".example.org/", "/a b"] {

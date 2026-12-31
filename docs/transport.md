@@ -29,8 +29,8 @@ client.pull(&relay)?;
 - The ciphers are AES-256-GCM and ChaCha20-Poly1305. A server that has AES-128 alone is refused.
 - **The certificate is checked for each connection**, since no session is resumed, against the public authorities built into the program and those of the host. Signatures are RSA, P-384, P-521 or ML-DSA. Many public servers have a P-256 certificate: give the relay a P-384 one rather than changing the setting. RSA keys of 2048 bits are accepted, since public authorities still use them. Whether a certificate was revoked is not looked up.
 - No redirection is followed, and the proxy settings of the environment are not read.
-- **No answer comes from a cache**: each request forbids it, and an answer whose `Age` is not zero is refused. A cache that hides itself cannot be seen.
-- A body of more than 256 KiB waits for the server to accept it first, so that a refusal is read.
+- **An answer that a cache kept is refused**: each request forbids it, and the `Age` of the answer to a `GET` is no more than the time that it took to start, and two seconds. A cache that hides itself cannot be seen, nor can one that kept an answer for two seconds.
+- A body of more than 256 KiB waits up to 5 s for the server to accept it first, so that a refusal is read. When something on the way knows no such request (`417`), the body leaves without waiting.
 
 ## What an error means
 
@@ -40,7 +40,7 @@ client.pull(&relay)?;
 |---|---|---|
 | `Network` | `Transport` | Nothing came, or not all of it. The relay may have the request |
 | `Tls` | `Transport` | No connection that the settings accept, or one that was damaged on the way: the relay may then have the request. Tell the owner if it lasts |
-| `Paused` | `Transport` | Nothing was sent: the relay asked to stay away for that long |
+| `Paused` | `Transport` | The relay asked to stay away for that long. Nothing was sent, or something on the way refused it (`417`) |
 | `Foreign` | `Protocol` | Too long, from a cache, or not HTTP. A refusal that is too long comes with an empty body |
 | `Unsendable` | `Protocol` | Nothing was sent: the method or the path is not one |
 
@@ -52,11 +52,11 @@ A page of an intermediary goes to `agora-client`, which answers `Transport` for 
 
 `wait` takes the last number of each log and a moment to stop at. It returns as soon as a log moves or can no longer be read. An empty answer means that the time is up.
 
-- It asks again after a failure, a relay that stops or a refusal for the rate: after 1 s, then up to 60 s, less a random part of up to one half. An error of this sort returns only once the time is up.
+- It asks again after a failure, a relay that stops or a refusal for the rate: after 1 s, then up to 60 s, less a random part of up to one half. An error of this sort returns only once the time is up. While the relay answers, it is asked again within 4 s.
 - Any other refusal, and an answer that is not one of the relay, return at once. **Do not call it again at once.**
-- A log that ends lower than the client says is watched from there, and returned if it lasts: tell the owner.
+- A log that ends lower than the client says is watched from there, and returned if it lasts: tell the owner. Once a server showed it where the client is, only the other server lags, and this wait goes on from there: if the log falls again for good, the next wait tells it.
 - **Take a log out of the next wait once it is `unavailable`**, or every wait returns at once.
-- A request under way is not cut, since the relay would go on counting it. `wait` can return late, by the `wait` of the settings at most and the time to connect.
+- A request under way is not cut, since the relay would go on counting it. `wait` can return late, at most by the `connect` and `transfer` of the settings twice, their `answer` and their `wait`.
 
 ## The token
 
@@ -70,7 +70,7 @@ Iterion can host the relay and issue device tokens when Agora is enabled on the 
 let sign_in = SignIn::new("https://iterion.example.org", &settings)?;
 let door = Door::open()?;
 let approval = sign_in.ask(&Device::New("laptop"), Some(&door))?;
-// Show approval.page() to the owner, or open it in their browser.
+// Show approval.page() to the owner.
 let code = door.wait(Instant::now() + Duration::from_secs(600), "You can close this page.")?;
 let granted = approval.redeem(&code)?;
 
@@ -89,11 +89,12 @@ The owner approves in a browser, signed in to Iterion. The client draws a secret
 | `CodeRefused` | A code lives five minutes and serves once. Start again with `ask` |
 | `NotEnabled` | Agora is off for this organisation |
 | `Failed(Paused)` | Call `redeem` again with the same code after that time |
-| `Failed(Network)` | Call `redeem` again with the same code. `CodeRefused` then means that the answer was lost: start again. If the device was new, have the owner revoke the one that nobody holds |
+| `Failed(Foreign)` | Something on the way answered in the place of the server. The code may have served: start again, and tell the owner if it lasts. If the device was new, have them revoke the one that nobody holds |
+| `Failed(Network)`, `Failed(Tls)` | Call `redeem` again with the same code. `CodeRefused` then means that the answer was lost: start again. If the device was new, have the owner revoke the one that nobody holds |
 
 `Device::Known` renews the token of a device, which keeps its identifier. Do it before `expires_at`. The former token stops working.
 
-**The token never shows** in an error, a debug output, the journal or an address. `ureq` writes every byte it carries at the level `trace` of the `log` crate, so this one takes that level out of the whole program that uses it. `expose` gives it to the vault of the host, which has to store it.
+**The token never shows** in an error, a debug output, the journal or an address. `ureq` writes every byte it carries at the level `trace` of the `log` crate. **So the program has to take that level out**, by one line of its `Cargo.toml`: `log = { version = "0.4", features = ["max_level_debug"] }`, or a lower level. Without it, `Https::new` and `SignIn::new` answer `Invalid`. `expose` gives it to the vault of the host, which has to store it.
 
 ## What it does not do
 
