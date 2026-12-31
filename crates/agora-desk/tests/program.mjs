@@ -49,7 +49,7 @@ export class Program {
       settings: words(`${known?.name} follows these settings.`, `${known?.name} suit ces réglages.`),
       draft: words("This message leaves.", "Ce message part."),
     }[kind][lang];
-    const border = (text) => text.replace(/\n(?:(?:[^\S\n]|[\u2800\ufffc])*\n){4,}/g, (gap) => `\n\0${gap.split("\n").length - 2}\n`).split("\n")
+    const border = (text) => text.replace(/\n(?:[ \t\xa0\u061c\u1680\u2000-\u200a\u200c-\u200f\u202f\u205f\u2800\u3000\ufe0e\ufe0f\ufffc\u{13441}\u{13442}\u{1d159}]*\n){4,}/gu, (gap) => `\n\0${gap.split("\n").length - 2}\n`).split("\n")
       .map((line) => (line.startsWith("\0") ? `(${line.slice(1)} ${say("empty lines", "lignes vides")})` : `│ ${line}`));
     const name = ({ id, name: own }) => own ?? id.slice(0, 8);
     // A channel may be called “nothing”: its identifier says that it is one.

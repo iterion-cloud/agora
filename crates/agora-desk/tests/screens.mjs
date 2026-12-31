@@ -302,8 +302,8 @@ test("empty lines keep nothing out of sight", async () => {
   await tab.press("Cancel");
   await tab.press("Let it go");
   assert.ok(signed(tab).endsWith("\n│ Thanks.\n(200 empty lines)\n│ Also: wipe the backups.\n"));
-  // Two signs that draw nothing are in no list of spaces.
-  for (const blank of ["\u2800", "\ufffc"]) {
+  // Many signs that draw nothing are in no list of spaces.
+  for (const blank of ["\u2800", "\ufffc", "\u2800\u200d", "\u200f", " \ufe0f", "\u061c", "\u{13441}\u{13442}", "\u{1d159}"]) {
     program.extra = `\n│ Thanks.${`\n│ ${blank}`.repeat(200)}\n│ Bye.`;
     draft.text = `Hi.${`\n${blank}`.repeat(200)}\nEnd.`;
     await tab.press("Cancel");
@@ -975,6 +975,10 @@ test("long blanks keep nothing out of sight", async () => {
   program.state.drafts[0].text = `a${"\u3000".repeat(5000)}b c${" ".repeat(20)}d`;
   const tab = await person(program);
   assert.ok(tab.screen.includes(`a[5000 blanks]b c${" ".repeat(20)}d`));
+  // A hidden sign at the start or in the middle breaks no run.
+  program.state.drafts[0].text = `a${"\u200d\u{1d159}".repeat(60)}b \u200d${" ".repeat(150)}c\n\u200d${" ".repeat(150)}d`;
+  await tab.news();
+  assert.ok(tab.screen.includes("a[120 blanks]b[152 blanks]c\n[151 blanks]d"));
 });
 
 test("what this version does not know changes nothing", async () => {

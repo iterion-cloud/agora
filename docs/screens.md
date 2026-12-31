@@ -15,7 +15,7 @@ Everything is JSON in UTF-8. `words` is a text of the program for the person: `{
 | `setup` | `link`, then `looking`, `linked`, `founding` and `ready`. Before `ready`, the page shows nothing but the setup |
 | `device` | `account`, `server`, `level` (`shared` or `own`), `token_ends` in seconds since 1970, or null |
 | `agents` | `id`, `name`, `runs` (`yes`, `stopped` or `absent`), `why` (words), `home` (its log, or null), `guest` (it can be let in a channel), `settings` |
-| `settings` | `path` and `text` of the file, `wrong` (words) when it cannot be read, `changed` when it is not the one that was last confirmed |
+| `settings` | `path` and `text` of the file, `wrong` (words) when it cannot be read, `changed` when it is not the one that was last confirmed. The first agent writes the file when there is none; without it, `text` is empty and `changed` is false |
 | `channels` | `log`, `name` (the [label](harness.md#names) that the program gives, with a suffix such as `release-room.3f2b` when two channels have the same name), `class`, `writers`, `stands` (`follows`, `warns`, `away`, `paused` or `over`), `why` (words), `by` and `members` (who). The homes are among them |
 | `open` | Null, or the channel that the page has opened: `log`, the last 50 `messages`, and `more` when there are earlier ones |
 | `messages` | `number`, `time`, `by` (who), `session`, `kind`, `to` (who), `text`, `reply_to`. The oldest first |
@@ -41,11 +41,11 @@ The body is one object. The answer is `{"done": …}`, or `{"refused": {"code", 
 
 | Name | Fields | `done` holds | Refusals of its own |
 |---|---|---|---|
-| `link` | `server` | `address` | `address` |
+| `link` | `server` | `address` | `address`, `founded` |
 | `code` | `kind`: `organisation` or `recovery` | `code`, given once. Asked again, it is another one | `founded`, `looking` |
 | `typed` | `kind`, `code` | | `paper`, `other_sheet`, `looking` |
 | `show` | `goal` or `gesture`, `lang` | `text`, `digest` | `codes`, `name_taken`, `configuration`, `gone`, `looking` |
-| `confirm` | the same, and `digest` | | `changed`, with the new `text` and `digest`, and `why`; `under_way`, `full`, `configuration` |
+| `confirm` | the same, and `digest` | | `changed`, with the new `text` and `digest`, and `why`; `under_way`, `full`, `configuration`, and those of `show` when the program never showed this text |
 | `approve` | `gesture` | `address` | `gone` |
 | `forget` | `gesture` | `left`: words that say what is done, and what may still happen | `gone` |
 | `decline` | `draft` | | `gone` |
@@ -63,6 +63,10 @@ The body is one object. The answer is `{"done": …}`, or `{"refused": {"code", 
 - **A stop always answers `here`, `told` and `failed`.** `here`: the machine of the agent is stopped now. `told`: the others, whose home has the stop, and who stop when they read it. `failed`: the machine did not stop. So one agent may be in `failed` and in `told`, never in `here` and in another one.
 - **`unwritten` (words) says that a part of the stop could not be written.** The machines in `here` are stopped all the same, and the rest is not sure. It is absent otherwise. A status 500 means that nothing was tried.
 - **`runs` is no proof that a machine stopped**: it is `stopped` as soon as the home has the stop. The page keeps an agent of `failed` in sight until another screen opens, or until a later stop has it in `here`.
+- **`configuration` says in its words what is wrong**: the file, a preset that is not the one of the file, which holds for all the agents, or settings too long to be confirmed. `show` of `found` answers `gone` when the organisation has begun.
+- **The same `confirm`, sent again after a cut, is done**, and nothing is done twice. After a stop it is `changed`, like any text of before, a draft aside.
+- **Without a session, what needs one answers a status 500**: `code`, `typed`, `show` and `confirm`.
+- **The program that sends looks at the members of the channel again just before**: someone who came in since makes it ask once more.
 - `lang` is `en` or `fr`, and the program refuses anything else. A gesture keeps its own.
 - `key` is the same when the page sends the same message again after a cut: the program writes it once. The same key with another content is refused: `key_used`.
 - **An address starts with `https:`**, or with `http://127.0.0.1:` for a test. The program checks it, and so does the page. It opens by a link that the person presses, never by the command line of a browser.
@@ -71,6 +75,7 @@ The body is one object. The answer is `{"done": …}`, or `{"refused": {"code", 
 
 - **The goal that the program made, whole, and the text that was shown**, byte for byte: `Notebook::digest`. The first line of the text says the effect. The rest shows all that will be signed.
 - **The page shows this text and nothing else.** It changes two things: a sign that no screen shows appears as its code, such as `[hidden sign U+200B]`, and more than three empty lines in a row, with or without the border, appear as their number, such as `[199 empty lines]`.
+- **The effect is the true one of now**: for a draft of an agent that is stopped, that the message leaves once its agent starts again. A `day` that the draft does not allow is `once`, in the text and in what is signed.
 - For a draft: the SHA-384 of the message that carries it, the `scope`, and the text shown.
 
 **After the effect, the text says what the person needs to judge it. No line of someone else passes for one of the program:**
@@ -78,11 +83,12 @@ The body is one object. The answer is `{"done": …}`, or `{"refused": {"code", 
 - **A line that the program did not word itself starts with `│ `**: a message, the start of the one that it answers, a setting of the file, a folder. The program says before them how many come under each title. What it adds itself between them is a title, or a note between parentheses.
 - **A line of the program starts at the edge.** The page makes a block of each line, and sets back the rows that follow the first one: a long line does not look like two, whatever the width. It draws the border along all the rows of a line that starts with it: in the middle of a long one, nothing else says whose it is. So the program cuts no line.
 - **The text gives the identifier of a channel beside its name**, for the one where a message goes and for each one that the agent has read: someone may call a channel `nothing`.
-- More than three empty lines in a row are one line of the program, such as `(199 empty lines)`. A line that holds only blanks is empty: a space of any width, a tab, or one of the two that no list of spaces holds, U+2800 and U+FFFC.
+- More than three empty lines in a row are one line of the program, such as `(199 empty lines)`. **A line that holds only blanks is empty.** The page and the program have the same list of them, the one of [the file of settings](config.md) and U+FFFC: a space of any width, a tab, a joiner, a mark of direction, a variation, or a sign that is blank (U+2800, U+FFFC, U+13441, U+13442, U+1D159).
 
 | Goal | What the text says, in this order |
 |---|---|
-| `draft` | The agent, the kind of the message (a note, a question or a request to act), the channel, whom the message is for, the sources, and the scope: once, or 24 hours for this channel, these sources and this reason. Then the message that it answers, with its author and its start, and `(only its start)`, a line of the program, when it is cut. Then the message, whole |
+| `found` | The fingerprint of the key of the organisation, the identifier of the person, the device, the fingerprint of the recovery code, and a warning when the directory holds something else |
+| `draft` | The agent and its session, the kind of the message (a note, a question or a request to act), the channel and whether it is over, whom the message is for and in which session, what it answers, how many agents have answered each other already, why the agent asks (a line for each reason), the sources, a line for each, and the scope: once, or 24 hours for this channel, these sources and this reason. Then the message that it answers, with its author and its start, and `(only its start)`, a line of the program, when it is cut. Then the message, whole |
 | `settings`, and the rest of an `agent` | What the agent does now, and since when: a stopped one starts again. Each stop and each configuration changes this line, also two in the same minute. What each name of the file means, and the folders that are not there. Then what changes since the last confirmation, with `+ ` or `- ` after the border. Then all that Agora understood of the file, one setting on each line: this is what is signed |
 
 **The page lets one second go by before "Confirm" acts**, from the moment when the text shows or changes. Otherwise the second press of two would sign a text that nobody read.

@@ -63,8 +63,8 @@ const HIDDEN =
   /[\0-\x08\x0b-\x1f\x7f-\x9f\xad\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b\u2028-\u202e\u2060-\u206f\u3164\ufe00-\ufe0d\ufeff\uffa0\ufff0-\ufffb\u{1bca0}-\u{1bca3}\u{1d173}-\u{1d17a}\u{e0000}-\u{e0fff}]|(?<![^\s\u061c\u200c-\u200f\ufe0e\ufe0f])[\u061c\u200c-\u200f\ufe0e\ufe0f](?<![\ufe0e\ufe0f]\u200d)/gu;
 
 // More than three empty lines in a row, or a long run of blanks: what comes after them could stay out
-// of sight.
-const BLANK = "[ \\t\\xa0\\u1680\\u2000-\\u200a\\u202f\\u205f\\u2800\\u3000\\ufffc]";
+// of sight. The list of blanks is the one of `docs/screens.md`: some of them are hidden signs too.
+const BLANK = "[ \\t\\xa0\\u061c\\u1680\\u2000-\\u200a\\u200c-\\u200f\\u202f\\u205f\\u2800\\u3000\\ufe0e\\ufe0f\\ufffc\\u{13441}\\u{13442}\\u{1d159}]";
 const gaps = (border) => new RegExp(`\\n(?:${border}${BLANK}*\\n){4,}|${BLANK}{100,}`, "gu");
 const EMPTY = gaps("");
 /** In a text to sign, the lines of others start with a border: one that holds nothing else is empty. */
@@ -74,11 +74,13 @@ const BORDERED = gaps("│?");
 function seen(words, empty = EMPTY) {
   const kids = [];
   let from = 0;
-  const found = [...words.matchAll(HIDDEN), ...words.matchAll(empty)].sort((a, b) => a.index - b.index);
+  const found = [...words.matchAll(HIDDEN), ...words.matchAll(empty)].sort((a, b) => a.index - b.index || b[0].length - a[0].length);
   for (const { 0: gap, index } of found) {
+    // A hidden sign in the middle of a gap is counted with it.
+    if (index < from) continue;
     const code = `U+${gap.codePointAt(0).toString(16).toUpperCase().padStart(4, "0")}`;
     const lines = gap.split("\n").length - 2;
-    const mark = h("mark", null, lines > 0 ? text.emptyLines(lines) : gap.length >= 100 ? text.blanks(gap.length) : text.hiddenSign(code));
+    const mark = h("mark", null, lines > 0 ? text.emptyLines(lines) : [...gap].length >= 100 ? text.blanks([...gap].length) : text.hiddenSign(code));
     kids.push(words.slice(from, index), lines > 0 ? ["\n", mark, "\n"] : mark);
     from = index + gap.length;
   }
