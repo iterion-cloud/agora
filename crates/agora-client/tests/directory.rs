@@ -6,12 +6,17 @@
 mod common;
 mod pair;
 use agora_client::Error;
-use agora_contract::{frame::Detail, ids::DeviceId, policy::Writers};
+use agora_contract::{
+    frame::{Detail, Envelope},
+    ids::DeviceId,
+    policy::Writers,
+    relay::Chain,
+};
 use agora_core::{
     directory::Sight,
     group::{self, Error::OlderDirectory},
 };
-use common::Grown;
+use common::{Grown, request};
 use pair::{Host, Link, another_directory, both, changed, longer, now, only_group, revoke, turned};
 
 /// What the calls that write, send or read say of the directory given. An entry waits, so that
@@ -115,7 +120,7 @@ fn a_note_that_cites_another_directory_is_not_told_as_sent() {
 #[test]
 fn what_counted_by_another_directory_is_never_let_go() {
     for what in ["revocation", "change"] {
-        for which in ["another", "longer", "never"] {
+        for which in ["another", "longer", "longest", "never"] {
             let g = Grown::new();
             let (mut alice, mut bob) = both(&g);
             let link = Link::new(&g, &g.member.id);
@@ -126,6 +131,7 @@ fn what_counted_by_another_directory_is_never_let_go() {
             let (right, wrong) = match which {
                 "another" => (tip.clone(), another_directory(&g, &tip)),
                 "longer" => (tip.clone(), longer(&g, &tip)),
+                "longest" => (tip.clone(), longer(&g, &longer(&g, &tip))),
                 // The right one has nothing of it.
                 _ => (before, tip),
             };
@@ -141,12 +147,17 @@ fn what_counted_by_another_directory_is_never_let_go() {
             alice.ledger = right.clone();
             alice.post(Detail::Checkpoint, vec![]);
             bob.ledger = right;
-            for said in [if which == "another" { "another" } else { "older" }, "another"] {
+            let said = match which {
+                "another" => ["another"; 3],
+                "longest" => ["older", "older", "another"],
+                _ => ["older", "another", "another"],
+            };
+            for said in said {
                 bob.reopen();
                 bob.fetch(&link);
                 assert_eq!(refused(&mut bob, &link, &g.machine.id), said, "{what}, {which}");
                 assert_eq!(bob.client().directory().unwrap(), cited);
-                // Someone adds a line to the right one.
+                // A line of his own in the right one: what he went by never comes after it.
                 bob.ledger = longer(&g, &bob.ledger);
             }
         }
@@ -219,14 +230,23 @@ fn a_group_judges_nothing_by_another_directory() {
     let another = another_directory(&g, &whole);
     let mine = another.position().digest;
     let another = longer(&g, &another);
-    // Neither makes the entry worthless.
-    for (ledger, sight) in [(&before, Sight::Ahead), (&another, Sight::Another { mine })] {
+    let is_another = || group::Error::Directory(Sight::Another { mine });
+    let ahead = group::Error::Directory(Sight::Ahead);
+    for (ledger, of_entry, of_group) in
+        [(&before, ahead, OlderDirectory), (&another, is_another(), is_another())]
+    {
+        // It does not make the entry worthless.
         let judged = alice.group.settle(&alice.p, ledger, &entry);
-        assert_eq!(judged, Err(group::Error::Directory(sight)));
+        assert_eq!(judged, Err(of_entry));
+        let (log, cites, request) = (&alice.log, Chain::start(&alice.log).position(), request());
+        let env = Envelope { log, device: alice.id.device, request: &request, cites };
+        let written = alice.group.write(&alice.p, &alice.id, now(ledger), env, b"no");
+        let removed = alice.group.remove(&alice.p, &alice.id, now(ledger), &g.member.id);
+        let went = alice.group.go_by(now(ledger));
+        assert_eq!(written.err().as_ref(), Some(&of_group));
+        assert_eq!(removed.err().as_ref(), Some(&of_group));
+        assert_eq!(went, Err(of_group));
     }
-    assert_eq!(alice.group.go_by(now(&before)), Err(OlderDirectory));
-    let went = alice.group.go_by(now(&another));
-    assert_eq!(went, Err(group::Error::Directory(Sight::Another { mine })));
     assert_eq!(alice.group.directory(), Grown::point(&whole));
     alice.group.settle(&alice.p, &whole, &entry).unwrap();
 }

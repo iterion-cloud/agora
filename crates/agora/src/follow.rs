@@ -299,6 +299,13 @@ impl Follow {
         Ends { held, shown: (shown, there), told: self.told.last() }
     }
 
+    /// Whether the directory that the owner approved lacks this point, where the one before was
+    /// when its owner let an entry pass. What is read since goes on from the approved one.
+    pub fn disowns(&self, point: Point) -> bool {
+        let held = self.held();
+        held.approved.is_some() && held.ledger.sight(point) != Sight::There
+    }
+
     /// Read it to its end. What the relay gives counts once it gave it twice alike, and once
     /// it is on the disk. One reading serves for all those who asked before it began.
     pub fn read(&self, t: &impl Transport) -> Result<Arc<Ledger>, Error> {

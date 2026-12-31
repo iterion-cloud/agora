@@ -3,7 +3,10 @@
 
 use crate::{
     follow::{self, Ends, Follow, Told, folder},
-    keeper::{Answer, Decision, Keeper, Next, Place, REREAD, Two, Undone, Wish, identity, words},
+    keeper::{
+        Answer, Decision, Keeper, LATER, Next, Place, REREAD, Two, Undone, Wish, identity,
+        of_follow, post_blank, words,
+    },
     room::{Desk, Standing, Words},
 };
 use agora_awslc::AwsLc;
@@ -12,11 +15,12 @@ use agora_client::{
 };
 use agora_contract::{
     frame::Point,
-    ids::{DeviceId, Digest, LogId, Number, RequestId},
+    ids::{DeviceId, Digest, EntryNumber, LogId, Number, RequestId},
     policy::{Class, InForce, Rejected},
     relay::{Audience, Chain, Kind, Log, Progress, Ready, Slot, WAIT_LOGS, Wait},
 };
 use agora_core::{
+    directory::Sight,
     group::{self, Snapshot},
     keys::{Key as PublicKey, Machine, Pair, Seed},
 };
@@ -68,6 +72,10 @@ const REFUSED: Two = (
      invited again",
     "un membre a fait entrer cet appareil par une bienvenue qui ne sert pas : il faut l'y retirer, \
      puis le réinviter",
+);
+const AHEAD: Two = (
+    ": it cites a line that the directory does not have",
+    " : elle cite une ligne que l'annuaire n'a pas",
 );
 /// How often the clocks are compared: one of them stops while the machine sleeps.
 const TICK: Duration = Duration::from_secs(10);
@@ -191,6 +199,8 @@ fn of_vault(why: &agora_vault::Error) -> Words {
                 .to_owned()
         }
         Error::EmptyPassphrase => "la phrase est vide".to_owned(),
+        Error::Key => "une clé est trop longue, ou vient deux fois".to_owned(),
+        Error::Damaged => "le fichier est altéré avant sa fin".to_owned(),
         Error::TooLarge => "le coffre serait trop grand".to_owned(),
         Error::Random => "le générateur aléatoire du système a échoué".to_owned(),
         Error::Encryption => "le chiffrement a échoué".to_owned(),
@@ -883,10 +893,66 @@ impl<'s, T: Relay> Door<'s, '_, T> {
 
     /// For a channel without a keeper: only a welcome can be waiting there.
     fn decide(&mut self, log: &LogId, decision: Decision) -> Result<(), Error> {
-        match (decision, &mut self.arrivals) {
-            (Decision::Skip(number), Some(arrivals)) => arrivals.skip(log, number),
-            _ => Err(Error::NotWaiting),
+        let Decision::Skip(number) = decision else { return Err(Error::NotWaiting) };
+        self.pass(log, number).map_err(|why| match why {
+            Down::Client(_, why) | Down::Arrivals(why) => why,
+            Down::Directory(why) => of_follow(why),
+            Down::Io(why) => why.into(),
+            // The vault of a door that runs does not open.
+            _ => Error::Reopen,
+        })
+    }
+    /// Judge this welcome once more, then go past it.
+    fn pass(&mut self, log: &LogId, number: EntryNumber) -> Result<(), Down> {
+        let Ways { relay, machine, follow, .. } = self.ways;
+        let mut why = self.unjudged(log, number)?;
+        if let Some(group::Error::Directory(Sight::Ahead)) = why {
+            // Its author may have the line that it cites ready, and post it once this device is
+            // past.
+            let line = self.arrivals()?.blank(log, number, &follow.ledger());
+            let line = self.settle(line).map_err(Down::Arrivals)?;
+            post_blank(relay, follow, &machine.id, &line).map_err(of_welcome)?;
+            why = self.unjudged(log, number)?;
         }
+        if let Some(why) = why.filter(|why| *why != group::Error::Directory(Sight::Ahead)) {
+            // As in a keeper: that may be another question for the owner.
+            let had = self.arrivals()?.drop_blank(log);
+            if self.settle(had).map_err(Down::Arrivals)? {
+                return Err(of_welcome(Error::Stopped(why)));
+            }
+        }
+        if self.arrivals()?.looked(log) >= number.into() {
+            return Ok(());
+        }
+        let done = self.arrivals()?.skip(log, number);
+        self.settle(done).map_err(Down::Arrivals)
+    }
+    /// What keeps this device from judging the welcome of this entry. Nothing when it is judged:
+    /// this device may be in, or past it.
+    fn unjudged(&mut self, log: &LogId, number: EntryNumber) -> Result<Option<group::Error>, Down> {
+        match self.peek(log)? {
+            Look::Nothing(_) => return Ok(None),
+            Look::Welcome => (),
+        }
+        match self.come_in(log)? {
+            None | Some(Arrival::In { .. }) => {
+                // When it cannot start, the next round says why.
+                _ = self.start(log, false);
+                Ok(None)
+            }
+            Some(Arrival::Unjudged { number: at, why, .. }) if at == number => Ok(Some(why)),
+            Some(_) => Err(Down::Arrivals(Error::NotWaiting)),
+        }
+    }
+    /// What comes next in this log. A crash may have left the store of an arrival there: it goes
+    /// on first.
+    fn peek(&mut self, log: &LogId) -> Result<Look, Down> {
+        if self.stores.waits(log, self.nth(log)) {
+            return Ok(Look::Welcome);
+        }
+        let Ways { relay, follow, .. } = self.ways;
+        let found = self.arrivals()?.look(relay, &follow.ledger(), log);
+        self.settle(found).map_err(of_welcome)
     }
 
     /// What came for a channel that had no keeper.
@@ -1064,16 +1130,10 @@ impl<'s, T: Relay> Door<'s, '_, T> {
 
     /// Look for a welcome in this log, to its end. It answers what keeps this device out.
     fn knock(&mut self, log: &LogId) -> Result<Option<Words>, Down> {
-        let Ways { relay, follow, control, .. } = self.ways;
+        let control = self.ways.control;
         while !control.stopped() {
             let before = self.arrivals()?.looked(log);
-            // A crash may have left the store of an arrival there: it goes on first.
-            let mut next = Look::Welcome;
-            if !self.stores.waits(log, self.nth(log)) {
-                let found = self.arrivals()?.look(relay, &follow.ledger(), log);
-                next = self.settle(found).map_err(of_welcome)?;
-            }
-            let progress = match next {
+            let progress = match self.peek(log)? {
                 Look::Nothing(progress) => progress,
                 Look::Welcome => match self.come_in(log)? {
                     // It has its keeper, or hears why not yet.
@@ -1082,12 +1142,18 @@ impl<'s, T: Relay> Door<'s, '_, T> {
                     }
                     Some(Arrival::Waits(progress)) => progress,
                     Some(Arrival::Refused { .. }) => continue,
-                    Some(Arrival::Unjudged { number, .. }) => {
+                    Some(Arrival::Unjudged { number, why, .. }) => {
                         let n = number.get();
-                        return Ok(Some(Words::new(
+                        let words = Words::new(
                             format!("this device cannot judge the welcome of the entry {n}"),
                             format!("cet appareil ne peut pas juger la bienvenue de l'entrée {n}"),
-                        )));
+                        );
+                        return Ok(Some(match why {
+                            group::Error::Directory(Sight::Ahead) => {
+                                words.and(AHEAD.0, AHEAD.1).and(LATER.0, LATER.1)
+                            }
+                            _ => words,
+                        }));
                     }
                 },
             };

@@ -20,7 +20,7 @@ use agora_contract::{
 };
 use agora_vault::{Key, Vault};
 use bench::{
-    Book, Home, Player, TestDesk, homes, inside,
+    Book, Home, Player, TestDesk, ghost, homes, inside, lines,
     whole::{GIVEN, Machine, enrol, invite, let_in, published, remove, stock, until},
 };
 use crowd::{AGENT, Crowd};
@@ -425,6 +425,65 @@ fn another_invitation_opens_a_channel_whose_store_serves_no_more() {
         });
         assert_eq!(agent.desk.book().entered.len(), 2, "{damaged}");
         assert!(place.join("2/state").exists());
+    }
+}
+
+/// Alice lets the agent in by lines of the directory that nobody has posted.
+#[test]
+fn a_welcome_that_cites_a_line_to_come_is_passed_once_it_cannot_come() {
+    for more in [1, 2] {
+        let crowd = Arc::new(Crowd::new());
+        let g = &crowd.g;
+        let [a, _b] = homes(&crowd);
+        let (log, mut alice) = (&a.place.log, inside(g, &a));
+        let state = tempfile::tempdir().unwrap();
+        let agent = published(&crowd, state.path());
+        let me = &agent.setup.device;
+        alice.settle();
+        alice.keeper = None;
+        let (ledger, id, device) = (ghost(g, more), alice.id(), a.machine.id.clone());
+        let mut client = Client::open(&a.place.root, *a.place.key, device, log.clone()).unwrap();
+        client.pull(&alice.way).unwrap();
+        client.take(&alice.way, &id, pair::now(&ledger), me).unwrap();
+        client.invite(&id, pair::now(&ledger), std::slice::from_ref(me)).unwrap();
+        client.flush_one(pair::now(&ledger), &alice.way).unwrap();
+        (0..2).for_each(|_| _ = client.pull(&alice.way).unwrap());
+        while client.consume(&ledger, |_, _| Ok(())).unwrap().is_some() {}
+        client.welcome(&id, pair::now(&ledger)).unwrap().unwrap();
+        client.flush_one(pair::now(&ledger), &alice.way).unwrap();
+        let (entry, end) = (common::at(last(&crowd, log)), g.reader(me).position().number);
+        agent.run(|control| {
+            let skip = |n| control.decide(log, Decision::Skip(n)).recv().unwrap();
+            until("a trouble", || {
+                let troubles = control.troubles();
+                let why = troubles.get(&Some(log.clone())).map(|why| why.en.clone());
+                why.is_some_and(|why| why.contains("first posts an empty line in the directory"))
+            });
+            assert!(matches!(skip(common::at(entry.get() + 1)), Err(Error::NotWaiting)));
+            assert_eq!(lines(g, me), 0);
+            // The relay takes its line, and does not show it.
+            let (directory, by) = (g.log.clone(), me.clone());
+            agent.line.twist(move |log, page| {
+                if *log == directory {
+                    page.entries
+                        .retain(|slot| !matches!(slot, Slot::Entry(one) if one.device == by));
+                    page.last = page.last.min(end);
+                }
+            });
+            assert!(skip(entry).is_err());
+            assert_eq!(lines(g, me), 1);
+            agent.line.heal();
+            let done = skip(entry);
+            if more == 1 {
+                assert!(matches!(done, Err(Error::Stopped(_))), "{done:?}");
+                skip(entry).unwrap();
+            } else {
+                done.unwrap();
+            }
+            assert_eq!(lines(g, me), 1);
+            until("it is past", || control.troubles().is_empty());
+        });
+        assert!(!channel(&agent, log).join("1").exists());
     }
 }
 

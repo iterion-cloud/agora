@@ -3,6 +3,7 @@
 #[path = "../../agora-core/tests/common/mod.rs"]
 mod common;
 mod pair;
+use agora_awslc::AwsLc;
 use agora_client::{Dropped, Error, Transport};
 use agora_contract::{
     Fields,
@@ -774,11 +775,17 @@ fn an_entry_ahead_of_the_directory_waits_for_the_owner() {
     bob.client().pull(&link).unwrap();
     // Given once, it may not be in the log at all.
     assert!(matches!(bob.client().skip(forged), Err(Error::NotWaiting)));
-    for _ in 0..2 {
+    let is_nowhere = |bob: &mut Host| {
         bob.fetch(&link);
-        let nowhere = bob.consume();
-        assert!(matches!(nowhere, Err(Error::Group(group::Error::Directory(Sight::Ahead)))));
-    }
+        matches!(bob.consume(), Err(Error::Group(group::Error::Directory(Sight::Ahead))))
+    };
+    assert!(is_nowhere(&mut bob));
+    // Once a line of his own is there, nobody can post the awaited one any more.
+    let own = bob.ledger.blank(&AwsLc).unwrap();
+    let own = g.world.post(&g.member.id, &g.log, &own).unwrap();
+    bob.read_directory();
+    assert_eq!(bob.ledger.position().number, own.number.into());
+    assert!(is_nowhere(&mut bob));
     assert!(matches!(bob.queue(b"early"), Err(Error::Pending)));
     let next = (forged.get() + 1).try_into().unwrap();
     assert!(matches!(bob.client().skip(next), Err(Error::NotWaiting)));
@@ -787,6 +794,7 @@ fn an_entry_ahead_of_the_directory_waits_for_the_owner() {
     bob.client().skip(forged).unwrap();
     bob.queue(b"after").unwrap();
     bob.flush(&link);
+    alice.ledger = bob.ledger.clone();
     alice.catch_up();
     assert_eq!(alice.heard, ["after"]);
 }

@@ -564,7 +564,7 @@ fn a_welcome_ahead_of_the_directory_waits() {
     let known = agent.ledger.clone();
     agent.ledger = crowd.g.reader(agent.id.device);
     agent.enter();
-    // Its owner may give up instead.
+    // An owner who gives up instead loses that welcome.
     let mut other = Guest::new(&crowd, AGENT, &bob.log);
     other.ledger = known;
     assert!(tell(&other.knock().unwrap()).starts_with("unjudged"));

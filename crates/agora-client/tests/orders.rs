@@ -1,14 +1,17 @@
-//! One device is revoked, and one member announces it, or two, while the relay shows some of them
-//! a false directory: every order. Each host does what `docs/client.md` asks, and its owner finds
-//! out in the end which directory is right. Whoever goes on is then with the others, and only who
-//! went by the false one has to come back.
+//! One device is revoked. One member announces it, or two, or its owner takes it out at once,
+//! while the relay shows some of them a false directory: every order. Each host does what
+//! `docs/client.md` asks, and its owner finds out in the end which directory is right. Whoever goes
+//! on is then with the others, and only who went by the false one has to come back.
 #![cfg(unix)]
 #[path = "../../agora-core/tests/common/mod.rs"]
 mod common;
 mod crowd;
 mod pair;
 use agora_client::{Error, Read};
-use agora_contract::frame::{Detail, Frame};
+use agora_contract::{
+    frame::{Detail, Frame},
+    ids::DeviceId,
+};
 use agora_core::{
     directory::{Ledger, Sight},
     group,
@@ -27,11 +30,12 @@ struct Order {
     line: usize,
     /// How many of these two lines the others have read.
     known: usize,
-    /// Who announces it, by their place in the log. They signed before they read each other.
+    /// Who announces it, by their place in the log. They signed before they read each other. When
+    /// nobody does, Alice takes the laptop out at once: it is hers.
     announce: &'static [usize],
     /// Who is fooled reads the log before the owner finds out.
     reads: bool,
-    /// The laptop changes the group right after the first announcement.
+    /// The laptop changes the group right after the first of these entries.
     changes: bool,
 }
 /// Those that do the same as another one are left out.
@@ -39,9 +43,9 @@ fn orders() -> Vec<Order> {
     let mut all = vec![];
     for fooled in [[false, false], [true, false], [false, true], [true, true]] {
         for (line, known) in [(0, 2), (1, 1), (1, 2)] {
-            for announce in [&[0][..], &[1], &[0, 1], &[1, 0]] {
+            for announce in [&[][..], &[0], &[1], &[0, 1], &[1, 0]] {
                 // When only one of the two who are fooled has written by it.
-                let is_open = fooled == [true, true] && announce.len() == 1;
+                let is_open = fooled == [true, true] && announce.len() < 2;
                 for reads in [true, false] {
                     if (fooled != [false, false] || line == 1) && (reads || is_open) {
                         let one = Order { fooled, line, known, announce, reads, changes: false };
@@ -125,8 +129,12 @@ impl<'a> Party<'a> {
             return false;
         }
         let Some(out) = self.host.client().shut_out().unwrap().pop() else { return false };
-        self.host.remove(&out).unwrap();
+        self.takes_out(&out);
         true
+    }
+    fn takes_out(&mut self, who: &DeviceId) {
+        self.host.remove(who).unwrap();
+        self.was_fooled |= self.is_fooled();
     }
     /// « Removing a device », until nothing is left to do.
     fn tends(&mut self) {
@@ -213,7 +221,12 @@ fn play(stage: &Stage, order: Order) -> usize {
     for who in order.announce {
         assert!(all[*who].announces());
     }
-    for (i, who) in order.announce.iter().enumerate() {
+    let mut first = order.announce;
+    if first.is_empty() {
+        all[0].takes_out(&crowd.laptop.id);
+        first = &[0];
+    }
+    for (i, who) in first.iter().enumerate() {
         let one = &mut all[*who];
         one.host.flush_one(&one.link).unwrap().unwrap();
         if i == 0 && order.changes {
@@ -264,7 +277,6 @@ fn whoever_goes_on_is_with_the_others() {
             });
         }
     });
-    // Those who announced by a false directory, and those who read that before their owner
-    // found out.
-    assert_eq!((all.len(), out.into_inner()), (100, 96));
+    // Those who wrote by a false directory, and those who read that before their owner found out.
+    assert_eq!((all.len(), out.into_inner()), (128, 120));
 }

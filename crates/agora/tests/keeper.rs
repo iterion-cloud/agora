@@ -13,7 +13,7 @@ use agora::{
     keeper::{Decision, Keeper, Next, REREAD},
     room::{Came, Desk, Dropped, Order, Room, Standing, What},
 };
-use agora_client::Client;
+use agora_client::{Client, Error};
 use agora_contract::{
     directory::Target,
     frame::Point,
@@ -21,9 +21,13 @@ use agora_contract::{
     policy::Writers,
     relay::{Entry, Kind, Page, Position, Slot},
 };
-use agora_core::{directory::By, group::Snapshot};
+use agora_core::{
+    directory::{By, Ledger, Sight},
+    group::{self, Snapshot},
+};
 use bench::{
-    BEHIND, Death, Draft, HOSTILE, Heard, Home, Player, State, TestDesk, Way, homes, inside,
+    BEHIND, Death, Draft, HOSTILE, Heard, Home, Player, State, TestDesk, Way, ghost, homes, inside,
+    lines,
 };
 use common::Grown;
 use crowd::{AGENT, CAROL, Crowd, LAPTOP};
@@ -734,6 +738,10 @@ fn the_owner_says_once_which_directory_is_the_right_one() {
             said.starts_with("this device went by a false directory in this channel"),
             "{said}"
         );
+        // All but the note of Alice.
+        let read = kinds(&alice).len() - 1;
+        let place = format!("The channel is {}, and this device read it up to", b.place.log);
+        assert!(said.ends_with(&format!("{place} the entry {read}")), "{said}");
         assert_eq!(bob.way.posts(), posts);
         // The next start says the same.
         bob.start();
@@ -951,6 +959,138 @@ fn an_entry_ahead_of_the_directory_waits_for_it() {
     assert_eq!(bob.turn(), Next::Wait(REREAD));
     assert!(follows(&bob));
     assert_eq!(bob.desk.book().notes(), ["one"]);
+}
+
+/// Write a note that cites this directory.
+fn cite(player: &mut Player, ledger: &Ledger) {
+    player.settle();
+    player.keeper = None;
+    let (place, device) = (&player.home.place, player.device().clone());
+    let mut client = Client::open(&place.root, *place.key, device, place.log.clone()).unwrap();
+    client.pull(&player.way).unwrap();
+    client.queue(&player.id(), now(ledger), b"to come").unwrap();
+    client.flush_one(now(ledger), &player.way).unwrap().unwrap();
+}
+
+/// Alice has a line ready, that her note cites, and could post it once Bob went past.
+#[test]
+fn an_entry_that_cites_a_line_to_come_is_passed_once_it_cannot_come() {
+    for more in [1, 2] {
+        let crowd = Crowd::new();
+        let g = &crowd.g;
+        let [a, b] = homes(&crowd);
+        let (mut alice, mut bob) = (inside(g, &a), inside(g, &b));
+        alice.settle();
+        bob.settle();
+        cite(&mut alice, &ghost(g, more));
+        (0..3).for_each(|_| _ = bob.settle());
+        let said = bob.why();
+        assert!(said.starts_with("an entry names a line that the directory does not"), "{said}");
+        assert!(said.contains("first posts an empty line in the directory"), "{said}");
+        let entry = common::at(kinds(&bob).len() as u64);
+        // No line is posted for another entry.
+        let wrong = Decision::Skip(common::at(entry.get() + 1));
+        assert!(decide(&mut bob, wrong).is_err());
+        assert_eq!(lines(g, bob.device()), 0);
+        // The relay says that it has his line, and it is not so.
+        *bob.way.rule.borrow_mut() = Some(Box::new(|method, path| {
+            let is_line = method == "POST" && path.ends_with("/entries");
+            is_line.then(|| (200, r#"{"number":2,"time":1}"#.to_owned()))
+        }));
+        assert!(decide(&mut bob, Decision::Skip(entry)).is_err());
+        assert_eq!(lines(g, bob.device()), 0);
+        bob.way.heal();
+        // The relay takes it, and does not show it. He stops there.
+        let (end, me) = (g.reader(bob.device()).position().number, bob.device().clone());
+        let twist = move |page: &mut Page| {
+            page.entries.retain(|slot| !matches!(slot, Slot::Entry(one) if one.device == me));
+            page.last = page.last.min(end);
+        };
+        *bob.way.pages.borrow_mut() = Some((g.log.clone(), Box::new(twist)));
+        assert!(decide(&mut bob, Decision::Skip(entry)).is_err());
+        assert_eq!(lines(g, bob.device()), 1);
+        bob.restart();
+        bob.way.heal();
+        let done = decide(&mut bob, Decision::Skip(entry));
+        if more == 1 {
+            // His line is where the other one was to be: which directory is right?
+            let two = group::Error::Directory(Sight::Another { mine: tip(&bob).digest });
+            assert!(matches!(done, Err(Error::Stopped(why)) if why == two));
+            bob.settle();
+            assert!(bob.why().starts_with("two directories of the organisation exist"));
+            decide(&mut bob, Decision::Skip(entry)).unwrap();
+        } else {
+            done.unwrap();
+        }
+        assert_eq!(lines(g, bob.device()), 1);
+        bob.settle();
+        assert!(follows(&bob) && bob.desk.book().notes().is_empty());
+    }
+}
+
+/// A server that lags hides the line, and Bob's owner lets the note pass.
+#[test]
+fn an_entry_whose_line_was_only_hidden_is_read_and_not_passed() {
+    let crowd = Crowd::new();
+    let [a, b] = homes(&crowd);
+    let (mut alice, mut bob) = (inside(&crowd.g, &a), inside(&crowd.g, &b));
+    alice.settle();
+    bob.settle();
+    revoke(&crowd.g, crowd.id(CAROL).device);
+    alice.desk.say("one");
+    alice.settle();
+    hide(&bob);
+    (0..3).for_each(|_| _ = bob.settle());
+    assert!(bob.why().starts_with("an entry names a line that the directory does not have"));
+    let entry = Decision::Skip(common::at(kinds(&bob).len() as u64));
+    assert!(decide(&mut bob, entry).is_err());
+    bob.way.heal();
+    decide(&mut bob, entry).unwrap();
+    bob.settle();
+    assert!(follows(&bob));
+    assert_eq!(bob.desk.book().notes(), ["one"]);
+}
+
+/// His owner lets a note pass by a false directory, that is as long as the right one, or longer.
+#[test]
+fn whoever_let_an_entry_pass_by_a_false_directory_has_to_come_back() {
+    for is_longer in [false, true] {
+        let crowd = Crowd::new();
+        let g = &crowd.g;
+        let [a, b] = homes(&crowd);
+        let (mut alice, mut bob) = (inside(g, &a), inside(g, &b));
+        alice.settle();
+        let right = tip(&alice);
+        if is_longer {
+            let next = common::at(right.number.get() + 1);
+            let twist = move |page: &mut Page| {
+                if let Some(Slot::Entry(entry)) = page.entries.last() {
+                    page.entries.push(Slot::Entry(Entry { number: next, ..entry.clone() }));
+                }
+                page.last = next.into();
+            };
+            *bob.way.pages.borrow_mut() = Some((g.log.clone(), Box::new(twist)));
+            bob.settle();
+            cite(&mut alice, &ghost(g, 1));
+        } else {
+            bob.settle();
+            revoke(g, crowd.id(CAROL).device);
+            mislead(&bob);
+            alice.desk.say("yours");
+            alice.settle();
+        }
+        bob.settle();
+        assert!(bob.why().starts_with("two directories of the organisation exist"));
+        let entry = common::at(kinds(&bob).len() as u64);
+        decide(&mut bob, Decision::Skip(entry)).unwrap();
+        bob.settle();
+        assert!(follows(&bob), "nothing tells him yet");
+        let right = tip(&alice);
+        bob.way.heal();
+        bob.home.follow.change(&bob.way, right).unwrap();
+        assert_eq!(bob.settle(), Next::Stop);
+        assert!(bob.why().starts_with("this device went by a false directory in this channel"));
+    }
 }
 
 #[test]
