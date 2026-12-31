@@ -4,6 +4,7 @@
 pub mod deposit;
 pub mod enrol;
 pub mod lines;
+pub mod notebook;
 pub mod paper;
 pub mod relay;
 pub mod settings;
