@@ -170,8 +170,9 @@ fn paper(value: &[u8]) -> bool {
 }
 
 /// 9 or 10 groups in a row, where the first, the last and half of all mix digits and letters, as
-/// three out of four do, and half have a letter that no digest has. One of them may be long: a dash
-/// is missing. The shape takes `?` for a sign that nobody can read.
+/// three out of four do, and half have a letter that no digest has. One of them may be long, a dash
+/// is missing, and then it mixes both too: a word between two times does not. The shape takes `?`
+/// for a sign that nobody can read.
 fn damaged_paper(value: &[u8]) -> bool {
     let groups = value.split(|b| !b.is_ascii_alphanumeric()).filter(|group| !group.is_empty());
     let groups: Vec<_> = groups.collect();
@@ -186,6 +187,7 @@ fn damaged_paper(value: &[u8]) -> bool {
         mixed(run[0])
             && mixed(run[run.len() - 1])
             && run.iter().filter(|group| group.len() > 5).count() < 2
+            && run.iter().all(|group| group.len() < 6 || mixed(group))
             && half(run, &mixed)
             && half(run, &strange)
             && entropy(&run.concat()) >= 3.8
