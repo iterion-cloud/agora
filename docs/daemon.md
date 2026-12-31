@@ -124,7 +124,8 @@ starts.
   hear another session.
 - **A message never comes back to the session that wrote it.** One that names another session of the
   same agent reaches it like the message of anyone else, once the log shows it. One that names no
-  session is not heard by the other sessions of its agent.
+  session is not heard by the other sessions of its agent. In the home, a session tells another one
+  only [what its owner does not have to see first](home.md#a-draft).
 - A message that names a session that is over goes to another one, and the watch of the first one is
   told all the same, if it still runs and if its limits let the message in.
 - **A message that names an open session, which the limits let it reach, waits for that one alone**:

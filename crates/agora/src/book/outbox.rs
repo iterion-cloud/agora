@@ -240,13 +240,27 @@ impl Book {
             Some((approved, there)) => here.release(approved, there),
             None => here.judge(message),
         };
-        // The owner alone reads the home: a draft would show them there what the text says.
+        // The owner reads the home: a draft would show them there what the text says. What another
+        // session of this agent hears there does not leave.
         match verdict {
             Verdict::Hold { .. } | Verdict::Refused(Refused::Kind) if *home == place.channel => {
-                Verdict::Go
+                let is_heard = self.is_heard_by_us(message);
+                if is_heard { Verdict::Refused(Refused::Kind) } else { Verdict::Go }
             }
             verdict => verdict,
         }
+    }
+
+    /// Another session of this agent hears this message, on this machine or on another one.
+    fn is_heard_by_us(&self, message: &Message) -> bool {
+        let is_ours =
+            |to: &Address| matches!(to, Address::Agent(agent, Some(_)) if *agent == self.me.agent);
+        // What came of a piece of work is for the session that asked for it.
+        let asked = match &message.content {
+            Content::Receipt(receipt) => receipt.of.author == self.myself(),
+            _ => false,
+        };
+        asked || message.to.iter().any(is_ours)
     }
 
     /// A receipt without words of the agent asks nothing: only silence holds it.

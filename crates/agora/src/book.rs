@@ -99,6 +99,7 @@ const HOUR_FULL: &str = "Too many messages went to this channel in an hour. Try 
 const TOO_MANY_HOPS: &str =
     "Agents have answered each other too many times here. Ask your owner to answer.";
 const WORDS: &str = "Your owner has to see this text first. Send it with agora_send, then call agora_done without a text.";
+const ASIDE: &str = "Your owner has to see first what one of your sessions tells another. Send it with agora_send in another channel, where it waits for their answer, and end work with agora_done without a text.";
 const WAITING_FULL: &str = "Too many messages wait to leave. Wait until some have left.";
 const KEYS_FULL: &str = "This session has written too many messages. Call agora_join with a role and no session to start another one.";
 const NEVER: &str =
@@ -985,10 +986,12 @@ impl Book {
         let Verdict::Refused(refused) = verdict else { return Ok(verdict) };
         let own = look(&rules.without_project(&place.channel, &place.folder, None));
         let is_project = own != verdict;
+        let is_home = self.home().is_some_and(|(home, ..)| *home == place.channel);
         Err(no(
             refused.error(),
             match refused {
                 Refused::Stopped => STOPPED,
+                Refused::Kind if is_home => ASIDE,
                 Refused::Kind => WORDS,
                 _ if is_project => PROJECT,
                 Refused::Channel => NO_CHANNEL,

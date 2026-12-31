@@ -46,6 +46,10 @@ fn refused(outcome: &Outcome) -> Option<Unsent> {
 fn to_one(text: &str) -> Value {
     json!({"channel": "room", "text": text, "to": [owner(OTHER).person().to_string()]})
 }
+fn to_session(c: usize, session: &Session) -> Value {
+    let to = format!("{}:{session}", me().agent);
+    json!({"channel": NAMES[c], "kind": "action", "text": "do this first", "to": [to]})
+}
 fn approves(world: &mut World, i: usize, scope: Scope) {
     let draft = world.drafts()[i].2.clone();
     world.approve(&draft, scope, OWNER);
@@ -116,6 +120,53 @@ fn the_other_limits_hold_in_the_home() {
         let sent = [0, 1].map(|_| world.send(&a, HOME, "hello").is_ok());
         assert_eq!(sent, [passes == 1, false]);
     }
+}
+
+/// One session tells another one what to do, then ends what it was asked. In a room, their owner sees
+/// the first draft. Nothing is a draft in the home, and the other session would hear it all the same.
+#[test]
+fn a_session_tells_another_nothing_by_the_home_that_the_owner_has_to_see_first() {
+    for c in [ROOM, HOME] {
+        let mut world = World::running(free());
+        let [a, b] = ["a", "b"].map(|name| world.join(name, &format!("/work/{name}")));
+        let ask = json!({"channel": NAMES[c], "kind": "action", "text": "how far are you?"});
+        let asked = world.sends(&b, ask).unwrap();
+        world.settle();
+        let Outcome::Sent { message, .. } = world.outcome(&b, asked) else { panic!() };
+        world.configure(json!({"limits": {"default": {"send": "ask"}}}));
+        world.settle();
+        let told = world.sends(&a, to_session(c, &b));
+        let done = world.done(&a, message.as_str(), None, Some("almost done"));
+        if c == ROOM {
+            assert!(is_held(&world.outcome(&a, told.unwrap())));
+            assert!(!hint(done).contains("another channel"));
+        } else {
+            assert!([hint(told), hint(done)].iter().all(|hint| hint.contains("another channel")));
+        }
+        world.settle();
+        assert_eq!(world.drafts().len(), usize::from(c == ROOM));
+        assert_eq!(world.inbox(&b).messages, []);
+        // What nobody else hears still goes to the owner at once.
+        let n = world.send(&a, HOME, "almost done").unwrap();
+        world.settle();
+        assert!(is_sent(&world.outcome(&a, n)));
+    }
+}
+
+/// It was taken when the owner asked to see nothing, and they ask to see all before it leaves.
+#[test]
+fn what_a_session_tells_another_by_the_home_is_judged_until_it_leaves() {
+    let mut world = World::running(free());
+    let [a, b] = ["a", "b"].map(|name| world.join(name, &format!("/work/{name}")));
+    world.sends(&a, to_session(HOME, &b)).unwrap();
+    world.settle();
+    assert_eq!(world.inbox(&b).messages.len(), 1);
+    let n = world.sends(&a, to_session(HOME, &b)).unwrap();
+    holds(&mut world, HOME);
+    world.configure(json!({"limits": {"default": {"send": "ask"}}}));
+    world.settle();
+    assert_eq!(refused(&world.outcome(&a, n)), Some(Unsent::NeedsDraft));
+    assert_eq!((world.inbox(&b).messages.len(), world.texts(HOME).len()), (1, 1));
 }
 
 /// Another machine of the same agent reads the draft, and writes first with its identifier.

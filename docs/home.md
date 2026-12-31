@@ -92,8 +92,13 @@ configurations. An owner who confirms too early confirms once more.
 
 ## A draft
 
-**Nothing that is written in the home itself is a draft**: its owner alone reads it there, so the
+**Nothing that is written in the home itself is a draft**: its owner reads it there, so the
 client asks nothing, not even with `send: ask`. `never`, `hops` and `per_hour` hold.
+
+**One session of the agent tells another nothing there that the owner has to see first.** The other one
+would hear it before they do: a text that names it, or an `agora_done` with a `text` on what it had
+asked for. The client refuses these when it would have to ask, and the agent sends the text in another
+channel, where it is a draft.
 
 When [the client has to ask](config.md#when-the-client-asks), it puts the message in the home
 and sends nothing. The text of the draft, its `session`, `to`, `reply_to` and `hops` are those
