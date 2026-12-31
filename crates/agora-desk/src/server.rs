@@ -9,7 +9,7 @@ use std::{
     io,
     net::{TcpListener, TcpStream},
     panic::{AssertUnwindSafe, catch_unwind},
-    sync::atomic::{AtomicUsize, Ordering::Relaxed},
+    sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed},
     thread,
     time::{Duration, Instant},
 };
@@ -31,6 +31,8 @@ pub struct Limits {
 }
 /// How many times in a row that may fail: five seconds, for a machine that has no descriptor left.
 const FAILURES: usize = 50;
+/// How long the program waits for news before the server looks at the session and the browser again.
+const TURN: Duration = Duration::from_millis(500);
 
 pub const LIMITS: Limits = Limits {
     places: 32,
@@ -48,6 +50,8 @@ pub struct Server<'a, V, P> {
     lock: Lock,
     vault: &'a V,
     program: &'a P,
+    /// Nobody is welcome any more.
+    over: AtomicBool,
 }
 
 /// One of the connections served at once.
@@ -77,6 +81,7 @@ impl<'a, V: Vault, P: Program> Server<'a, V, P> {
             lock: Lock::new(clock),
             vault,
             program,
+            over: AtomicBool::new(false),
         }
     }
 
@@ -87,8 +92,9 @@ impl<'a, V: Vault, P: Program> Server<'a, V, P> {
         Ok(is_ours(&stream, peer, self.port, self.owner)?.then_some(stream))
     }
 
-    /// Serves each connection that `next` gives, on its own thread. It ends when `next` fails
-    /// again and again.
+    /// Serves each connection that `next` gives, on its own thread. When `next` fails again and
+    /// again, it is dropped with the port that it holds, the waits for news end, and this ends
+    /// with the last request that the program has started.
     pub fn run(&self, mut next: impl FnMut() -> io::Result<Option<TcpStream>>) -> io::Error {
         let Limits { places, patience, rest, .. } = self.limits;
         let taken = &AtomicUsize::new(0);
@@ -100,6 +106,8 @@ impl<'a, V: Vault, P: Program> Server<'a, V, P> {
                     Err(e) => {
                         failures += 1;
                         if failures == FAILURES {
+                            drop(next);
+                            self.over.store(true, Relaxed);
                             return e;
                         }
                         thread::sleep(rest);
@@ -169,9 +177,19 @@ impl<'a, V: Vault, P: Program> Server<'a, V, P> {
                 Some("no") => Duration::ZERO,
                 _ => self.limits.news,
             };
-            let news = self.program.news(after, Instant::now() + wait);
-            // It may have ended while the page waited, too.
-            self.lock.check(token)?;
+            let end = Instant::now() + wait;
+            let news = loop {
+                let turn = end.min(Instant::now() + TURN);
+                let news = self.program.news(after, turn);
+                // It may have ended while the page waited, too.
+                self.lock.check(token)?;
+                let last = turn == end || self.over.load(Relaxed);
+                if !matches!(news, Ok(None)) || last || connection.is_gone() {
+                    break news;
+                }
+                // A program that does not wait is not asked again before its time.
+                thread::sleep(turn.saturating_duration_since(Instant::now()));
+            };
             let (mark, bytes) = news.map_err(failed)?.unwrap_or((after, vec![]));
             return Ok(Answer::bytes(bytes).with("Agora-Mark", mark));
         }

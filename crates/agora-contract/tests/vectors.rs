@@ -295,6 +295,36 @@ fn every_character_of_a_text() {
     failures.done();
 }
 
+/// Python has no `\u{…}`: a pattern holds the character itself.
+#[test]
+fn no_pattern_is_for_javascript_alone() {
+    let mut failures = Failures::default();
+    let all = fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/schemas")).unwrap();
+    for path in all.map(|one| one.unwrap().path()) {
+        let has = fs::read_to_string(&path).unwrap().contains(r"\\u{");
+        failures.same(&path.display().to_string(), "has `\\u{`", has, false);
+    }
+    failures.done();
+}
+
+#[test]
+fn every_character_of_a_folder() {
+    let at = "/$defs/Config/properties/limits/properties/projects/propertyNames";
+    let read = |text: &str| Folder::try_from(text).is_ok();
+    let texts = Texts::new("agora.config.0.json", at, read);
+    let mut failures = Failures::default();
+    let (seen, refused): (Vec<char>, Vec<char>) =
+        ('\0'..=char::MAX).partition(|c| read(&format!("~/a{c}b")));
+    for chunk in seen.chunks(500) {
+        let text = format!("~/a{}", chunk.iter().collect::<String>());
+        texts.same(&mut failures, "characters that both accept", &text);
+    }
+    for c in refused {
+        texts.same(&mut failures, "a character that both refuse", &format!("~/a{c}b"));
+    }
+    failures.done();
+}
+
 /// The same for every other text: each character of a good one is replaced,
 /// removed and doubled.
 #[test]

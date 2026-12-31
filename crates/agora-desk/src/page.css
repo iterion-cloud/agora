@@ -99,5 +99,5 @@ input[aria-invalid="true"] { border-color: var(--wrong); }
 #said, #left { color: var(--wrong); overflow-wrap: anywhere; }
 #said { min-height: 1.5rem; }
 
-#room { padding: 2rem 1.25rem; }
-#room main { display: grid; gap: 0.5rem; max-width: 42rem; margin: 0 auto; }
+#room, #leaving { padding: 2rem 1.25rem; }
+#room main, #leaving { display: grid; gap: 0.5rem; max-width: 42rem; margin: 0 auto; }
