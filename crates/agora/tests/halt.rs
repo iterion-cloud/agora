@@ -19,7 +19,7 @@ use std::{
         Arc, Condvar, Mutex,
         atomic::{AtomicUsize, Ordering::SeqCst},
     },
-    thread::sleep,
+    thread::{self, sleep},
     time::{Duration, Instant},
 };
 use tempfile::TempDir;
@@ -48,6 +48,9 @@ struct Free {
     disk: Mutex<Disk>,
     moved: Condvar,
     halts: AtomicUsize,
+    /// Held as long as the desk does not answer whether a note may leave.
+    answers: Mutex<()>,
+    asked: AtomicUsize,
     gone: Arc<AtomicUsize>,
 }
 impl Free {
@@ -87,6 +90,8 @@ impl Desk for Free {
         Ok(true)
     }
     fn may_leave(&self, _: &LogId, _: &RequestId) -> io::Result<bool> {
+        self.asked.fetch_add(1, SeqCst);
+        drop(self.answers.lock().unwrap());
         Ok(true)
     }
     fn queued(&self, _: &LogId, _: &RequestId) -> io::Result<()> {
@@ -118,6 +123,8 @@ impl Bench {
             disk: Mutex::new(disk),
             moved: Condvar::new(),
             halts: AtomicUsize::new(0),
+            answers: Mutex::default(),
+            asked: AtomicUsize::new(0),
             gone: gone.clone(),
         };
         let stirred = Arc::<Mutex<Vec<LogId>>>::default();
@@ -164,6 +171,7 @@ fn a_stop_holds_before_the_disk_has_it() {
     assert!(!bench.may_leave(), "a note leaves after the stop");
     assert!(!bench.has_work(), "the keepers are called for nothing");
     until("the desk hears of it", || bench.halts() == 1);
+    assert!(bench.guard.is_raised(), "the desk is still at it");
     assert!(bench.is_ordered(), "the order went before the desk had it");
     assert!(bench.stirred.lock().unwrap().is_empty());
 
@@ -174,7 +182,32 @@ fn a_stop_holds_before_the_disk_has_it() {
     until("the keeper is woken", || {
         *bench.stirred.lock().unwrap() == [bench.policy.channel.clone()]
     });
-    assert!(bench.may_leave() && !bench.guard.is_unsaved());
+    assert!(bench.may_leave());
+}
+
+/// The desk said yes, and a whole stop fits in before its answer comes: it came, it was written, and
+/// nothing holds here any more. The keeper asks before the stop, or while the desk writes it.
+#[test]
+fn a_whole_stop_fits_in_no_answer() {
+    for stops_first in [false, true] {
+        let bench = Bench::new(Disk::Hangs);
+        let desk = bench.guard.desk();
+        thread::scope(|scope| {
+            let late = desk.answers.lock().unwrap();
+            if stops_first {
+                bench.guard.stop();
+            }
+            let asks = scope.spawn(|| bench.may_leave());
+            until("the question", || desk.asked.load(SeqCst) == 1 || asks.is_finished());
+            if !stops_first {
+                bench.guard.stop();
+            }
+            desk.set(Disk::Good);
+            until("the desk has it", || !bench.guard.is_raised());
+            drop(late);
+            assert!(!asks.join().unwrap(), "a note leaves after the stop");
+        });
+    }
 }
 
 #[test]
@@ -208,14 +241,27 @@ fn a_stop_that_cannot_be_written_holds_and_is_tried_again() {
         let bench = Bench::new(disk);
         order(bench.folder.path());
         bench.guard.stop();
-        until("the failure is known", || bench.guard.is_unsaved());
+        until("a second try", || bench.halts() >= 2);
         assert_eq!(bench.next(), Order::Wait);
         assert!(!bench.may_leave() && bench.guard.is_raised() && bench.is_ordered());
         bench.guard.desk().set(Disk::Good);
         until("the desk has it", || !bench.guard.is_raised());
-        assert!(!bench.guard.is_unsaved());
         until("the order goes", || !bench.is_ordered());
     }
+}
+
+/// The disk serves again, and the owner asks again.
+#[test]
+fn an_order_does_not_wait_for_the_rest_of_the_one_before() {
+    let bench = Bench::new(Disk::Full);
+    bench.guard.stop();
+    // Four seconds follow the third one.
+    until("three tries", || bench.halts() >= 3);
+    bench.guard.desk().set(Disk::Good);
+    let start = Instant::now();
+    bench.guard.stop();
+    until("the desk has it", || !bench.guard.is_raised());
+    assert!(start.elapsed() < 2 * SECOND, "it waited");
 }
 
 /// The owner may have let the agent go on between the two.
@@ -254,7 +300,7 @@ fn an_order_that_stays_stops_once() {
 fn what_writes_the_stop_does_not_keep_the_desk() {
     let bench = Bench::new(Disk::Full);
     bench.guard.stop();
-    until("the failure is known", || bench.guard.is_unsaved());
+    until("a try", || bench.halts() >= 1);
     let Bench { guard, gone, .. } = bench;
     drop(guard);
     let start = Instant::now();

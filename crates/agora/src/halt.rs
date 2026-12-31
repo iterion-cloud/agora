@@ -14,7 +14,10 @@ use std::{
     io,
     panic::{AssertUnwindSafe, catch_unwind},
     path::PathBuf,
-    sync::{Arc, Mutex, MutexGuard, PoisonError, Weak},
+    sync::{
+        Arc, Mutex, MutexGuard, PoisonError, Weak,
+        mpsc::{Receiver, SyncSender, sync_channel},
+    },
     thread,
     time::Duration,
 };
@@ -48,10 +51,8 @@ struct Held {
     raised: bool,
     /// How many orders came. One that comes while the last is written down is written too.
     orders: u64,
-    /// A thread writes the stop down.
-    works: bool,
-    /// The last try failed.
-    unsaved: bool,
+    /// Reaches the thread that writes the stop down, when there is one: a word ends its rest.
+    works: Option<SyncSender<()>>,
     /// The channels that were told to wait. Their keepers have to ask again.
     waits: BTreeSet<LogId>,
 }
@@ -86,27 +87,27 @@ impl<D: Halts + 'static> Guard<D> {
         let mut held = self.held();
         held.raised = true;
         held.orders += 1;
-        if held.works {
+        if let Some(works) = &held.works {
+            // One word is enough: it reads the count again.
+            _ = works.try_send(());
             return;
         }
+        let (tells, hears) = sync_channel(1);
         let guard = Arc::downgrade(self);
-        // Without a thread, the stop holds as long as this program runs, and says so.
-        held.works = thread::Builder::new().spawn(move || Self::writes(&guard)).is_ok();
-        held.unsaved |= !held.works;
+        // Without a thread, the stop holds as long as this program runs.
+        let works = thread::Builder::new().spawn(move || Self::writes(&guard, &hears));
+        held.works = works.is_ok().then_some(tells);
     }
 
-    /// Whether the stop holds here, and not in the desk yet.
+    /// Whether the stop holds here, and not in the desk yet: it refuses, or is still at it. Until
+    /// then, the stop lasts as long as this program runs.
     pub fn is_raised(&self) -> bool {
         self.held().raised
-    }
-    /// The desk could not write the stop down so far.
-    pub fn is_unsaved(&self) -> bool {
-        self.held().unsaved
     }
 
     /// Has the desk write the stop down, then takes the order away. It keeps the desk open only
     /// while it works.
-    fn writes(guard: &Weak<Self>) {
+    fn writes(guard: &Weak<Self>, hears: &Receiver<()>) {
         let (mut rest, mut written) = (RESTS.0, None);
         while let Some(this) = guard.upgrade() {
             let order = this.held().orders;
@@ -122,10 +123,11 @@ impl<D: Halts + 'static> Guard<D> {
             if held.orders != order {
                 continue;
             }
-            held.unsaved = written != Some(order);
-            held.works = !gone;
+            if gone {
+                held.works = None;
+            }
             let mut waits = BTreeSet::new();
-            if !held.unsaved {
+            if written == Some(order) {
                 held.raised = false;
                 waits = std::mem::take(&mut held.waits);
             }
@@ -135,19 +137,22 @@ impl<D: Halts + 'static> Guard<D> {
                 return;
             }
             drop(this);
-            thread::sleep(rest);
+            // The owner may ask again because the disk serves again: that order does not wait.
+            _ = hears.recv_timeout(rest);
             rest = RESTS.1.min(rest * 2);
         }
     }
 }
 
 impl<D: Halts> Guard<D> {
-    fn holds(&self, log: Option<&LogId>) -> bool {
+    /// How many orders came, when none holds now. The keeper of this channel waits otherwise.
+    fn passes(&self, log: Option<&LogId>) -> Option<u64> {
         let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
         if held.raised {
             held.waits.extend(log.cloned());
+            return None;
         }
-        held.raised
+        Some(held.orders)
     }
 }
 
@@ -159,19 +164,20 @@ impl<D: Halts> Desk for Guard<D> {
         self.desk.came(room, came)
     }
     fn next(&self, room: Room<'_>, waiting: &[RequestId]) -> io::Result<Order> {
-        if self.holds(Some(room.log)) {
+        if self.passes(Some(room.log)).is_none() {
             return Ok(Order::Wait);
         }
         // A stop that comes now finds the note before it leaves: see `may_leave`.
         self.desk.next(room, waiting)
     }
     fn has_work(&self, log: &LogId) -> io::Result<bool> {
-        if self.holds(None) { Ok(false) } else { self.desk.has_work(log) }
+        if self.passes(None).is_none() { Ok(false) } else { self.desk.has_work(log) }
     }
     fn may_leave(&self, log: &LogId, request: &RequestId) -> io::Result<bool> {
+        let Some(orders) = self.passes(Some(log)) else { return Ok(false) };
         let may = self.desk.may_leave(log, request)?;
-        // Asked last: the desk can take its time.
-        Ok(!self.holds(Some(log)) && may)
+        // The desk can take its time, and a whole stop comes and is written meanwhile.
+        Ok(self.passes(Some(log)) == Some(orders) && may)
     }
     fn queued(&self, log: &LogId, request: &RequestId) -> io::Result<()> {
         self.desk.queued(log, request)

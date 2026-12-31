@@ -142,7 +142,7 @@ leaves the order in one or the other.
 - Meanwhile a thread has the desk write the stop down, by `Halts::halt`. Once it is written, the desk
   holds the notes by itself, the file goes, and the keepers that were told to wait ask again.
 - When the disk refuses, the stop holds as long as the daemon runs. It is tried again, after 1 second,
-  then more rarely, up to a minute. `agora status` says so.
+  then more rarely, up to a minute, and at once when the owner asks again. `agora status` says so.
 - A daemon that starts looks at the file. If it is there, or if nobody can tell, it starts stopped.
   **It listens on its socket before it looks**, so an order is never between the two.
 
@@ -419,6 +419,10 @@ hear.** These rules come with the daemon, in the change that also runs them.
   or removed while `agora up` runs, the command no longer knows of this agent. When another folder or
   another socket stands in its place, it says `stopped`, and only the next start is. So end `agora up`
   before you move a folder. A program of the same account can do that too.
+- **A program that asks to stop without end keeps the book busy.** The agent is stopped, and its other
+  machines hear of it only once that program ends.
+- **A second order can be lost with the machine**: when the owner let the agent go on while the first was
+  being written, the file of the second goes with the first. That lasts as long as one change of the book.
 - **A program of the same account can go around it**: start `agora mcp` in another folder, give
   another `--program` or `--agent`, or speak on the socket itself. See
   [what a configuration does not do](config.md#what-this-does-not-do).
