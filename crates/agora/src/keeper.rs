@@ -343,9 +343,6 @@ impl<'a> Keeper<'a> {
         }
         self.misses = self.misses.saturating_add(1);
         let Told(say, may_pass) = self.judge(&halt);
-        if !matches!(halt, Halt::Client(Error::Reopen)) {
-            self.give_up(&halt, &say);
-        }
         // The relay answers again: what it says first is asked once more before it is told.
         let first = self.away && may_pass && !matches!(say, Say::Away);
         self.away = matches!(say, Say::Away);
@@ -353,6 +350,10 @@ impl<'a> Keeper<'a> {
         let wait = Next::Wait(pause(if first { 0 } else { self.misses - 1 }, most));
         if may_pass && (first || self.misses < LASTS) {
             return wait;
+        }
+        // Not before the owner hears it: a stop cuts a turn short too, and nobody knows then.
+        if !matches!(halt, Halt::Client(Error::Reopen)) {
+            self.give_up(&halt, &say);
         }
         let over = matches!(say, Say::Over(_));
         let standing = match say {
@@ -536,7 +537,7 @@ impl<'a> Keeper<'a> {
             }
         }
     }
-    /// The turn failed. A change that waits can still count, so its wish goes on. The others are
+    /// The turns fail, and the owner hears it. A change that waits can still count, so its wish goes on. The others are
     /// told, and nothing of theirs is anywhere.
     fn give_up(&mut self, halt: &Halt, say: &Say) {
         if self.asked.is_empty() {

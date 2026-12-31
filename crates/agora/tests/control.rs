@@ -199,7 +199,8 @@ fn a_change_that_comes_second_is_made_again() {
     let hers = ask(&mut alice, Wish::Rules(renamed));
     let entries = format!("POST /v0/logs/{}/entries", four.log);
     alice.way.refuse(entries.leak(), 429, "rate_exceeded");
-    alice.settle();
+    // Long enough for the owner to hear that the relay does not answer.
+    (0..3).for_each(|_| _ = alice.settle());
     // It is signed and waits: nobody can say that nothing was changed.
     assert!(told(&hers).is_none());
     let his = invite(&mut bob, &[&carol]);
@@ -338,6 +339,25 @@ fn a_device_revoked_on_its_way_in_is_not_said_to_be_in() {
     assert!(matches!(&why, Undone::Device(who, _) if who == agent.device()), "{why:?}");
 }
 
+/// A stop cuts the turn short, as a relay that does not answer.
+#[test]
+fn a_wish_that_a_stop_cuts_short_has_no_answer() {
+    let four = Four::new();
+    let [mut alice, _] = four.inside();
+    let carol = four.outside(3);
+    alice.way.refuse("/", 503, "draining");
+    let answered = invite(&mut alice, &[&carol]);
+    alice.turn();
+    alice.keeper = None;
+    assert!(matches!(answered.try_recv(), Err(TryRecvError::Disconnected)));
+    // The same question, after a start.
+    alice.way.heal();
+    alice.start();
+    let again = invite(&mut alice, &[&carol]);
+    alice.settle();
+    granted(&again);
+}
+
 /// The page asks for the whole list, and leaves out whoever is named, until the answer is yes.
 #[test]
 fn the_others_come_in_once_the_one_that_is_named_is_left_out() {
@@ -447,6 +467,8 @@ fn a_wish_is_told_when_the_channel_cannot_go_on() {
     // Nothing was signed.
     alice.way.refuse("/", 429, "rate_exceeded");
     let answered = invite(&mut alice, &[&carol]);
+    (0..2).for_each(|_| _ = alice.turn());
+    assert!(told(&answered).is_none(), "it can pass");
     alice.turn();
     assert_eq!(stops(&answered), "the relay does not answer");
     alice.way.heal();
@@ -463,7 +485,7 @@ fn a_wish_is_told_when_the_channel_cannot_go_on() {
     // Bob is taken out while his change waits.
     bob.way.refuse(entries, 429, "rate_exceeded");
     let his = invite(&mut bob, &[&carol]);
-    bob.settle();
+    (0..3).for_each(|_| _ = bob.settle());
     assert!(told(&his).is_none());
     let hers = ask(&mut alice, Wish::Remove(bob.device().clone()));
     alice.settle();
