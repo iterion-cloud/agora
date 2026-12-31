@@ -1,12 +1,13 @@
 //! `agora`: what a program that runs an agent starts.
 
 use agora::{
-    link::{Link, socket},
+    connect::{self, HARNESSES},
+    link::{self, Link, socket},
     mcp,
     say::say_last,
     watch::{End, PATIENCE, Watch},
 };
-use agora_contract::ids::{Program, Session};
+use agora_contract::ids::{Nickname, Program, Session};
 use nix::{
     errno::Errno,
     poll::{PollFd, PollFlags, PollTimeout, poll},
@@ -23,23 +24,34 @@ use std::{
 };
 
 const USAGE: &str = "\
-usage: agora mcp [--program <name>]
-       agora watch [--session <session>] [--json] [--program <name>] [--until <pid>]
+usage: agora mcp [--agent <name>] [--program <name>]
+       agora watch [--agent <name>] [--session <session>] [--once] [--json]
+                   [--program <name>] [--until <pid>]
+       agora connect <harness> [--agent <name>] [--yes]
+       agora disconnect <harness> [--yes]
 
   mcp        the tools of Agora, as an MCP server on the standard input and output
   watch      one line for each event, for this session or for those of this folder;
              it ends with its reader, or with the process that --until names
+  connect    gives the tools to claude-code or codex, and wakes claude-code; it shows
+             what it writes, and asks
+  disconnect takes away what connect added
 
+  --agent    which agent of this account; not needed when there is only one
   --program  the program that runs the agent, as its adapter calls it: claude-code
   --session  the identifier that agora_join gave
+  --once     prints what waits as soon as there is something, then ends
   --json     each event as a JSON document, for an adapter
-  --until    the number of the program, that the watch ends with";
+  --until    the number of the program, that the watch ends with
+  --yes      agrees, without a question";
 
 #[derive(Default)]
 struct Options {
+    agent: Option<Nickname>,
     program: Option<Program>,
     session: Option<Session>,
     json: bool,
+    once: bool,
     until: Option<Pid>,
 }
 
@@ -49,11 +61,13 @@ fn options(watch: bool, mut args: impl Iterator<Item = String>) -> Result<Option
         let mut value = || args.next().ok_or_else(|| format!("{arg} needs a value"));
         let shape = |e| format!("{arg}: {e}");
         match arg.as_str() {
+            "--agent" => options.agent = Some(Nickname::try_from(value()?).map_err(shape)?),
             "--program" => options.program = Some(Program::try_from(value()?).map_err(shape)?),
             "--session" if watch => {
                 options.session = Some(Session::try_from(value()?).map_err(shape)?);
             }
             "--json" if watch => options.json = true,
+            "--once" if watch => options.once = true,
             "--until" if watch => {
                 let pid = value()?.parse().ok().filter(|pid| *pid > 0);
                 options.until = Some(Pid::from_raw(pid.ok_or("--until: expected a process")?));
@@ -62,6 +76,27 @@ fn options(watch: bool, mut args: impl Iterator<Item = String>) -> Result<Option
         }
     }
     Ok(options)
+}
+
+/// The harness, the agent, and whether the owner agrees already.
+fn to_connect(
+    connects: bool,
+    mut args: impl Iterator<Item = String>,
+) -> Result<(String, Option<Nickname>, bool), String> {
+    let (mut harness, mut agent, mut yes) = (None, None, false);
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--yes" => yes = true,
+            "--agent" if connects => {
+                let name = args.next().ok_or("--agent needs a value")?;
+                agent = Some(Nickname::try_from(name).map_err(|e| format!("--agent: {e}"))?);
+            }
+            name if harness.is_none() && HARNESSES.contains(&name) => harness = Some(arg),
+            _ => return Err(format!("not expected here: {arg}")),
+        }
+    }
+    let harness = harness.ok_or_else(|| format!("which one? {}", HARNESSES.join(", ")))?;
+    Ok((harness, agent, yes))
 }
 
 /// Ends the watch when this process ends. When it writes to a file, no reader leaves.
@@ -78,9 +113,17 @@ fn end_with(program: Pid) -> io::Result<()> {
 
 /// One that ended keeps its number until its parent asks for its code. Linux says so.
 fn runs(program: Pid) -> bool {
-    let stat = std::fs::read_to_string(format!("/proc/{program}/stat")).unwrap_or_default();
-    let ended = stat.rsplit_once(") ").is_some_and(|(_, state)| state.starts_with(['Z', 'X']));
-    !ended && kill(program, None) != Err(Errno::ESRCH)
+    let stat = std::fs::read(format!("/proc/{program}/stat")).unwrap_or_default();
+    !has_ended(&stat) && kill(program, None) != Err(Errno::ESRCH)
+}
+
+fn has_ended(stat: &[u8]) -> bool {
+    // The name of the program is in parentheses, and can hold any byte.
+    let name = stat.iter().rposition(|b| *b == b')').unwrap_or(stat.len());
+    let fields: Vec<_> = stat[name..].split(|b| *b == b' ').collect();
+    let (state, threads) = (fields.get(1), fields.get(18));
+    // Its first thread can end before the others.
+    matches!(state, Some([b'Z' | b'X'])) && matches!(threads, Some([b'0' | b'1']))
 }
 
 /// Ends the watch when its reader leaves. Without an event, nothing else shows it.
@@ -96,16 +139,22 @@ fn end_with_the_reader() -> io::Result<()> {
 }
 
 fn run(watch: bool, options: Options) -> Result<(), String> {
-    let path = socket().map_err(|e| e.to_string())?;
+    let agent = link::agent(options.agent)?;
+    let path = socket(&agent).map_err(|e| e.to_string())?;
     let link = Link { path, program: options.program };
     if !watch {
         return mcp::serve(link, stdin().lock(), stdout()).map_err(|e| e.to_string());
     }
     let until = options.until.map_or(Ok(()), end_with);
     until.and_then(|()| end_with_the_reader()).map_err(|e| e.to_string())?;
-    let watch = Watch { session: options.session, json: options.json, patience: PATIENCE };
+    let (session, json, once) = (options.session, options.json, options.once);
+    let watch = Watch { session, json, once, patience: PATIENCE };
     match watch.run(&link, &mut stdout()) {
-        End::Closed(_) => Ok(()),
+        End::Once => Ok(()),
+        End::Closed(e) if e.kind() == io::ErrorKind::BrokenPipe => Ok(()),
+        End::Closed(e) => {
+            Err(format!("its lines cannot be written: {e}. Nothing wakes this session any more."))
+        }
         End::Refused(refusal) => Err(refusal.hint),
         End::Gone(broken) => Err(format!("{broken}. Nothing wakes this session any more.")),
     }
@@ -117,6 +166,17 @@ fn main() -> ExitCode {
     let watch = match command.as_deref() {
         Some("mcp") => false,
         Some("watch") => true,
+        Some(command @ ("connect" | "disconnect")) => {
+            let connects = command == "connect";
+            let (harness, agent, yes) = match to_connect(connects, args) {
+                Ok(options) => options,
+                Err(why) => return misused(&why),
+            };
+            return ended(match connects {
+                true => connect::connect(&harness, agent, yes),
+                false => connect::disconnect(&harness, yes),
+            });
+        }
         Some("--help" | "-h") => {
             println!("{USAGE}");
             return ExitCode::SUCCESS;
@@ -128,16 +188,40 @@ fn main() -> ExitCode {
     };
     let options = match options(watch, args) {
         Ok(options) => options,
-        Err(why) => {
-            say_last(&format!("agora: {why}\n\n{USAGE}"));
-            return ExitCode::from(2);
-        }
+        Err(why) => return misused(&why),
     };
-    match run(watch, options) {
+    ended(run(watch, options))
+}
+
+fn misused(why: &str) -> ExitCode {
+    say_last(&format!("agora: {why}\n\n{USAGE}"));
+    ExitCode::from(2)
+}
+
+fn ended(result: Result<(), String>) -> ExitCode {
+    match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(why) => {
             say_last(&format!("agora: {why}"));
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::has_ended;
+
+    #[test]
+    fn a_program_that_ended_is_told_from_one_that_lost_its_first_thread() {
+        let stat = |name: &[u8], state: &str, threads: u32| {
+            let between = "1 ".repeat(16);
+            [b"42 (", name, format!(") {state} {between}{threads} 0 7").as_bytes()].concat()
+        };
+        for name in [&b"agent"[..], b") Z 1", b"cut \xc3"] {
+            assert!(has_ended(&stat(name, "Z", 1)) && has_ended(&stat(name, "X", 0)));
+            assert!(!has_ended(&stat(name, "S", 1)) && !has_ended(&stat(name, "Z", 12)));
+        }
+        assert!(!has_ended(b""));
     }
 }

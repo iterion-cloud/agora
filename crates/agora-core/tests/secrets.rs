@@ -27,6 +27,26 @@ fn capitals(len: usize) -> String {
     drawn(&format!("{CAPITALS}{DIGITS}"), len)
 }
 
+/// The 14 groups of 4 signs of a private key on paper, with this between them.
+fn paper(between: &str) -> String {
+    groups(&signs(7), between)
+}
+
+/// As random as the signs of a real code, which come back: 4.4 bits each, too few for `random`.
+fn signs(start: u32) -> String {
+    let mut state = start;
+    let mut next = || {
+        state = state.wrapping_mul(1_103_515_245).wrapping_add(12_345) & 0x7fff_ffff;
+        char::from(b"0123456789ABCDEFGHJKMNPQRSTVWXYZ"[(state >> 16) as usize % 32])
+    };
+    (0..56).map(|_| next()).collect()
+}
+
+fn groups(signs: &str, between: &str) -> String {
+    let signs: Vec<char> = signs.chars().collect();
+    signs.chunks(4).map(String::from_iter).collect::<Vec<_>>().join(between)
+}
+
 /// One sample for each rule, and the secret in it.
 fn samples() -> Vec<(&'static str, String, String)> {
     let token = |rule, start: [&str; 2], rest: String| {
@@ -87,6 +107,7 @@ fn samples() -> Vec<(&'static str, String, String)> {
         within("assignment", "Le mot de passe : ", letters(16)),
         within("assignment", "API_KEY=", letters(16)),
         within("random", "it is ", letters(44)),
+        ("paper_code", paper(" "), paper(" ")),
     ]
 }
 
@@ -138,10 +159,95 @@ fn a_password_is_seen_however_it_is_written() {
             "Jeton d'accès = ",
             "Le mot de passe : « ",
             "password: “",
+            "password: ‘",
+            "Mots de passe : ",
+            "mot_de_passe: ",
+            "MOT DE PASSE : ",
+            "Le « mot de passe » : ",
+            "CLÉ API : ",
+            "Clés d'API : ",
+            "cle_api = \"",
+            "Clés privées : ",
+            "Cle secrete : ",
+            "Jeton d'API : ",
+            "Jetons d’accès : ",
+            "Jeton de session : ",
+            "Mot-de-passe : ",
+            "motdepasse=",
+            "Jetons de l’API : ",
+            "JETON D'ACCÈS : ",
+            "Jeton d'acces : ",
+            "cle-api: ",
+            "Clef d'API : ",
+            "Clé de l'API : ",
+            "CLÉ SECRÈTE : ",
+            "Clés secrètes : ",
+            "CLÉ PRIVÉE : ",
+            "Cle privee : ",
+            "CLÉ D'ACCÈS : ",
+            "Cle d'acces : ",
+            "ma_cle_api = ",
+            "[32mcle_api = ",
+            "\u{1b}[01;31m\u{1b}[Kcle_api = ",
+            "{\".env\": \"PORT=8080\\ncle_api=",
+            "b'PORT=8080\\r\\ncle_privee=",
+            "PORT=8080\\rcle_privee=",
+            "\\tcle_secrete = ",
+            "Secret keys: ",
+            "Le “mot de passe” : ",
+            "Le ‘mot de passe’ : ",
+            "password: „",
+            "Passwords: ",
+            "API keys: ",
             "curl -d \"{\\\"password\\\":\\\"",
         ] {
             assert_eq!(find(&format!("{before}{value}")), Some("assignment"), "{before}{value}");
         }
+    }
+}
+
+#[test]
+fn a_key_on_paper_is_seen_however_it_is_copied() {
+    for between in ["-", " ", "", "\n", " - ", "\u{a0}", "\u{2013}"] {
+        for code in [paper(between), paper(between).to_lowercase()] {
+            assert_eq!(find(&code), Some("paper_code"), "{code}");
+            let within = format!("Voici mon code : {code}.");
+            assert_eq!(find(&within), Some("paper_code"), "{code}");
+        }
+    }
+    // Most groups of this one hold letters alone.
+    let plain = groups(&signs(221), "-");
+    assert_eq!(find(&plain), Some("paper_code"), "{plain}");
+    // What two people read aloud hides nothing.
+    let call = "KXCD-BW7G-HD0B-THT6-WC1F-MEJK-NDTH-2H8H";
+    assert_eq!(find(&format!("On lit {call} tous les deux")), None);
+}
+
+/// A code that is refused is the one that people show when they ask for help.
+#[test]
+fn a_damaged_key_on_paper_is_seen() {
+    let code = paper("-");
+    let half = |from: usize| code.split('-').skip(from).take(7).collect::<Vec<_>>().join("-");
+    let (one, two) = (half(0), half(7));
+    for shown in [
+        code.replacen('5', "", 1),
+        code.replacen('5', "55", 1),
+        code.replacen('-', "", 1).replacen('5', "", 1),
+        paper("").replacen('5', "", 1),
+        paper("").replacen('5', "55", 1),
+        code[..code.len() - 5].to_owned(),
+        code[5..].to_owned(),
+        format!("{one}\n    {two}"),
+        format!("> {one}\n> {two}"),
+        format!("_{code}_"),
+        format!("**{one}**\n**{two}**"),
+        format!("| {} |", paper(" | ")),
+        paper("\u{2212}"),
+        paper("\u{202f}"),
+        paper(" \u{2013}  "),
+    ] {
+        let within = format!("Mon code est refusé : {shown}");
+        assert_eq!(find(&within), Some("paper_code"), "{shown}");
     }
 }
 
@@ -209,11 +315,21 @@ fn honest_text_is_left_alone() {
         format!("kubectl get secret sk-{} -o yaml", hex(48)),
         format!("commit {}", hex(40)),
         format!("md5 {} sha256 {} sha384 {}", hex(32), hex(64), hex(96)),
+        format!("sha256 {} of the key", groups(&hex(64), " ")),
+        "this that with from have been were they will your when what some 2026 time".into(),
+        "8h30 9h15 10h00 11h45 12h30 14h00 15h15 16h30 17h45 18h00 19h30 20h15".into(),
+        "A101 A102 A103 B201 B202 B203 C301 C302 D401 D402 E501 E502".into(),
+        "q4_k q8_0 iq4 4bit 8bit 16bit gpt4 gpt5 r1 k2 o3 v3.1 v3.2 v4".into(),
         "12345678-1234-1234-1234-123456789abc".into(),
         format!("integrity sha512-{}==", letters(86)),
         "NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin".into(),
         "nix/store/wnf1pv25zc5zliysqbmww7z65n0acgz6-gcc-wrapper-16".into(),
         "https://example.org/a/long/path/to/some/document?with=a&few=fields".into(),
+        "Jetons : 48213907".into(),
+        "Nombre de jetons : 48213907".into(),
+        "Oracle API: ORA-12154".into(),
+        "vehicle-api:sha-4f5e6d7".into(),
+        "Socle API : v2.3.1-beta4".into(),
     ];
     for text in texts {
         assert_eq!(find(&text), None, "{text}");
@@ -255,6 +371,9 @@ fn a_crafted_text_costs_its_length() {
         "xoxb-1111111111-1111111111-",
         "sk-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa ",
+        "aaaa ",
+        "00zz-",
+        "00zz 11yy ",
         "é",
     ];
     for piece in pieces {

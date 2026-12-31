@@ -6,13 +6,16 @@ use crate::{
     keys::Pair,
 };
 use agora_contract::{
-    directory::Owner,
+    directory::{Device, Owner},
     frame::{Envelope, Point},
     ids::{DeviceId, EntryNumber, LogId, Payload},
     policy::{InForce, Invited, Rejected},
-    relay::{Append, Entry, Kind},
+    relay::{Append, Entry, Kind, Position},
 };
-use openmls::prelude::*;
+use openmls::prelude::{
+    tls_codec::{DeserializeBytes as _, Serialize, VLBytes},
+    *,
+};
 use openmls_traits::{
     OpenMlsProvider,
     crypto::OpenMlsCrypto,
@@ -30,6 +33,10 @@ const EXTENSIONS: [ExtensionType; 2] =
 /// How many notes of one sender may be missing in an epoch, and how late one may come.
 /// A note leaves again after newer ones when the relay did not take it as it said.
 const MISSING: u32 = 1_000;
+/// How long a key package can let its device in, in seconds: 84 days.
+pub const LIFE: u64 = 84 * 24 * 3600;
+/// The clocks of two devices may differ by that much.
+const SKEW: u64 = 3600;
 fn ratchet() -> SenderRatchetConfiguration {
     SenderRatchetConfiguration::new(MISSING, MISSING)
 }
@@ -115,10 +122,10 @@ impl<C: OpenMlsCrypto> Signer for Signing<'_, C> {
         SignatureScheme::MLDSA87
     }
 }
-fn capabilities() -> Capabilities {
+fn capabilities(more: &[ExtensionType]) -> Capabilities {
     Capabilities::builder()
         .ciphersuites(vec![SUITE])
-        .extensions(EXTENSIONS.to_vec())
+        .extensions([&EXTENSIONS, more].concat())
         .credentials(vec![CredentialType::Basic])
         .build()
 }
@@ -146,7 +153,8 @@ fn check_directory(made: &Extensions<GroupContext>, ledger: &Ledger) -> Result<(
     }
 }
 
-/// The directory snapshot cited by the entry, not the latest known tip.
+/// The directory up to one point: the one that an entry cites, to judge that entry, or the
+/// last one that this device has read, to write or to send.
 #[derive(Clone, Copy)]
 pub struct Snapshot<'a> {
     ledger: &'a Ledger,
@@ -159,11 +167,26 @@ impl<'a> Snapshot<'a> {
             other => Err(Error::Directory(other)),
         }
     }
+    /// As far as this device has read it.
+    pub fn last(ledger: &'a Ledger) -> Result<Self, Error> {
+        let Position { number, digest } = ledger.position();
+        // Nothing is read yet.
+        let number = number.get().try_into().map_err(|_| Error::Directory(Sight::Ahead))?;
+        Self::new(ledger, Point { number, digest })
+    }
     pub fn point(&self) -> Point {
         self.point
     }
+    /// Refuse a view from before this point, which would not know who was revoked since,
+    /// and another directory.
+    pub fn follows(self, before: Point) -> Result<(), Error> {
+        if self.point.number < before.number {
+            return Err(Error::OlderDirectory);
+        }
+        Self::new(self.ledger, before).map(|_| ())
+    }
     /// The line that revoked this device, up to the point.
-    fn revoked(self, id: &DeviceId) -> Option<EntryNumber> {
+    pub fn revoked(self, id: &DeviceId) -> Option<EntryNumber> {
         self.ledger.revoked(id).filter(|line| *line <= self.point.number)
     }
     fn owner(self, id: &DeviceId, key: &[u8]) -> Result<&'a Owner, Error> {
@@ -202,9 +225,24 @@ impl Identity<'_> {
             signature_key: self.pair.key.as_bytes().to_vec().into(),
         }
     }
-    pub fn package(&self, p: &impl OpenMlsProvider) -> Result<Vec<u8>, Error> {
-        let kp = KeyPackage::builder()
-            .leaf_node_capabilities(capabilities())
+    /// A key package that lets this device in for `LIFE` from `now`, in seconds since 1970.
+    /// Its private key goes in the storage of `p`, and leaves it when the package has
+    /// served. The one of `last_resort` can serve several times, so its key stays.
+    pub fn package(
+        &self,
+        p: &impl OpenMlsProvider,
+        now: u64,
+        last_resort: bool,
+    ) -> Result<Vec<u8>, Error> {
+        let mut builder = KeyPackage::builder()
+            .key_package_lifetime(Lifetime::init(now.saturating_sub(SKEW), now + LIFE));
+        let mut able = capabilities(&[]);
+        if last_resort {
+            able = capabilities(&[ExtensionType::LastResort]);
+            builder = builder.mark_as_last_resort();
+        }
+        let kp = builder
+            .leaf_node_capabilities(able)
             .build(SUITE, p, &Signing(p.crypto(), self.pair), self.credential())
             .map_err(|_| Error::Mls("create key package"))?;
         MlsMessageOut::from(kp.into_key_package()).to_bytes().map_err(|_| Error::Encoding)
@@ -226,7 +264,7 @@ impl Identity<'_> {
             .wire_format_policy(PURE_CIPHERTEXT_WIRE_FORMAT_POLICY)
             .use_ratchet_tree_extension(true)
             .sender_ratchet_configuration(ratchet())
-            .capabilities(capabilities())
+            .capabilities(capabilities(&[]))
             .with_group_context_extensions(extensions(policy, snapshot.ledger)?)
             .build();
         let inner = MlsGroup::new_with_group_id(
@@ -418,21 +456,68 @@ impl Group {
 }
 
 impl Group {
-    /// Stage the invitation. Only merge it once the log accepts the change.
-    pub fn invite(
-        &mut self,
+    /// Whether this device may let that one in now. To know before a key package is
+    /// spent, since the relay hands each one out once.
+    pub fn may_invite(
+        &self,
+        id: &Identity<'_>,
+        snapshot: Snapshot<'_>,
+        to: &DeviceId,
+    ) -> Result<(), Error> {
+        self.newcomer(id, snapshot, to).map(|_| ())
+    }
+    fn newcomer<'a>(
+        &self,
+        id: &Identity<'_>,
+        snapshot: Snapshot<'a>,
+        to: &DeviceId,
+    ) -> Result<&'a Device, Error> {
+        self.local(id, snapshot.ledger)?;
+        let author = snapshot.owner(id.device, id.pair.key.as_bytes())?;
+        self.ready_to_send(snapshot)?;
+        self.check_position(snapshot)?;
+        self.check_newcomers(snapshot)?;
+        self.allowed(to)?;
+        if self.has(to) {
+            return Err(Error::Invitation);
+        }
+        let newcomer = snapshot.ledger.device(to, snapshot.point.number).ok_or(Error::Identity)?;
+        if self.rules.policy.lets_in(author, &newcomer.owner) {
+            Ok(newcomer)
+        } else {
+            Err(Error::Rejected(Rejected::Adds))
+        }
+    }
+    /// Whether the welcome of these devices can still leave: each one is a member, and neither
+    /// the log nor the directory shuts it out. One that came in again since gets a welcome that
+    /// no longer serves, and passes it.
+    pub fn may_welcome(&self, snapshot: Snapshot<'_>, to: &[DeviceId]) -> Result<(), Error> {
+        let is_in = |device: &DeviceId| {
+            self.has(device) && self.allowed(device).is_ok() && snapshot.revoked(device).is_none()
+        };
+        if to.iter().all(is_in) { Ok(()) } else { Err(Error::Revoked) }
+    }
+    /// Whether `invite` can use this key package for that device now. The relay hands it
+    /// out, and is not trusted for it.
+    pub fn check_package(
+        &self,
         p: &impl OpenMlsProvider,
         id: &Identity<'_>,
         snapshot: Snapshot<'_>,
         to: &DeviceId,
         package: &[u8],
-    ) -> Result<(Vec<u8>, Vec<u8>), Error> {
-        self.local(id, snapshot.ledger)?;
-        let author = snapshot.owner(id.device, id.pair.key.as_bytes())?;
-        self.ready_to_send(snapshot)?;
-        self.check_position(snapshot.point)?;
-        self.check_newcomers(snapshot)?;
-        self.allowed(to)?;
+    ) -> Result<(), Error> {
+        self.open_package(p, id, snapshot, to, package).map(|_| ())
+    }
+    fn open_package(
+        &self,
+        p: &impl OpenMlsProvider,
+        id: &Identity<'_>,
+        snapshot: Snapshot<'_>,
+        to: &DeviceId,
+        package: &[u8],
+    ) -> Result<KeyPackage, Error> {
+        let newcomer = self.newcomer(id, snapshot, to)?;
         let MlsMessageBodyIn::KeyPackage(input) =
             MlsMessageIn::tls_deserialize_exact_bytes(package)
                 .map_err(|_| Error::Encoding)?
@@ -447,21 +532,64 @@ impl Group {
         if package.ciphersuite() != SUITE
             || leaf.credential().credential_type() != CredentialType::Basic
             || leaf.credential().serialized_content() != to.as_str().as_bytes()
+            || leaf.signature_key().as_slice() != newcomer.key
         {
             return Err(Error::Identity);
         }
-        let newcomer = snapshot.owner(to, leaf.signature_key().as_slice())?;
-        if !self.rules.policy.lets_in(author, newcomer) {
-            return Err(Error::Rejected(Rejected::Adds));
+        // What `invite` would refuse for the whole list: a key that is not one, and one that a
+        // member shows as its own.
+        for key in [first(package.hpke_init_key()), first(leaf.encryption_key())] {
+            if !takes(p, &key) || self.inner.members().any(|m| m.encryption_key == key) {
+                return Err(Error::Mls("validate package"));
+            }
         }
+        let group = self.inner.public_group();
+        group.validate_key_package_for_add(&package).map_err(|_| Error::Mls("validate package"))?;
+        Ok(package)
+    }
+    /// Stage one change that lets all these devices in, each with a key package of its
+    /// own. Answers the change and the welcome, one for all. Only merge it once the log
+    /// accepts the change.
+    pub fn invite(
+        &mut self,
+        p: &impl OpenMlsProvider,
+        id: &Identity<'_>,
+        snapshot: Snapshot<'_>,
+        to: &[(&DeviceId, &[u8])],
+    ) -> Result<(Vec<u8>, Vec<u8>), Error> {
+        let mut once = std::collections::BTreeSet::new();
+        if to.is_empty() || !to.iter().all(|(device, _)| once.insert(device)) {
+            return Err(Error::Invitation);
+        }
+        let open = |(device, package): &(&DeviceId, &[u8])| {
+            self.open_package(p, id, snapshot, device, package)
+        };
+        let packages = to.iter().map(open).collect::<Result<Vec<_>, _>>()?;
         let (commit, welcome, _) = self
             .inner
-            .add_members(p, &Signing(p.crypto(), id.pair), &[package])
+            .add_members(p, &Signing(p.crypto(), id.pair), &packages)
             .map_err(|_| Error::Mls("stage invitation"))?;
         let welcome = welcome.to_bytes().map_err(|_| Error::Encoding)?;
         let commit = self.remember(commit, snapshot.point)?;
         Ok((commit, welcome))
     }
+}
+/// Whether something can be encrypted to this key.
+fn takes(p: &impl OpenMlsProvider, key: &[u8]) -> bool {
+    p.crypto().hpke_seal(SUITE.hpke_config(), key, &[], &[], &[]).is_ok()
+}
+/// The key by which a node of the tree starts, or a key alone.
+fn first(node: &impl Serialize) -> Vec<u8> {
+    let bytes = node.tls_serialize_detached().unwrap_or_default();
+    VLBytes::tls_deserialize_bytes(&bytes).map(|(key, _)| key.into()).unwrap_or_default()
+}
+/// Whether something can be encrypted to every key of the tree. The next changes need them all,
+/// those of the leaves and those that each author puts above its own. OpenMLS looks at the
+/// latter only in the members that find them again.
+fn can_go_on(p: &impl OpenMlsProvider, group: &MlsGroup) -> bool {
+    let tree = group.export_ratchet_tree();
+    let mut keys = tree.leaves().map(|leaf| first(leaf.encryption_key()));
+    keys.all(|key| takes(p, &key)) && tree.parents().all(|node| takes(p, &first(node)))
 }
 impl Identity<'_> {
     /// `position` is the log digest computed through `change` by the caller.
@@ -471,7 +599,7 @@ impl Identity<'_> {
         log: &LogId,
         ledger: &Ledger,
         change: &Entry,
-        position: agora_contract::relay::Position,
+        position: Position,
         welcome: &Entry,
     ) -> Result<Group, Error> {
         use agora_contract::frame::Detail;
@@ -539,6 +667,10 @@ impl Identity<'_> {
             }
         }
         let inner = staged.into_group(p).map_err(|_| Error::Mls("join group"))?;
+        // The members passed such a change.
+        if !can_go_on(p, &inner) {
+            return Err(Error::Identity);
+        }
         let group = Group { inner, rules, membership: membership::State::new(snapshot.point) };
         group.local(self, ledger)?;
         Ok(group)

@@ -88,9 +88,11 @@ can open it again. So the holder keeps a copy of the key away from any network.
 elsewhere: its members would not agree if they judged with two. They go on with the old one,
 and [their clients refuse the new one there](frame.md#the-group). So a channel lives on after a
 lost key, and people open new ones under the new key. No person can be revoked in the old one
-any more: an administrator takes them out of `admins`, whose devices anyone may let back in, and
-removes each of their devices. People leave a `public` channel, where any member lets a device in
-again. After a theft, they leave the old channels: the thief can still revoke devices there.
+any more: an administrator takes them out of `admins`, whose devices anyone may let back in,
+makes an `internal` channel `restricted`, where any person could do it too, then removes their
+devices and the machines of their agents, until none is left: each would still read, and a device
+would let the others back in. People leave a `public` channel, where any member lets a device in again. After
+a theft, they leave the old channels: the thief can still revoke devices there.
 
 ## What a line that counts for nothing costs
 
@@ -116,6 +118,11 @@ the holder signs a `checkpoint`.
   and devices that count are those that this device posts. A line between two earlier ones would
   change every digest after it, and an old line of a stolen device could come before the one
   that revokes it. Everyone else posts theirs after the checkpoint.
+- **Nothing new is signed until then, a revocation included.** `Ledger::post` refuses it, even for
+  the device in charge: its line would count, and end this log. To take a stolen device out in a
+  hurry, finish the restore first: nobody is let into a channel meanwhile, and the checkpoint only
+  waits for the lines to be back. If the lines cannot be back soon, whoever runs the relay can
+  withdraw the token of that device, which then reads and posts nothing.
 - **When that device is lost halfway, the holder names another one**, with one more
   `organisation` line: its `restorers` holds every device named so far in this log, then the new
   one, which goes on where the other stopped. The line counts only when it goes on from the last

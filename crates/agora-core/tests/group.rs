@@ -9,7 +9,7 @@ use agora_core::{
     frame::{Author, open},
     group::{Error, Identity, Snapshot, Verdict},
 };
-use common::{Grown, request};
+use common::{Grown, clock, request};
 use openmls_memory_storage::MemoryStorage;
 use openmls_traits::OpenMlsProvider;
 
@@ -66,12 +66,12 @@ fn two_devices_exchange_private_notes_through_the_relay() {
         Err(Error::Rejected(Rejected::Unknown))
     ));
     let mut first = alice.create(&a, &log, snapshot, &policy).unwrap();
-    let package = bob.package(&b).unwrap();
+    let package = bob.package(&b, clock(), false).unwrap();
     assert!(matches!(
-        first.invite(&a, &alice, snapshot, &g.machine.id, &package),
+        first.invite(&a, &alice, snapshot, &[(&g.machine.id, &package)]),
         Err(Error::Identity)
     ));
-    let (change, welcome) = first.invite(&a, &alice, snapshot, bob.device, &package).unwrap();
+    let (change, welcome) = first.invite(&a, &alice, snapshot, &[(bob.device, &package)]).unwrap();
     let author = Author { device: alice.device, key: &alice.pair.seed };
     let mut post = |detail, content| {
         let request = request();
@@ -292,8 +292,8 @@ fn a_newcomer_accepts_a_historical_signer_without_restoring_signing_rights() {
     };
     let signed = g.admin.authority().policy(&AwsLc, &policy.write().unwrap()).unwrap();
     let mut first = alice.create(&a, &log, snapshot, &signed).unwrap();
-    let (commit, w) =
-        first.invite(&a, &alice, snapshot, bob.device, &bob.package(&b).unwrap()).unwrap();
+    let package = bob.package(&b, clock(), false).unwrap();
+    let (commit, w) = first.invite(&a, &alice, snapshot, &[(bob.device, &package)]).unwrap();
     let (change, pos) = post(&alice, directory, Detail::Change, commit);
     first.apply_change(&a, &g.ledger, &change).unwrap();
     let (welcome, _) = post(
@@ -329,9 +329,10 @@ fn a_newcomer_accepts_a_historical_signer_without_restoring_signing_rights() {
     let removal = second.remove(&b, &bob, now, alice.device).unwrap();
     let (entry, _) = post(&bob, current, Detail::Change, removal);
     second.apply_change(&b, &g.ledger, &entry).unwrap();
-    let package = agent.package(&c).unwrap();
-    assert!(matches!(first.invite(&a, &alice, now, agent.device, &package), Err(Error::Identity)));
-    let (commit, w) = second.invite(&b, &bob, now, agent.device, &package).unwrap();
+    let package = agent.package(&c, clock(), false).unwrap();
+    let to = [(agent.device, &package[..])];
+    assert!(matches!(first.invite(&a, &alice, now, &to), Err(Error::Identity)));
+    let (commit, w) = second.invite(&b, &bob, now, &to).unwrap();
     let (change, pos) = post(&bob, current, Detail::Change, commit);
     second.apply_change(&b, &g.ledger, &change).unwrap();
     let (welcome, _) = post(

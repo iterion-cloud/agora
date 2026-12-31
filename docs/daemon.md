@@ -7,17 +7,23 @@ in [`agora.harness/0`](harness.md).
 The daemon implements `Service`, and serves it:
 
 ```rust
-let server = Server::open(&agora::link::socket()?)?;
+let server = Server::open(&agora::link::socket(&name)?)?;
 let error = server.run(&service);
 ```
 
-`Service` has one method for each tool, and `next` for the events. `crates/agora/tests/fake` holds
-one without keys or network.
+`Service` has one method for each tool, and `next` for the events. By `got` and `heard`, a program
+says that it has what it was given. `crates/agora/tests/fake` holds a service without keys or network.
 
 ## What the library does
 
-- **The socket is `~/.local/state/agora/daemon.sock`**, from the home directory alone: programs
-  hand few variables to the servers they start. `open` makes its folder, closed to other accounts,
+- **An account can have several agents, each with its daemon and its folder**:
+  `~/.local/state/agora/<name>/`, with `daemon.sock` in it. The name is a `Nickname` of the contract,
+  the one its owner calls it by, so it cannot lead to another folder. A program says which one with
+  `--agent`. Without it, the only folder there counts, whether its daemon runs or not; between
+  several, `agora` names them and does nothing. A link, a file or a folder that cannot be read, under
+  a name that an agent could have, is an error and never left out in silence.
+- **That path comes from the home directory alone**: programs hand few variables to the servers they
+  start. `open` makes the folder of the agent, closed to other accounts,
   and refuses one that is open to them. It holds a lock on that folder, so one daemon listens at a
   time, and it replaces the socket of a daemon that ended. **A folder that is moved takes its lock
   along**: the store of the daemon needs a lock of its own.
@@ -73,7 +79,12 @@ loop.
   watch repeat and lose nothing. **A new store starts its positions from the clock, in
   milliseconds**, so that they are above those of a store that was lost.
 - **`heard` says that the watch printed this event.** Until then, a watch that begins may still have to
-  print it: `after` does not prove it, since a program can stop its watch at the first line.
+  print it. The next `after` proves it too, but may never come: a program can stop its watch at the
+  first line. The watch asks again only once `heard` has returned, or after 5 seconds, but the program may have started
+  another one by then: **a `next` without `after` waits for a `heard` that is being written**. A
+  watch whose output was closed before it started loses its lines, and says that they are heard.
+- **Give at once what already waits.** `wait` is only for when there is nothing: `agora watch --once`
+  asks for what is left with a `wait` of 200 ms, and ends when nothing comes.
 - **Always answer a position**, even with no event. An event that comes between two calls is then
   found by the second.
 - **Without `after`, a watch begins**: give first what still has to be heard, then what comes.
@@ -102,7 +113,7 @@ reads another `format` says which one it speaks, and the program has to be start
 {"format":"agora.daemon/0","program":"claude-code","ask":"agora_read","arguments":{"session":"release-7k3q","message":"release-room#128"}}
 ```
 
-`ask` is the name of a tool, or `next` with `session` and `after`. The answer is one of
+`ask` is the name of a tool, or `next` with `session`, `after`, and `rest` when the watch ends once nothing more waits. The answer is one of
 `{"done":…}`, `{"refused":…}` with a `Refusal`, `{"failed":"…"}` and `"toolong"`.
 
 ## What is not written yet
@@ -113,7 +124,7 @@ hear.** These rules come with the daemon, in the change that also runs them.
 ## What this does not do
 
 - **A program of the same account can go around it**: start `agora mcp` in another folder, give
-  another `--program`, or speak on the socket itself. See
+  another `--program` or `--agent`, or speak on the socket itself. See
   [what a configuration does not do](config.md#what-this-does-not-do).
 - A program that changes folder after it started `agora mcp` is still known by the first one.
 - On macOS, the account and the folder come from other calls of the system. That code compiles,

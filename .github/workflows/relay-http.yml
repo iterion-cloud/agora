@@ -1,0 +1,56 @@
+name: HTTP relay interoperability
+
+on:
+  pull_request:
+    paths:
+      - 'relay/**'
+      - 'crates/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'devbox.json'
+      - 'devbox.lock'
+      - 'nix/rust/**'
+      - 'docs/relay.md'
+      - '.github/workflows/relay-http.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'relay/**'
+      - 'crates/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'devbox.json'
+      - 'devbox.lock'
+      - 'nix/rust/**'
+      - 'docs/relay.md'
+      - '.github/workflows/relay-http.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: relay-http-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  http:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      GOWORK: 'off'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version: '1.26.x'
+          cache: false
+      - uses: jetify-com/devbox-install-action@05e954310554b6122a26b4880d69937f61b1eb2e # v0.16.0
+        with:
+          devbox-version: 0.23.1
+          sha256-checksum: f629fa0edd84647f9efc740d21dbc663481878ff1fe905cd845548a632bf8a60
+          disable-nix-access-token: 'true'
+          enable-cache: 'false'
+      - name: Run the Rust checker and client against the Go server
+        run: devbox run -- bash relay/scripts/test-http.sh

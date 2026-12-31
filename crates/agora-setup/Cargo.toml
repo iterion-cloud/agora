@@ -1,0 +1,29 @@
+[package]
+name = "agora-setup"
+description = "What brings a person and their devices in: the codes on paper, the settings of a device, and the enrolment."
+edition.workspace = true
+# The one of `agora-client`.
+rust-version = "1.89"
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+version.workspace = true
+
+[dependencies]
+agora-awslc = { path = "../agora-awslc" }
+agora-client = { path = "../agora-client" }
+agora-contract = { path = "../agora-contract" }
+agora-core = { path = "../agora-core" }
+# Which account runs this program, without unsafe code here.
+nix = { version = "0.31", default-features = false, features = ["user"] }
+openmls_traits = { workspace = true }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+zeroize = { workspace = true }
+
+[dev-dependencies]
+agora-conformance = { path = "../agora-conformance" }
+tempfile = "3"
+
+[lints]
+workspace = true
