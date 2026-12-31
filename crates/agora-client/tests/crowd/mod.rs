@@ -26,6 +26,7 @@ pub const NAMES: [&str; 6] = ["alice", "bob", "agent", "laptop", "carol", "table
 pub const AGENT: usize = 2;
 pub const LAPTOP: usize = 3;
 pub const CAROL: usize = 4;
+pub const TABLET: usize = 5;
 
 pub struct Crowd {
     pub g: Grown,
