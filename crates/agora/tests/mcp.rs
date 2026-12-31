@@ -361,7 +361,7 @@ fn a_cancelled_call_has_no_answer() {
 fn a_crowd_is_cut() {
     let home = Home::new();
     home.serve();
-    let result = mcp(&home).call("agora_join", r#"{"topic":"crowd","role":"review"}"#);
+    let result = mcp(&home).call("agora_join", r#"{"role":"crowd"}"#);
     let channel = &result["structuredContent"]["channels"][0];
     let members = channel["members"].as_array().unwrap();
     assert_eq!((members.len(), &members[0]), (100, &json!("person-0")));

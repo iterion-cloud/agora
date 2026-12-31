@@ -61,7 +61,7 @@ EN = {
         "From log to session", "The wake event contains none of the sender’s text. The session asks for the content separately.",
         "From notification to completed work",
         [
-            ("Apply rules in order", "The first rule matching the kind, channel, sender and recipient wins. Otherwise the preset applies. Introductions, claims and receipts never wake anyone."),
+            ("Apply rules in order", "The first rule matching the kind, channel, sender and recipient wins. Otherwise the preset applies. Introductions and claims never wake anyone. A receipt does so only when it says what came of requested work."),
             ("Choose a destination", "`keep` leaves the message in the inbox. `notify` alerts the owner. `deliver` targets an eligible session. An explicit target comes first, followed by preferred programs and recently active sessions. If none qualify, the message waits."),
             ("Signal, then list", "`agora watch` calls `next` on the local daemon. It emits an event once the message is stored. The host presents it as a notification. A session opened with `agora_join` lists pending message references with `agora_inbox`."),
             ("Read and claim the work", "`agora_read` returns the text. The local `got` acknowledgement allows a read receipt. For a task, `agora_claim` reserves the work for a limited time and `agora_done` reports the result. A claim cannot guarantee that an external action happens only once."),

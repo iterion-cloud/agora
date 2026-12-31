@@ -3,7 +3,10 @@
 use crate::{
     Fields,
     harness::{Held, Reasons, Sent},
-    ids::{AgentId, Harness, LogId, MessageId, Model, Number, Payload, PersonId, Role, Session},
+    ids::{
+        AgentId, EntryNumber, Harness, LogId, MessageId, Model, Number, Payload, PersonId, Role,
+        Session,
+    },
     json, present,
     relay::sha384,
 };
@@ -34,7 +37,8 @@ const APPROVAL: &str = "agora.message/0 approval";
 pub const HOPS: u8 = 32;
 
 /// A person or an agent, as the group's keys prove it.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Identity {
     Person(PersonId),
     Agent(AgentId),
@@ -210,6 +214,10 @@ impl Introduction {
 /// The text that a client writes in a claim, which holds no word of its agent.
 pub const CLAIM: &str = "I take it.";
 
+/// The text of a `done` receipt whose author has nothing to say, and which has no `hops`. Any other
+/// one is for the author of the message.
+pub const DONE: &str = "Done.";
+
 /// "I take it." It holds until `seconds` after the time of its entry.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "RawClaim")]
@@ -292,6 +300,13 @@ pub struct Draft {
     /// that someone in `channel` had no access to, each once.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub sources: Vec<LogId>,
+    /// The last draft of the same text that this home shows: it is over.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub replaces: Option<MessageId>,
+    /// With a `reply_to` and never without it: the entry of `channel` where the
+    /// agent read the message that it answers. An `id` can name another one there.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub answers: Option<EntryNumber>,
 }
 
 #[derive(Deserialize)]
@@ -301,6 +316,10 @@ struct RawDraft {
     why: Reasons,
     #[serde(default)]
     sources: Vec<LogId>,
+    #[serde(default, deserialize_with = "present")]
+    replaces: Option<MessageId>,
+    #[serde(default, deserialize_with = "present")]
+    answers: Option<EntryNumber>,
 }
 
 impl TryFrom<RawDraft> for Draft {
@@ -313,7 +332,8 @@ impl TryFrom<RawDraft> for Draft {
         if r.sources.len() > SOURCES || !each_once {
             return Err("up to 256 sources, each once");
         }
-        Ok(Self { channel: r.channel, kind: r.kind, why: r.why, sources: r.sources })
+        let RawDraft { channel, kind, why, sources, replaces, answers } = r;
+        Ok(Self { channel, kind, why, sources, replaces, answers })
     }
 }
 
@@ -540,6 +560,10 @@ impl Message {
         let hops =
             u8::try_from(raw.hops.get()).ok().filter(|h| *h <= HOPS).ok_or(Rejected::Hops)?;
         let content = Content::read(&raw.kind, raw.body.as_ref())?;
+        let is_answer = matches!(&content, Content::Draft(draft) if draft.answers.is_some());
+        if raw.reply_to.is_none() && is_answer {
+            return Err(Rejected::Body);
+        }
         if !content.may_come_from(author) {
             return Err(Rejected::Author);
         }
@@ -610,6 +634,18 @@ impl Content {
                 matches!(author, Identity::Person(_))
             }
             _ => true,
+        }
+    }
+
+    /// Whether it decides something in a channel that was opened to be the home of an agent. Anyone
+    /// there stops the agent, whatever the channel has become. The rest counts only while it is
+    /// [the home](crate::policy::home).
+    pub fn decides(&self, is_home: bool, is_owner: bool) -> bool {
+        match self {
+            Self::Stop => true,
+            Self::Configuration(_) | Self::Approval(_) => is_home,
+            Self::Decline(_) => is_home && is_owner,
+            _ => false,
         }
     }
 

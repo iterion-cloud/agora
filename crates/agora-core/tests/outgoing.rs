@@ -15,7 +15,7 @@ use agora_contract::{
     relay::Position,
 };
 use agora_core::outgoing::{
-    Approved, CHANNELS, Contacts, Day, Full, Here, PEOPLE, Refused, Sources, There, Verdict,
+    Approved, CHANNELS, Contacts, Day, Here, PEOPLE, Refused, Sources, There, Verdict,
 };
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::json;
@@ -164,7 +164,7 @@ impl Place {
 
     fn held(&self, message: &Message) -> (Draft, There) {
         match self.judge(message) {
-            Verdict::Hold { body, there } => (body, there),
+            Verdict::Hold { body, there } => (*body, there),
             other => panic!("expected a draft, got {other:?}"),
         }
     }
@@ -237,7 +237,7 @@ fn saved<T: Serialize + DeserializeOwned>(value: &T) -> T {
 /// never had.
 fn wider() -> Place {
     let mut place = Place::new(&[someone(0), agent(0), someone(1), someone(2)]);
-    place.sources.read(&log(9), Restricted, &[agent(0), someone(1)]).unwrap();
+    place.sources.read(&log(9), Restricted, &[agent(0), someone(1)]);
     place
 }
 
@@ -247,7 +247,7 @@ fn wider() -> Place {
 fn nothing_is_asked_when_nothing_is_in_the_way() {
     let mut place = Place::new(&[someone(0), agent(0), someone(1)]);
     assert_eq!(place.judge(&note("hello")), Verdict::Go);
-    place.sources.read(&log(9), Restricted, &[agent(0), someone(1), someone(3)]).unwrap();
+    place.sources.read(&log(9), Restricted, &[agent(0), someone(1), someone(3)]);
     assert_eq!(place.judge(&note("hello")), Verdict::Go, "all of them had it");
 }
 
@@ -262,7 +262,7 @@ fn someone_without_access_makes_a_wider_audience() {
 #[test]
 fn an_agent_gives_access_to_its_person_and_takes_it_for_them() {
     let mut place = Place::new(&[agent(0), agent(1)]);
-    place.sources.read(&log(9), Restricted, &[agent(0), someone(1)]).unwrap();
+    place.sources.read(&log(9), Restricted, &[agent(0), someone(1)]);
     assert_eq!(place.judge(&note("hello")), Verdict::Go);
     place.present.push(agent(2));
     place.contacts.wrote(&log(0), &note("hello"), &place.present);
@@ -274,8 +274,7 @@ fn an_agent_gives_access_to_its_person_and_takes_it_for_them() {
 #[test]
 fn access_is_to_a_message_and_not_to_a_channel() {
     let mut place = Place::new(&[agent(0), someone(1)]);
-    let read =
-        |place: &mut Place, had: &[Owner]| place.sources.read(&log(9), Restricted, had).unwrap();
+    let read = |place: &mut Place, had: &[Owner]| place.sources.read(&log(9), Restricted, had);
     assert!(read(&mut place, &[agent(0), someone(1), someone(2)]));
     assert!(!read(&mut place, &[agent(0), someone(1), someone(2), someone(3)]), "nothing new");
     assert_eq!(place.judge(&note("hello")), Verdict::Go);
@@ -288,14 +287,14 @@ fn access_is_to_a_message_and_not_to_a_channel() {
 #[test]
 fn the_channel_itself_is_a_source_for_a_newcomer() {
     let mut place = Place::new(&[agent(0), someone(1)]);
-    place.sources.read(&log(0), Restricted, &[agent(0)]).unwrap();
+    place.sources.read(&log(0), Restricted, &[agent(0)]);
     assert_eq!(place.held(&note("hello")).0.sources, [log(0)]);
 }
 
 #[test]
 fn an_internal_source_asks_before_a_public_channel_only() {
     let mut place = Place::new(&[agent(0), someone(1)]);
-    place.sources.read(&log(9), Internal, &[agent(0)]).unwrap();
+    place.sources.read(&log(9), Internal, &[agent(0)]);
     for class in [Internal, Restricted] {
         place.class = class;
         assert_eq!(place.judge(&note("hello")), Verdict::Go);
@@ -310,29 +309,29 @@ fn a_public_channel_is_wider_whoever_is_there() {
     place.class = Public;
     for class in [Internal, Restricted] {
         place.sources = Sources::default();
-        place.sources.read(&log(9), class, &[agent(0)]).unwrap();
+        place.sources.read(&log(9), class, &[agent(0)]);
         assert_eq!(place.why(&note("hello")), [Held::WiderAudience]);
     }
     place.sources = Sources::default();
-    assert!(!place.sources.read(&log(9), Public, &[agent(0)]).unwrap(), "nothing to save");
+    assert!(!place.sources.read(&log(9), Public, &[agent(0)]), "nothing to save");
     assert_eq!(place.judge(&note("hello")), Verdict::Go);
 }
 
 #[test]
 fn a_channel_keeps_the_strictest_class_that_it_had() {
     let mut place = Place::new(&[agent(0), someone(1)]);
-    place.sources.read(&log(9), Internal, &[agent(0)]).unwrap();
+    place.sources.read(&log(9), Internal, &[agent(0)]);
     assert!(!place.sources.reclassify(&log(9), Internal));
     assert!(!place.sources.reclassify(&log(8), Restricted), "nothing was read there");
     assert!(place.sources.reclassify(&log(9), Restricted));
     assert_eq!(place.why(&note("hello")), [Held::WiderAudience]);
     assert!(!place.sources.reclassify(&log(9), Internal));
-    assert!(!place.sources.read(&log(9), Internal, &[agent(0)]).unwrap());
+    assert!(!place.sources.read(&log(9), Internal, &[agent(0)]));
     assert_eq!(place.why(&note("hello")), [Held::WiderAudience]);
 
     place.sources = Sources::default();
-    place.sources.read(&log(9), Internal, &[agent(0)]).unwrap();
-    assert!(place.sources.read(&log(9), Restricted, &[agent(0)]).unwrap());
+    place.sources.read(&log(9), Internal, &[agent(0)]);
+    assert!(place.sources.read(&log(9), Restricted, &[agent(0)]));
     assert_eq!(place.why(&note("hello")), [Held::WiderAudience], "a later message tells too");
 }
 
@@ -340,17 +339,23 @@ fn a_channel_keeps_the_strictest_class_that_it_had() {
 fn what_was_read_has_a_bound_and_never_forgets_a_source() {
     let mut place = Place::new(&[agent(0), someone(1)]);
     for n in 0..CHANNELS {
-        assert_eq!(place.sources.read(&log(100 + n), Internal, &[agent(0)]), Ok(true));
+        assert!(place.sources.read(&log(100 + n), Internal, &[agent(0), someone(1)]));
     }
-    let full = place.sources.clone();
-    assert_eq!(place.sources.read(&log(9), Restricted, &[agent(0)]), Err(Full));
-    assert_eq!(place.sources, full);
-    assert_eq!(place.sources.read(&log(9), Public, &[agent(0)]), Ok(false));
-    assert_eq!(place.sources.read(&log(100), Restricted, &[agent(0)]), Ok(true));
+    assert!(!place.sources.read(&log(500), Public, &[agent(0)]));
+    assert_eq!(place.judge(&note("hello")), Verdict::Go);
+    // One more counts with the first one, for those who had access to both.
+    assert!(place.sources.read(&log(500), Internal, &[agent(0), someone(1)]));
+    assert_eq!(place.judge(&note("hello")), Verdict::Go);
+    assert!(place.sources.read(&log(501), Internal, &[agent(0)]));
+    let (body, _) = place.held(&note("hello"));
+    assert_eq!((body.why.to_vec(), body.sources), (vec![Held::WiderAudience], vec![log(100)]));
+    assert!(!place.sources.read(&log(501), Internal, &[agent(0)]), "nothing to save");
+    place.class = Public;
+    assert_eq!(place.held(&note("hello")).0.sources.len(), CHANNELS, "a draft can name them all");
 
     let crowd: Vec<_> = (0..=PEOPLE).map(someone).collect();
     let mut place = Place::new(&[someone(PEOPLE - 1)]);
-    place.sources.read(&log(9), Restricted, &crowd).unwrap();
+    place.sources.read(&log(9), Restricted, &crowd);
     assert_eq!(place.judge(&note("hello")), Verdict::Go);
     let mut place = Place { sources: place.sources, ..Place::new(&[someone(PEOPLE)]) };
     assert_eq!(place.why(&note("hello")), [Held::WiderAudience], "too many to remember");
@@ -358,12 +363,40 @@ fn what_was_read_has_a_bound_and_never_forgets_a_source() {
     assert_eq!(place.why(&note("hello")), [Held::WiderAudience]);
 }
 
+/// What an agent reads for two projects is what it would have read for one.
+#[test]
+fn what_was_read_here_and_there_counts_together() {
+    let read = |all: &[(usize, Class, &[usize])]| {
+        let mut sources = Sources::default();
+        for (n, class, had) in all {
+            let had: Vec<_> = had.iter().map(|n| someone(*n)).collect();
+            sources.read(&log(*n), *class, &had);
+        }
+        sources
+    };
+    let here: [(_, _, &[_]); 2] = [(8, Restricted, &[0, 1]), (9, Internal, &[0, 2])];
+    let there: [(_, _, &[_]); 3] =
+        [(8, Internal, &[0, 2]), (9, Restricted, &[0, 2]), (7, Internal, &[1])];
+    let both = read(&here).with(&read(&there));
+    assert_eq!(both, read(&[&here[..], &there].concat()));
+    assert_eq!(both, read(&there).with(&read(&here)));
+    assert_eq!(both, both.clone().with(&read(&here)));
+
+    let many = |from: usize| {
+        let all = (from..from + CHANNELS).map(|n| (n, Internal, &[0_usize] as &[usize]));
+        read(&all.collect::<Vec<_>>())
+    };
+    let mut place = Place::new(&[agent(0), someone(1)]);
+    place.sources = many(100).with(&many(100 + CHANNELS));
+    assert_eq!(place.held(&note("hello")).0.sources, [log(100)], "the others count with this one");
+}
+
 /// The longest text, and every channel that the guard remembers.
 #[test]
 fn a_draft_names_every_source() {
     let mut place = Place::new(&[agent(0), someone(1)]);
     for n in 0..CHANNELS {
-        place.sources.read(&log(100 + n), Restricted, &[agent(0)]).unwrap();
+        place.sources.read(&log(100 + n), Restricted, &[agent(0)]);
     }
     let longest = note(&"\"".repeat(16 * 1024));
     let (body, _) = place.held(&longest);
@@ -649,7 +682,7 @@ fn an_approval_falls_with_another_source_person_or_reason() {
 
     // The text may hold something of a channel that was no reason to ask, and now is one.
     let mut source = wider();
-    source.sources.read(&log(8), Internal, &[agent(0)]).unwrap();
+    source.sources.read(&log(8), Internal, &[agent(0)]);
     let before = source.approved(&note(&secret()), Scope::Once);
     assert_eq!(source.release(&before), Verdict::Go);
     source.sources.reclassify(&log(8), Restricted);
@@ -732,7 +765,7 @@ fn the_day_of_a_draft_hides_nothing_of_it() {
     place.limits = place.limits.tighten(limits(r#"{"send":"ask"}"#));
     let Verdict::Hold { body, there } = place.release(&first) else { panic!() };
     assert_eq!(body.why.to_vec(), [Held::WiderAudience, Held::Always]);
-    let again = approve(&place.home, &note("hello"), body, there, Scope::Once, NOW + 1);
+    let again = approve(&place.home, &note("hello"), *body, there, Scope::Once, NOW + 1);
     assert_eq!(place.release(&again), Verdict::Go);
 }
 
@@ -751,11 +784,11 @@ fn what_was_known_of_another_channel_lets_nothing_go() {
 fn a_day_falls_with_another_source_person_channel_or_decision() {
     let asks = |place: &Place| place.why(&note("hello")).contains(&Held::WiderAudience);
     let mut place = agreed();
-    place.sources.read(&log(8), Restricted, &[agent(0)]).unwrap();
+    place.sources.read(&log(8), Restricted, &[agent(0)]);
     assert!(asks(&place), "another source");
 
     let mut place = agreed();
-    place.sources.read(&log(9), Restricted, &[agent(0)]).unwrap();
+    place.sources.read(&log(9), Restricted, &[agent(0)]);
     assert!(!asks(&place), "another message of the same source");
     place.present.push(someone(3));
     assert!(asks(&place), "a newcomer");
@@ -783,7 +816,7 @@ fn a_day_falls_with_another_source_person_channel_or_decision() {
 fn an_agreement_falls_when_its_source_becomes_restricted() {
     let mut place = Place::new(&[agent(0), someone(1)]);
     place.class = Public;
-    place.sources.read(&log(9), Internal, &[agent(0), someone(1)]).unwrap();
+    place.sources.read(&log(9), Internal, &[agent(0), someone(1)]);
     let once = place.approved(&note("hello"), Scope::Once);
     place.days = vec![place.approved(&note("hello"), Scope::Day).day().unwrap()];
     assert_eq!(place.judge(&note("hello")), Verdict::Go);
@@ -846,7 +879,7 @@ fn an_agreement_kept_in_memory_follows_who_left() {
 fn what_is_read_later_does_not_hold_a_draft_again() {
     let mut place = wider();
     let approved = place.approved(&note("hello"), Scope::Once);
-    place.sources.read(&log(8), Restricted, &[agent(0)]).unwrap();
+    place.sources.read(&log(8), Restricted, &[agent(0)]);
     assert_eq!(place.release(&approved), Verdict::Go);
     assert_eq!(place.held(&note("hello")).0.sources.len(), 2);
 
@@ -855,8 +888,8 @@ fn what_is_read_later_does_not_hold_a_draft_again() {
     place.contacts.wrote(&log(0), &note("hello"), &place.present);
     let Verdict::Hold { body, there } = place.release(&approved) else { panic!() };
     assert_eq!(body.sources, [log(9)]);
-    place.sources.read(&log(7), Restricted, &[agent(0)]).unwrap();
-    let again = approve(&place.home, &note("hello"), body, there, Scope::Once, NOW);
+    place.sources.read(&log(7), Restricted, &[agent(0)]);
+    let again = approve(&place.home, &note("hello"), *body, there, Scope::Once, NOW);
     assert_eq!(place.release(&again), Verdict::Go);
 }
 
@@ -865,13 +898,13 @@ fn what_is_read_later_does_not_hold_a_draft_again() {
 fn two_days_do_not_make_a_wider_one() {
     let mut place = agreed();
     let first = std::mem::take(&mut place.sources);
-    place.sources.read(&log(8), Restricted, &[agent(0)]).unwrap();
+    place.sources.read(&log(8), Restricted, &[agent(0)]);
     let day = place.approved(&note("hello"), Scope::Day).day().unwrap();
     place.days.push(day);
     assert_eq!(place.judge(&note("hello")), Verdict::Go);
     place.sources = first;
     assert_eq!(place.judge(&note("hello")), Verdict::Go);
-    place.sources.read(&log(8), Restricted, &[agent(0)]).unwrap();
+    place.sources.read(&log(8), Restricted, &[agent(0)]);
     assert_eq!(place.why(&note("hello")), [Held::WiderAudience]);
 }
 
@@ -1071,7 +1104,7 @@ impl World {
                 if class == Restricted {
                     self.strict.insert(post.room);
                 }
-                self.place.sources.read(&log(post.room), class, &had).unwrap();
+                self.place.sources.read(&log(post.room), class, &had);
                 self.read.push(post);
             }
             12 if self.dice.roll(3) == 0 => {
@@ -1130,7 +1163,7 @@ impl World {
                     day: None,
                     decisions: self.decisions,
                 };
-                self.waiting.push(Asked { body, there: saved(&there), scope, consent });
+                self.waiting.push(Asked { body: *body, there: saved(&there), scope, consent });
             }
             Verdict::Refused(refused) => panic!("{refused:?}"),
         }
@@ -1167,7 +1200,12 @@ impl World {
                     day: None,
                     decisions: self.decisions,
                 };
-                self.waiting.push(Asked { body, there: saved(&there), scope, consent: again });
+                self.waiting.push(Asked {
+                    body: *body,
+                    there: saved(&there),
+                    scope,
+                    consent: again,
+                });
             }
             Verdict::Refused(refused) => panic!("{refused:?}"),
         }

@@ -323,7 +323,8 @@ impl Line {
 }
 
 /// Who a device speaks for.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Owner {
     Person(PersonId),
     /// An agent, and the person it belongs to.

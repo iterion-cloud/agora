@@ -146,6 +146,11 @@ impl Policy {
         self.home.is_none() || self.admins.contains(person)
     }
 
+    /// The agent whose home its owner opened this channel to be: they alone confirm there.
+    pub fn house(&self, owner: &PersonId) -> Option<&AgentId> {
+        self.home.as_ref().filter(|_| self.admins == [owner.clone()])
+    }
+
     /// Whether a policy in force makes this the home of an agent: its owner
     /// confirmed it, and nobody else has a device in it. See `docs/home.md`.
     pub fn is_home<'a>(
@@ -162,6 +167,18 @@ impl Policy {
             && self.admins.contains(owner)
             && members.into_iter().all(ours)
     }
+}
+
+/// The home of an agent, among the open channels that its owner opened to be one: the only one of
+/// them, where nobody else is. Each comes with its policy and its members.
+pub fn home<'a, T, M: IntoIterator<Item = &'a Owner>>(
+    open: impl IntoIterator<Item = (T, &'a Policy, M)>,
+    agent: &AgentId,
+    owner: &PersonId,
+) -> Option<T> {
+    let mut open = open.into_iter();
+    let (it, policy, members) = open.next().filter(|_| open.next().is_none())?;
+    policy.is_home(agent, owner, members).then_some(it)
 }
 
 /// A change of the group, as far as its policy goes. The directory gives the

@@ -6,7 +6,7 @@
 use crate::{
     ids::{
         Address, ChannelLabel, EntryNumber, Harness, Key, MessageName, Model, Number, Party, Role,
-        Session, Topic,
+        Session,
     },
     json,
     message::{TEXT_BYTES, tidy},
@@ -55,12 +55,10 @@ pub const TOOLS: [Tool; 6] = [
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Join {
-    /// For a session that has no identifier yet. Exactly one of the two.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub topic: Option<Topic>,
+    /// Absent: a new session begins, and its client gives it an identifier.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<Session>,
-    /// Always there with a topic.
+    /// Always there for a new session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub role: Option<Role>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -215,6 +213,21 @@ pub enum Outcome {
     Held { draft: EntryNumber, why: Reasons },
     /// The owner does not want it sent.
     Declined { draft: EntryNumber },
+    /// It will not leave, and the owner decided nothing.
+    Refused { draft: EntryNumber, why: Unsent },
+}
+
+/// Why the client gave up a text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Unsent {
+    /// The relay takes nothing of this size.
+    TooLarge,
+    /// The owner has to see it first, and it cannot wait for them: it goes with `agora_done`, or
+    /// from one session to another in the home.
+    NeedsDraft,
+    /// It came back too many times, or nothing could make it leave.
+    GivenUp,
 }
 
 /// Why the owner is asked.
@@ -299,7 +312,8 @@ pub struct Done {
     /// The one of the claim, when there was one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub generation: Option<NonZeroU32>,
-    /// What came of it, for its author.
+    /// What came of it, for the author of the message: a session receives it as a note.
+    /// Without it, no session hears that the work is finished.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
 }
@@ -364,7 +378,7 @@ pub enum Event {
         message: MessageName,
         kind: Asked,
     },
-    /// The owner approved a draft that was held, and it is in the log.
+    /// The log has a text after all: one that was held, or that was said not to leave.
     Sent {
         session: Session,
         draft: EntryNumber,
@@ -374,6 +388,12 @@ pub enum Event {
     Declined {
         session: Session,
         draft: EntryNumber,
+    },
+    /// A text that the client had taken will not leave.
+    Refused {
+        session: Session,
+        draft: EntryNumber,
+        why: Unsent,
     },
     /// The owner stopped every agent, or let them go on.
     Stopped {
@@ -399,16 +419,24 @@ impl Event {
                 format!("Agora: {what} for {session}. See it with agora_inbox.")
             }
             Self::Sent { session, draft, .. } => {
-                format!(
-                    "Agora: your owner approved draft {} of {session}. It is sent.",
-                    draft.get()
-                )
+                format!("Agora: draft {} of {session} is sent.", draft.get())
             }
             Self::Declined { session, draft } => {
                 format!(
                     "Agora: your owner declined draft {} of {session}. Do not send it again.",
                     draft.get()
                 )
+            }
+            Self::Refused { session, draft, why } => {
+                let next = match why {
+                    Unsent::TooLarge => "It is too large: shorten it",
+                    Unsent::NeedsDraft => {
+                        "Your owner has to see it: send it with agora_send, and end work with \
+                         agora_done without a text"
+                    }
+                    Unsent::GivenUp => "The client had to give it up: tell your owner",
+                };
+                format!("Agora: draft {} of {session} was not sent. {next}.", draft.get())
             }
             Self::Stopped { session } => {
                 format!("Agora: your owner stopped every agent, {session} included. Send nothing.")
@@ -449,9 +477,8 @@ fn clean(text: &mut String) -> Result<(), Error> {
 
 impl Request for Join {
     fn check(&mut self) -> Result<(), Error> {
-        let one = self.topic.is_some() != self.session.is_some();
-        let told = self.topic.is_none() || self.role.is_some();
-        if one && told { Ok(()) } else { Err(Error::Malformed) }
+        let is_told = self.session.is_some() || self.role.is_some();
+        if is_told { Ok(()) } else { Err(Error::Malformed) }
     }
 }
 impl Request for Inbox {}

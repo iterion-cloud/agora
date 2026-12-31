@@ -22,7 +22,7 @@ use crate::secrets;
 const HOUR: u64 = 3600;
 const DAY: u64 = 86_400;
 
-/// Most channels that [`Sources`] remembers. A draft can name them all.
+/// Most channels that [`Sources`] tells apart. A draft can name them all.
 pub const CHANNELS: usize = message::SOURCES;
 
 /// Most people that [`Sources`] remembers for one channel. The others count as
@@ -46,42 +46,51 @@ struct Source {
     people: BTreeSet<PersonId>,
 }
 
-/// [`Sources`] holds [`CHANNELS`] channels already, so a message of another one
-/// cannot be given to the agent.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Full;
-
-impl std::fmt::Display for Full {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "this project has already read from {CHANNELS} channels")
-    }
-}
-
-impl std::error::Error for Full {}
-
 impl Sources {
     /// One message is given to the agent. `had` is the group that it was encrypted
     /// for, and `class` the stricter of the classes that the channel had then and has
     /// now. Tells whether this call changed something to save, in the transaction that marks
     /// the message as read. A `reclassify` just before may have changed something too.
-    pub fn read(&mut self, channel: &LogId, class: Class, had: &[Owner]) -> Result<bool, Full> {
+    pub fn read(&mut self, channel: &LogId, class: Class, had: &[Owner]) -> bool {
         let had = people(had);
         if let Some(source) = self.0.get_mut(channel) {
             let before = source.people.len();
             source.people.retain(|person| had.contains(person));
             let fewer = source.people.len() < before;
-            return Ok(self.reclassify(channel, class) || fewer);
+            return self.reclassify(channel, class) || fewer;
         }
         // The whole organisation can read it, and a channel never leaves this class.
         if class == Class::Public {
-            return Ok(false);
+            return false;
         }
-        if self.0.len() >= CHANNELS {
-            return Err(Full);
-        }
+        let before = self.clone();
         let people = had.into_iter().take(PEOPLE).collect();
         self.0.insert(channel.clone(), Source { restricted: class == Class::Restricted, people });
-        Ok(true)
+        self.fold();
+        *self != before
+    }
+
+    /// All that was read here and there: one agent speaks for both.
+    pub fn with(mut self, other: &Self) -> Self {
+        for (channel, there) in &other.0 {
+            let source = self.0.entry(channel.clone()).or_insert_with(|| there.clone());
+            source.restricted |= there.restricted;
+            source.people.retain(|person| there.people.contains(person));
+        }
+        self.fold();
+        self
+    }
+
+    /// Past [`CHANNELS`], the last ones count with the first one: `restricted`, and read by those
+    /// alone who had access to each. The owner is asked more often, and never less.
+    fn fold(&mut self) {
+        while self.0.len() > CHANNELS {
+            let (_, last) = self.0.pop_last().expect("there are some");
+            let mut first = self.0.first_entry().expect("there are others");
+            let first = first.get_mut();
+            first.restricted = true;
+            first.people.retain(|person| last.people.contains(person));
+        }
     }
 
     /// The policy of a channel changed. What was read there follows the strictest
@@ -198,9 +207,10 @@ pub enum Verdict {
     /// It leaves.
     Go,
     /// The owner sees it first. The body goes in the home, in a message that takes
-    /// everything else from the one to send, but for an `id` of its own. `there`
+    /// everything else from the one to send, but for an `id` of its own. The client alone
+    /// knows the draft that it `replaces`. `there`
     /// stays on this machine, beside the draft.
-    Hold { body: Draft, there: There },
+    Hold { body: Box<Draft>, there: There },
     /// It does not leave, and nobody is asked.
     Refused(Refused),
 }
@@ -439,7 +449,15 @@ impl Here<'_> {
             None => self.sources.0.keys().cloned().collect(),
         };
         Verdict::Hold {
-            body: Draft { channel: self.channel.clone(), kind, why, sources },
+            body: Box::new(Draft {
+                channel: self.channel.clone(),
+                kind,
+                why,
+                sources,
+                // Only the caller knows these.
+                replaces: None,
+                answers: None,
+            }),
             there: There {
                 channel: self.channel.clone(),
                 people: present,
@@ -456,9 +474,9 @@ impl Here<'_> {
             limits.channels.as_ref().is_some_and(|each| !each.as_slice().contains(self.label));
         let hops = limits.hops.or(base.hops).map(u16::from);
         let most = limits.per_hour.or(base.per_hour).map(u16::from);
-        // A time that is ahead of this clock counts: it is not an hour old.
+        // A clock can be set back: a time far ahead of it is no better known than an old one.
         let recent =
-            self.wrote.iter().filter(|at| self.now.get().saturating_sub(at.get()) < HOUR).count();
+            self.wrote.iter().filter(|at| self.now.get().abs_diff(at.get()) < HOUR).count();
         [
             (self.home.stopped(), Refused::Stopped),
             (elsewhere, Refused::Channel),

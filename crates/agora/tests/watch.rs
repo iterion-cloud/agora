@@ -48,7 +48,7 @@ fn every_event_of_the_contract() {
         assert_eq!(lines.line(), case["line"].as_str().unwrap());
         assert_eq!(serde_json::from_str::<Value>(&documents.line()).unwrap(), case["event"]);
     }
-    assert_eq!(cases.len(), 8);
+    assert_eq!(cases.len(), 11);
 }
 
 #[test]
@@ -58,9 +58,15 @@ fn it_asks_for_its_session() {
     let _one = watch(&home, &["--session", "release-7k3q", "--program", "codex"]);
     until("the question", || !daemon.asked.lock().unwrap().is_empty());
     let asked = daemon.last();
-    assert_eq!(asked.request, json!({"session": "release-7k3q", "after": null}));
+    let session = "release-7k3q";
+    assert_eq!(asked.request, json!({"session": session, "after": null, "kept": null}));
     assert_eq!(asked.caller.program.unwrap().as_str(), "codex");
     assert_eq!(asked.caller.folder, home.path().canonicalize().unwrap());
+    // It says back what the answer said that it keeps.
+    home.event(&note(1));
+    until("the next question", || !daemon.asked.lock().unwrap().is_empty());
+    let next = daemon.last().request;
+    assert_eq!(next, json!({"session": session, "after": 1, "kept": session}));
 
     let mut gone = watch(&home, &["--session", "gone-0000"]);
     let (code, said) = gone.end();
@@ -150,8 +156,11 @@ fn an_event_is_heard_once_it_is_printed() {
         assert_eq!(number(&watch.line()), u64::from(n));
     }
     until("both", || daemon.heard.lock().unwrap().len() == 2);
-    let folder = home.path().canonicalize().unwrap();
-    let caller = Caller { folder, program: Some("codex".try_into().unwrap()) };
+    let caller = daemon.last().caller;
+    let Caller { folder, program, above } = &caller;
+    assert_eq!(*folder, home.path().canonicalize().unwrap());
+    assert_eq!(program.as_ref().unwrap().as_str(), "codex");
+    assert_eq!(above[0].id, std::process::id());
     let session: Session = "release-7k3q".to_owned().try_into().unwrap();
     let heard = |position| (caller.clone(), Some(session.clone()), position);
     assert_eq!(*daemon.heard.lock().unwrap(), [1, 2].map(heard));

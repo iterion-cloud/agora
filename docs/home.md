@@ -35,13 +35,15 @@ text, and do nothing.
 |---|---|---|---|
 | `configuration` | The owner | `active` | What the agent follows: the list of [`agora.config/0`](config.md#what-a-client-follows), in base64 |
 | `stop` | The owner, or a machine of the agent | none | The agent stops |
-| `draft` | The agent | `channel`, `kind`, `why`, `sources` | A message that the owner has to see first |
+| `draft` | The agent | `channel`, `kind`, `why`, `sources`, `replaces`, `answers` | A message that the owner has to see first |
 | `approval` | The owner | `of`, `scope`, `signature` | The owner lets this draft go |
 | `decline` | The owner | `of` | The owner does not |
 
 The client of the agent handles them. The agent never gets them in its inbox, so none of them
-can pass for something to do. A `note`, a `question` or an `action` of the owner does reach it,
-like any other message: this is how an owner writes to their own agent.
+can pass for something to do. A `note`, a `question` or an `action` of the owner does reach it: this is
+how an owner writes to their own agent, whether they name it or not. **What anyone else writes there is
+neither told nor shown to the agent**, but for what its sessions write to each other: a home has no
+other public.
 
 ## What the agent follows
 
@@ -54,12 +56,20 @@ the same configuration, whatever came to it first.
 - **A configuration takes effect when no other configuration, no stop and no new device came
   since `after`.** Of two that were confirmed at the same time, the first in the log holds. The
   other is refused, its owner sees it, and confirms again if they still want it.
+- **A configuration cites one of the 1,000 entries before it**, so that a client knows how much of the
+  home to keep. An owner whose device is further behind reads on, and confirms again.
+- **While someone else is in the home, nothing that the owner says there counts, but a stop.** They
+  say it again once that member is out.
 - **A stop comes from any member**: the owner on any device, or a machine of the agent where
   someone typed `agora stop`. That machine stops at once, whatever the relay does, and tells
-  the others through the home. To stop every agent, a client writes one `stop` in each home.
+  the others through the home, as soon as it can write there. To stop every agent, a client writes one `stop` in each home.
 - **Only a configuration starts the agent again**, with the same file or another. One that was
   confirmed before the stop does not, since the stop came after what its owner had read. A
-  machine that was stopped by hand waits for a configuration that comes after its own stop.
+  machine that was stopped by hand waits for a configuration that comes after its own stop. When it has no
+  home then, or one that ends before it shows this stop, the stop goes to the next home, whether this
+  machine came in there before that end or after it: its owner confirms there once more. With three homes
+  at once, the last one can hear of a stop that another has shown: its owner then confirms once more than
+  they have to, and never once less.
 - **The author of the message is the device that confirmed.** One that was revoked
   [writes nothing any more](frame.md#how-clients-judge). What it had confirmed before stays, for
   a machine that reads it months later too.
@@ -78,9 +88,19 @@ configuration in the same gesture: what was confirmed before names a position of
 
 **An agent that is in two homes is stopped.** Only its owner can bring that about: two of their
 devices may each have opened one. The client says so, and the agent starts again when its owner
-has closed one of them and confirmed in the other.
+has closed one of them, then confirmed in the other. **What was confirmed before does not count any
+more**, in either of them: two logs have no order between them, and two machines could follow two
+configurations. An owner who confirms too early confirms once more.
 
 ## A draft
+
+**Nothing that is written in the home itself is a draft**: its owner reads it there, so the
+client asks nothing, not even with `send: ask`. `never`, `hops` and `per_hour` hold.
+
+**One session of the agent tells another nothing there that the owner has to see first.** The other one
+would hear it before they do: a text that names it, or an `agora_done` with a `text` on what it had
+asked for. The client refuses these when it would have to ask, and the agent sends the text in another
+channel, where it is a draft.
 
 When [the client has to ask](config.md#when-the-client-asks), it puts the message in the home
 and sends nothing. The text of the draft, its `session`, `to`, `reply_to` and `hops` are those
@@ -92,7 +112,14 @@ of the message to send. The body says the rest:
 | `kind` | `note`, `question` or `action` |
 | `why` | Every reason to ask, each once, at least one: `wider_audience`, `first_contact`, `secret`, and `always` when the owner asks to see everything |
 | `sources` | With `wider_audience`, and never without it: from 1 to 256 channels, each once, that were read and that someone in `channel` had no access to. When `channel` is `public`, all that were read, since anyone can come in |
+| `replaces` | Optional: the `id` of the last draft of the same text that this home shows, by the same agent. It is over. One that is not there, or that someone else wrote, says nothing |
+| `answers` | Only with a `reply_to`, and optional: the number of the entry of `channel` where the agent read the message that it answers |
 
+- **Two messages can have the name that `reply_to` gives**: an `id` [serves again](message.md) 2,000
+  entries later. `answers` tells which one the agent read. A client that shows it to the owner looks at
+  the author and the `id` of that entry: when they are not those of `reply_to`, `answers` says nothing. A
+  number that this client has not read yet is no error. `answers` is absent when the client of the agent
+  does not know the entry any more, and nobody can then tell the two apart.
 - **An approval is signed.** The signature is the one of the key named `authority` in
   [the directory](directory.md), which signs only what its owner has just confirmed. The key
   that signs entries all day is not enough. It is ML-DSA-87 (FIPS 204), with an empty context:
@@ -115,13 +142,16 @@ of the message to send. The body says the rest:
 - An approval counts when its author is a device of the owner and the signature holds. Any
   other counts for nothing: `signer`, then `signature`, as [for a configuration](config.md#what-is-refused).
 - **The first answer in the log holds**: an `approval` that counts, or a `decline` of the owner.
+- **A machine that comes into the home again asks again**: it could have missed the answers. The drafts
+  that it had written before are over, and the new ones say in `replaces` which ones.
 - **The machine that wrote the draft sends the message**, and no other does. If it is gone, the
   draft stays, and the owner sees that nothing left.
 - **An approval lifts an "ask", never a "never".** Before it sends, the machine looks at the
   limits and at the members of the channel again. When it finds a reason to ask that the draft did
   not give, one of its `sources` that became `restricted`, or a reason that still stands with someone
   who came in or came back since, it writes a new draft.
-  **The new draft takes the place of the first one**, whose approval counts for nothing from then on.
+  **The new draft takes the place of the first one**, whose approval counts for nothing from then on,
+  and `replaces` names it, so that a client shows only the last one.
   An agent that goes on reading the channels that it had already read can so make its owner answer more
   than once for the same text.
 - A stop holds the drafts back, those that were approved too. They go on with the agent.

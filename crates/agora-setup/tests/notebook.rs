@@ -420,7 +420,7 @@ impl World for Town {
             format!(" It {} since {at}.", if file.is_some() { "runs" } else { "is stopped" })
         });
         let text = format!("{}{does}", self.text.borrow());
-        if lang.as_str() == "fr" { text } else { format!("{lang}: {text}") }
+        if *lang == Lang::Fr { text } else { format!("en: {text}") }
     }
 
     fn machine(&self, name: &Nickname) -> Answer<Deposit> {
@@ -648,7 +648,7 @@ fn file(sealed: &[u8]) -> Config {
 }
 
 fn lang(lang: &str) -> Lang {
-    lang.to_owned().try_into().unwrap()
+    serde_json::from_value(lang.into()).unwrap()
 }
 
 fn base64(bytes: &[u8]) -> String {

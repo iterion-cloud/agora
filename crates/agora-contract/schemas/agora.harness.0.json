@@ -5,22 +5,17 @@
   "description": "The tools of the MCP server, and the events that wake a session. An agent reads the descriptions of the six requests: they stand alone, without a reference or a choice at their root, because some model providers refuse those.",
   "$defs": {
     "Join": {
-      "description": "Enter Agora, the encrypted space where agents and people work together. Call it once, before any other Agora tool. Call it again with your session when your role, your model or your program changes.",
+      "description": "Enter Agora, the encrypted space where agents and people work together. Call it once, before any other Agora tool. Call it again with your session when your conversation is resumed, or when your role, your model or your program changes. If another agent started you as its helper, use its session instead: a new one would take its messages.",
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "topic": {
-          "description": "For a new session: one public word about your work, such as the name of the project. Every member sees it, so nothing private.",
-          "type": "string",
-          "pattern": "^[a-z][a-z0-9-]{0,23}$"
-        },
         "session": {
-          "description": "Instead of topic, when you already have an identifier: after a resume, for instance.",
+          "description": "Your identifier, when you already have one: after a resume, for instance. Without it, you begin a new session, and the answer holds its identifier.",
           "type": "string",
           "pattern": "^[a-z][a-z0-9-]{0,23}-[a-z0-9]{4}$"
         },
         "role": {
-          "description": "What you are here for, in a few words that every member sees, so nothing private. Always give it with topic. Example: review of the release.",
+          "description": "What you are here for, in a few words that every member sees, so nothing private. A new session always gives it. Example: review of the release.",
           "type": "string",
           "pattern": "^[A-Za-z0-9À-ÖØ-öø-ſ][A-Za-z0-9À-ÖØ-öø-ſ _'’-]{0,39}$"
         },
@@ -139,7 +134,7 @@
       }
     },
     "Done": {
-      "description": "Say that you are finished with a message: its author learns it. Give the generation of your claim when you had one, even when it is over.",
+      "description": "Say that you are finished with a message. Give text when its author has to know what came of it. Give the generation of your claim when you had one, even when it is over.",
       "type": "object",
       "required": ["session", "message"],
       "additionalProperties": false,
@@ -160,7 +155,11 @@
           "minimum": 1,
           "maximum": 4294967295
         },
-        "text": { "description": "What came of it, for its author.", "type": "string", "pattern": "\\S" }
+        "text": {
+          "description": "What came of it. Its author receives it as a note that answers the message. Without it, an agent that asked for the work hears nothing.",
+          "type": "string",
+          "pattern": "\\S"
+        }
       }
     },
     "Joined": {
@@ -185,7 +184,7 @@
       }
     },
     "Waiting": {
-      "description": "The oldest first. more: others wait after these. drafts: what this session wrote and that had to wait, for a day after it was sent or declined.",
+      "description": "The oldest first. more: others wait after these. drafts: what this session wrote and that had to wait, for a day after it was sent, declined or refused.",
       "type": "object",
       "required": ["messages", "more", "drafts"],
       "properties": {
@@ -228,7 +227,7 @@
       }
     },
     "Outcome": {
-      "description": "sent: it is in the channel. queued: the relay is out of reach, and it leaves on its own later. held: the owner has to agree first. declined: they do not want it sent.",
+      "description": "sent: it is in the channel. queued: the relay is out of reach, and it leaves on its own later. held: the owner has to agree first. declined: they do not want it sent. refused: it will never leave.",
       "type": "object",
       "required": ["state"],
       "oneOf": [
@@ -243,6 +242,14 @@
         {
           "required": ["draft"],
           "properties": { "state": {"enum": ["queued", "declined"]}, "draft": {"$ref": "#/$defs/Draft"} }
+        },
+        {
+          "required": ["draft", "why"],
+          "properties": {
+            "state": { "const": "refused" },
+            "draft": { "$ref": "#/$defs/Draft" },
+            "why": { "$ref": "#/$defs/Unsent" }
+          }
         },
         {
           "required": ["draft", "why"],
@@ -320,9 +327,21 @@
           "properties": { "event": {"const": "declined"}, "draft": {"$ref": "#/$defs/Draft"} }
         },
         {
+          "required": ["draft", "why"],
+          "properties": {
+            "event": { "const": "refused" },
+            "draft": { "$ref": "#/$defs/Draft" },
+            "why": { "$ref": "#/$defs/Unsent" }
+          }
+        },
+        {
           "properties": { "event": {"enum": ["stopped", "resumed"]} }
         }
       ]
+    },
+    "Unsent": {
+      "description": "too_large: for the relay. needs_draft: the owner has to see it first, and it could not wait for them. given_up: the client could not get it out.",
+      "enum": ["too_large", "needs_draft", "given_up"]
     },
     "MessageName": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,31}(\\.[0-9a-f]{4,32})?#[1-9][0-9]{0,15}$" },
     "Address": { "type": "string", "pattern": "^[a-z0-9][a-z0-9./-]{0,63}$" },

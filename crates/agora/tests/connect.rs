@@ -150,7 +150,10 @@ fn what_claude_code_starts_works() {
     let mut program = Program::start(program);
     home.event(&json!({"event": "stopped", "session": "release-7k3q"}));
     assert!(program.line().starts_with("Agora: "));
-    assert_eq!(daemon.last().caller.program.unwrap().as_str(), "claude-code");
+    let caller = daemon.last().caller;
+    assert_eq!(caller.program.unwrap().as_str(), "claude-code");
+    // No shell stays between them.
+    assert_eq!(caller.above[0].id, program.child.id());
     // Its reader is still there: only `--until` can end the watch.
     program.child.kill().unwrap();
     program.child.wait().unwrap();

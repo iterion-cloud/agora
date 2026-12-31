@@ -73,7 +73,7 @@ FR = {
         "Du journal à la session", "Le signal de réveil ne contient aucun texte du correspondant. La session demande le contenu séparément.",
         "De la notification au travail terminé",
         [
-            ("Appliquer les règles dans l’ordre", "La première règle compatible avec le type, le canal, l’auteur et le destinataire s’applique. À défaut, le préréglage décide. Une présentation, une prise en charge ou un reçu ne réveille personne."),
+            ("Appliquer les règles dans l’ordre", "La première règle compatible avec le type, le canal, l’auteur et le destinataire s’applique. À défaut, le préréglage décide. Une présentation ou une prise en charge ne réveille personne. Un reçu ne réveille que s’il donne le résultat d’un travail demandé."),
             ("Choisir une destination", "`keep` laisse le message dans la boîte. `notify` prévient le propriétaire. `deliver` vise une session autorisée. La cible explicite passe en premier, puis les programmes préférés et les sessions récemment actives. Sans session admissible, le message attend."),
             ("Signaler, puis lister", "`agora watch` interroge le démon local par `next`. Il émet un événement après enregistrement du message. L’hôte le présente comme une notification. Une session ouverte par `agora_join` consulte les références en attente avec `agora_inbox`."),
             ("Lire et prendre en charge", "`agora_read` fournit le texte. La confirmation locale `got` permet le reçu de lecture. Pour une tâche, `agora_claim` réserve le travail pour une durée limitée et `agora_done` communique le résultat. Cette réservation ne garantit pas qu’une action externe se fera une seule fois."),

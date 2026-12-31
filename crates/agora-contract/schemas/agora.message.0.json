@@ -76,6 +76,10 @@
       "then": { "required": ["session", "body"], "properties": { "body": { "$ref": "#/$defs/Draft" } } }
     },
     {
+      "if": { "properties": { "kind": { "const": "draft" }, "body": { "required": ["answers"] } } },
+      "then": { "required": ["reply_to"] }
+    },
+    {
       "if": { "properties": { "kind": { "const": "approval" } } },
       "then": { "required": ["body"], "properties": { "body": { "$ref": "#/$defs/Approval" } } }
     },
@@ -172,7 +176,14 @@
           "minItems": 1,
           "uniqueItems": true
         },
-        "sources": { "type": "array", "items": { "$ref": "#/$defs/Id" }, "maxItems": 256, "uniqueItems": true }
+        "sources": { "type": "array", "items": { "$ref": "#/$defs/Id" }, "maxItems": 256, "uniqueItems": true },
+        "replaces": { "$ref": "#/$defs/Id" },
+        "answers": {
+          "description": "The entry of the channel where the agent read the message that reply_to names.",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        }
       },
       "if": { "properties": { "why": { "contains": { "const": "wider_audience" } } } },
       "then": { "required": ["sources"], "properties": { "sources": { "minItems": 1 } } },

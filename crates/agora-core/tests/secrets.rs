@@ -167,6 +167,7 @@ fn a_password_is_seen_however_it_is_written() {
             "CLÉ API : ",
             "Clés d'API : ",
             "cle_api = \"",
+            "a\\rcle_api=",
             "Clés privées : ",
             "Cle secrete : ",
             "Jeton d'API : ",

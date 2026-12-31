@@ -967,6 +967,7 @@ fn claims() {
     }
     #[derive(Deserialize)]
     struct Step {
+        number: EntryNumber,
         author: Who,
         time: Number,
         message: Value,
@@ -987,7 +988,7 @@ fn claims() {
             let author = step.author.identity();
             let bytes = serde_json::to_vec(&step.message).unwrap();
             let read = Message::read(&bytes, &author);
-            let effect = match read.map(|m| claims.read(&author, step.time, &m)) {
+            let effect = match read.map(|m| claims.read(step.number, &author, step.time, &m)) {
                 Err(_) => "refused",
                 Ok(Effect::None) => "none",
                 Ok(Effect::Duplicate) => "duplicate",
@@ -1002,7 +1003,24 @@ fn claims() {
             let (held, generation) = claims.holder(&history.of, step.time);
             failures.same(&history.name, "holder", held, holder.as_ref());
             failures.same(&history.name, "generation", generation, step.generation);
+            let until = claims.held(&history.of, step.time);
+            failures.same(&history.name, "held", until.map(|(holder, _)| holder), held);
+            let ahead = until.is_none_or(|(_, until)| {
+                claims.held(&history.of, until).is_none() && until > step.time
+            });
+            failures.same(&history.name, "until", ahead, true);
         }
+        // As a client keeps it.
+        let saved = serde_json::to_vec(&claims).unwrap();
+        let saved: Claims = serde_json::from_slice(&saved).unwrap();
+        failures.same(&history.name, "saved", &saved, &claims);
+        claims.forget(&history.of);
+        failures.same(
+            &history.name,
+            "forgotten",
+            (claims.knows(&history.of), claims.holder(&history.of, Number::default())),
+            (false, (None, 0)),
+        );
     }
     failures.done();
 }

@@ -479,7 +479,7 @@ impl Active {
 /// The home of an agent, as far as a client has read it: who decides there, and
 /// whether the agent may act. The entries come in the order of the log, without
 /// those that count for nothing.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Home {
     agent: AgentId,
     owner: PersonId,
