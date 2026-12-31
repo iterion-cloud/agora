@@ -20,6 +20,12 @@ thread_local! {
     static STOP: Cell<Option<&'static str>> = const { Cell::new(None) };
     static FAIL: Cell<Option<(&'static str, i32)>> = const { Cell::new(None) };
     static STEPS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    static MEANWHILE: RefCell<Option<Meanwhile>> = const { RefCell::new(None) };
+}
+type Meanwhile = (&'static str, Box<dyn FnOnce()>);
+/// Do this once, as soon as the step of this name is done.
+pub fn meanwhile(here: &'static str, what: impl FnOnce() + 'static) {
+    MEANWHILE.set(Some((here, Box::new(what))));
 }
 pub fn cut(here: &str) {
     if STOP.get() == Some(here) {
@@ -36,6 +42,9 @@ pub fn step(here: &str, run: impl FnOnce() -> std::io::Result<()>) -> std::io::R
     }
     run()?;
     STEPS.with_borrow_mut(|steps| steps.push(here.into()));
+    if let Some((_, what)) = MEANWHILE.with_borrow_mut(|one| one.take_if(|(at, _)| *at == here)) {
+        what();
+    }
     cut(here);
     match FAIL.get() {
         Some((point, code)) if point == here => Err(std::io::Error::from_raw_os_error(code)),
@@ -794,4 +803,18 @@ fn the_real_keyring_keeps_a_key() {
     let entry = vault.lid.header.entry();
     vault.rekey(Key::Given(&GIVEN)).unwrap();
     assert!(System.get(&entry).unwrap().is_none());
+}
+
+/// The name of the file may come from a rename that was never made durable. After `Reopen`, the old
+/// key is let go once the vault has opened again.
+#[test]
+fn an_opening_makes_the_name_durable() {
+    let (root, vault) = given();
+    drop(vault);
+    steps();
+    drop(open(&root, Key::Given(&GIVEN), Fake::new()).unwrap());
+    assert_eq!(steps(), ["held"]);
+    fail(Some(("held", 5)));
+    assert!(matches!(open(&root, Key::Given(&GIVEN), Fake::new()), Err(Error::Io(_))));
+    fail(None);
 }

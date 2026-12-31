@@ -160,7 +160,10 @@ impl State {
     }
     fn store(&mut self, changes: &[Change]) -> Result<(), Error> {
         self.dir.check()?;
-        self.dir.holds(&self.log.file, self.log.len())?;
+        // Nothing to store: the byte that says `torn` stays.
+        if changes.is_empty() {
+            return Ok(());
+        }
         let mut sizes = self.sizes.clone();
         for (key, piece) in changes {
             match piece {
@@ -205,6 +208,8 @@ impl State {
         }
     }
     fn append(&mut self, block: &[u8]) -> Result<(), Error> {
+        // Only now: a new file that found no room can have taken a while.
+        self.dir.holds(&self.log.file, self.log.len())?;
         self.dir.uncertain = true;
         let Log { file, end, .. } = &self.log;
         if let Err(e) = step("appended", || file.write_all_at(block, *end)) {

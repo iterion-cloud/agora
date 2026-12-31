@@ -124,15 +124,22 @@ pub fn found(
     own: &PersonDevice,
     recovery: &Code,
 ) -> Result<[Append; 2], directory::Error> {
-    let mut ledger = Ledger::new(organisation.0.key.fingerprint(), log.clone());
-    let first = ledger.start(&AwsLc, &own.id, organisation, vec![])?;
-    let Append { request, kind, cites, payload } = first.clone();
-    let number = EntryNumber::try_from(1).expect("a number from 1");
-    let (time, device) = (Number::default(), own.id.clone());
-    ledger.read(&Entry { number, time, device, request, kind, cites, payload }, &AwsLc)?;
+    let empty = Ledger::new(organisation.0.key.fingerprint(), log.clone());
+    let first = empty.start(&AwsLc, &own.id, organisation, vec![])?;
+    let ledger = opened(empty, &own.id, &first)?;
     let second = ledger.enrol(&AwsLc, &own.id, organisation, person, own, recovery)?;
     // Nobody knows yet where the first one will stand. No signature covers what a line cites.
+    let cites = first.cites;
     Ok([first, Append { cites, ..second }])
+}
+
+/// This empty directory, once it has this first line. An error when the line opens another one.
+fn opened(mut empty: Ledger, by: &DeviceId, first: &Append) -> Result<Ledger, directory::Error> {
+    let Append { request, kind, cites, payload } = first.clone();
+    let number = EntryNumber::try_from(1).expect("a number from 1");
+    let (time, device) = (Number::default(), by.clone());
+    empty.read(&Entry { number, time, device, request, kind, cites, payload }, &AwsLc)?;
+    Ok(empty)
 }
 
 /// One step of a gesture, for the screen.
@@ -164,7 +171,8 @@ pub enum State {
 pub enum Next<W> {
     /// All is done, and the gesture left the notebook.
     Done,
-    /// Show the text again: it changed, or ten minutes went by.
+    /// Show the text again: it changed, ten minutes went by, or the person asked for a stop. Then
+    /// the text may be the same: `Gesture::was_stopped` tells it.
     Confirm,
     /// The session is closed.
     Unlock,
@@ -179,7 +187,7 @@ pub enum Next<W> {
 /// Those who are not in a channel yet, each with what is missing.
 pub type Missing<W> = Vec<(DeviceId, Next<W>)>;
 
-/// What a gesture needs from elsewhere. Every call may come again after a stop. `Err` says what is
+/// What a gesture needs from elsewhere. Every call may come again after a cut. `Err` says what is
 /// missing. **No call waits for the network**: it starts the work, and answers `Later`.
 pub trait World {
     /// Why something is refused, in the words of the screen.
@@ -192,14 +200,16 @@ pub trait World {
     ///   effect, or a stop. A second stop changes it too. Until one of them comes, it is the same
     ///   as before the agent had a home.
     /// - For `Found`, it says when the directory holds anything else than this organisation:
-    ///   someone else was here, or an older sheet was.
+    ///   someone else was here, or an older sheet was. It goes on saying so, even when a server of
+    ///   the relay that is behind hides it again.
     fn text(&self, goal: &Goal, lang: &Lang) -> String;
     /// The public keys of the machine of the agent of that name: the same ones each time, until the
     /// directory has revoked them, and new ones then. The token is there too, for the account that
     /// is expected. See `docs/setup.md` for the order.
     fn machine(&self, name: &Nickname) -> Result<Deposit, Next<Self::Why>>;
     /// The directory, as `enrol::follow` or `enrol::post` read it last. The mark and the lines that
-    /// counted are kept there, not in the notebook.
+    /// counted are kept there, not in the notebook. For `Found`, it is the one of the organisation
+    /// that its lines open: an older sheet has another one.
     fn directory(&self) -> Result<Ledger, Next<Self::Why>>;
     /// Sends this line by `enrol::post`, and answers the directory that has it.
     fn post(&self, line: &Append) -> Result<Ledger, Next<Self::Why>>;
@@ -353,6 +363,14 @@ impl Gesture {
 
     pub fn lang(&self) -> &Lang {
         &self.lang
+    }
+
+    /// The person asked for a stop since they confirmed: for this agent, for every agent, or for
+    /// one that may be this one. The text may be the same, word for word: say so with it, and that
+    /// to confirm starts the agent. **This does not say that the agent is stopped**: the program
+    /// may have ended before it sent the stop.
+    pub fn was_stopped(&self) -> bool {
+        self.shown.is_none()
     }
 
     pub fn steps(&self) -> Vec<(Step, State)> {
@@ -559,10 +577,11 @@ impl<S: Shelf> Notebook<S> {
     /// Has the person confirm again all that is under way for this agent, or for every agent. Until
     /// then `go` sends nothing for it, whatever its step. What was shown before counts for nothing.
     ///
-    /// **Call it before a stop is sent.** After a cut between the two, the person confirms for
-    /// nothing. The other way round, an agent that is being added would start after the stop: it
-    /// has no home yet, so nothing else keeps a trace of it. When this fails, stop all the same,
-    /// and call it again once the notebook is opened again.
+    /// **Call it before a stop is sent**, and then read which homes there are. After a cut between
+    /// the two, no stop has left: the person has to stop again. The other way round, an agent that
+    /// is being added would start after the stop: it has no home yet, so nothing else keeps a trace
+    /// of it. When this fails, stop all the same, and call it again once the notebook is opened
+    /// again, before any `go`.
     pub fn ask_again(&mut self, agent: Option<&AgentId>) -> Result<(), Error> {
         self.round = named(self.round.as_str().as_bytes(), "round");
         let mut is_under_way = false;
@@ -721,13 +740,18 @@ impl<S: Shelf> Notebook<S> {
                     read => read.ok(),
                 };
                 // Both lines were signed before the click: nothing else compares the text. Once the
-                // first one has left, nothing comes between them.
+                // first one has its answer, nothing comes between them.
                 if rank == 0 && world.text(&gesture.goal, &gesture.lang) != gesture.text {
                     return Err(Next::Confirm.into());
                 }
                 // A gesture that was forgotten left the first line there, and nobody in. Any
-                // member can write there what counts for nothing.
-                let nobody_in = |l: &Ledger| l.settled() && l.checkpoint().lines.get() == 0;
+                // member can write there what counts for nothing. An older sheet opened another
+                // organisation.
+                let nobody_in = |l: &Ledger| {
+                    let empty = Ledger::new(*l.organisation(), l.log().clone());
+                    let is_open = l.settled() && l.checkpoint().lines.get() == 0;
+                    is_open && opened(empty, &self.me, &lines[0]).is_ok()
+                };
                 if rank > 0 || !ledger.as_ref().is_some_and(nobody_in) {
                     world.post(&lines[rank])?;
                 }

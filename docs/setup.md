@@ -63,7 +63,7 @@ One file for each device, beside its vault. A program reads it first, since the 
 
 1. It checks that the relay names this log as its directory (`Moved`).
 2. It reads the directory from its first line, each part twice, and checks that it goes on from the mark: the position in this log, the number of lines that counted and their digest (`Less`, `Another`).
-3. When the line is there and counts, it answers the directory, **whoever posted the line**: after a restore, another device posts it again. **It counted, and may have been undone since**: before a screen says that someone is in, look for their device in the directory that comes with the answer. When the line counts for nothing, the answer is `Worthless`, with the reason of the reader.
+3. When the line is there and counts, it answers the directory, **whoever posted the line**: after a restore, another device posts it again. **It counted, and may have been undone since**: before a screen says that someone is in, look for their device in the directory that comes with the answer. When the line counts for nothing, the answer is `Worthless`, with the reason of the reader. A [blank line](client.md#a-line-that-is-not-there) never counts: for that one, `post` answers the directory as soon as the line is there.
 4. Otherwise it checks that the line was signed for this directory (`Elsewhere`, or `Unsettled` during a restore), sends it, and reads up to the number that the relay gave.
 
 `enrol::follow` only reads. It answers `Stranger` when the log holds something and no first line of this organisation. The holder of the key can still open theirs there: sign the first line on `Ledger::new`, and `post` it.
@@ -179,7 +179,7 @@ A gesture of a person takes several steps: something is signed, sent, and answer
 | `Channel` | The log; its policy; each device comes in |
 | `Settings` | Another configuration for an agent that has its home |
 
-**For each step, the notebook does the same**: it signs if there is something to sign, writes that on the disk, sends it through `World`, and writes the answer. After a stop, `go` sends the same bytes again, with the same request. Someone else gives `World`: the relay, the daemon and the server that gives the tokens. Its rules are on the trait. Two of them hold for every call: **it can come again**, and answers yes when the thing is so already; **it never waits for the network**, but starts the work and answers `Later`, since `go` holds the whole notebook meanwhile.
+**For each step, the notebook does the same**: it signs if there is something to sign, writes that on the disk, sends it through `World`, and writes the answer. After a cut, `go` sends the same bytes again, with the same request. Someone else gives `World`: the relay, the daemon and the server that gives the tokens. Its rules are on the trait. Two of them hold for every call: **it can come again**, and answers yes when the thing is so already; **it never waits for the network**, but starts the work and answers `Later`, since `go` holds the whole notebook meanwhile.
 
 ### Where it is kept
 
@@ -193,7 +193,7 @@ A gesture of a person takes several steps: something is signed, sent, and answer
 ### What the person confirms
 
 1. Make the `Goal` and show its text. `World::text` gives the same text for the same goal and the same language, as long as the names, the rules and the agent are the same. **For an agent that has its home, it says the last settings that took effect or the last stop, and when.** The text is all that the notebook compares: without that, an agent that was stopped from elsewhere after the click would start again. **A gesture keeps its language**: the text that is shown again is in that one. The language is a short word of the page, such as `fr`, and means nothing here.
-2. Give `Notebook::digest`, over the goal and that text, to `begin`, with the time when this program showed the text. **Compute the digest when the text is shown**, not when the button is pressed: a text that changed in between is then `Changed`. **Keep both in the program**: the browser gives the digest back, and never the time.
+2. Give `Notebook::digest`, over the goal and that text, to `begin`, with the time when this program showed the text. **Compute the digest when the text is shown**, not when the button is pressed: a text that changed in between is then `Changed`. **Keep both in the program**: the browser gives the digest back, and never the time. The digest counts for the `Notebook` that gave it, until a stop: a page that opens the notebook again between the text and the click always answers `Changed`.
 3. Call `go`, and do what it answers.
 
 **What is confirmed outside the notebook has a digest of the same kind**: one signature and one sending, such as the approval of a draft. `notebook::shown` takes the bytes that say what it is, and the text. Make these bytes with [`Fields`](relay.md) and a name of their own, so that none is ever taken for a `Goal`.
@@ -201,7 +201,7 @@ A gesture of a person takes several steps: something is signed, sent, and answer
 | `Next` | What to do |
 |---|---|
 | `Done` | All is done. The gesture is no longer in the notebook |
-| `Confirm` | Show the text again, then `confirm` |
+| `Confirm` | Show the text again, then `confirm`. When `Gesture::was_stopped`, [say so with it](#when-the-person-stops-an-agent) |
 | `Unlock` | Ask to open the session, and give its device to `go` |
 | `Approve` | The owner approves the machine at the server that gives the tokens |
 | `Start(device)` | Start Agora on that device |
@@ -216,16 +216,18 @@ A gesture of a person takes several steps: something is signed, sent, and answer
 
 **The page calls `ask_again` first, for that agent or for all of them, and only then sends the stops.** Each gesture for it then answers `Confirm`, whatever its step, and sends nothing until the person confirms again. What was shown before counts for nothing either: a stop does not wait for its turn, so it may overtake a click.
 
-- **The order matters.** After a cut between the two, the person confirms once for nothing. The other way round, an agent that is being added would start after the stop: it has no home yet, so the stop is written nowhere else.
-- **When `ask_again` fails, stop all the same.** It holds for this `Notebook`, and the disk may not have it: call it again once the vault is open again.
+- **The order matters.** With the stops first, an agent that is being added could start after them: it has no home yet, so the stop is written nowhere else. Read which homes there are after `ask_again` too: one may have opened meanwhile.
+- **The text that is shown again may be the same, word for word.** `Gesture::was_stopped` says why: the person asked for a stop since they confirmed. Say it with the text, and that to confirm starts the agent. **Do not say that this agent is stopped**: the stop may be for another one, when the notebook does not know yet which agent the gesture adds, or may never have left.
+- **After a cut between the two, nothing is stopped.** The agents that ran still run, and settings that had left may still start one. Say that the stop is done only once the stops are written: before that, the person has to stop again.
+- **When `ask_again` fails, stop all the same.** It holds for this `Notebook`, and the disk may not have it: call it again once the vault is open again, before any `go`.
 - **What had left already may still arrive.** The order of [the home](home.md#what-the-agent-follows) decides then: settings that were signed before the stop do not start the agent after it.
-- **A stop from elsewhere goes by the home**, so by the text: another device, or `agora stop` on the machine of the agent. When the agent has no home yet, its machine writes the stop in the home as soon as it is let in. Before that machine has its token, `agora stop` does not know this agent: the person still has to approve it at the server.
+- **A stop from elsewhere goes by the home**, so by the text: another device, or `agora stop` on the machine of the agent. When the agent has no home yet, its machine writes the stop in the home as soon as it is let in, and **a stop from another device does not reach it**. Before that machine has its token, `agora stop` does not know this agent: the person still has to approve it at the server.
 
 ### Each gesture
 
-- **Before `Found`, call `follow`.** After `Stranger`, someone else was here first: the text says so, and asks whether it is a colleague. The notebook goes on all the same, since any member can write first in an empty directory. When they come after the click and before the first line leaves, it asks again.
+- **Before `Found`, call `follow`.** After `Stranger`, someone else was here first: the text says so, and asks whether it is a colleague. The notebook goes on all the same, since any member can write first in an empty directory. When they come after the click, it asks again, also when the first line has left and its answer is not there yet. Once that answer is there, the second line follows, and nothing comes between them.
 - **`Found` loses the key of the organisation at once.** `notebook::found` signs both lines together, then the page drops the key. So before `begin`, in this order: **the keys of the device are in the vault of the page, and both codes were typed again from the paper.** Otherwise the lines name keys that nobody has. The notebook cannot check it. When only the first line was sent, the same paper can begin again, whatever others wrote there meanwhile. So can an older sheet, which opens an organisation of its own: the text says that the directory holds something else.
-- **`Agent` asks `World::machine` for the public keys of the machine.** That call stores the keys of the machine first, then asks for the approval, then stores the device that the server gave with its token. After a stop it goes on with these keys and that device: [`Device::Known`](transport.md) asks for the same one again. **The server names a new device in the answer that brings the token.** A stop before that answer is stored leaves a device that nobody holds: the next try makes another one, and the owner revokes the first at the server. It is in no directory and no channel.
+- **`Agent` asks `World::machine` for the public keys of the machine.** That call stores the keys of the machine first, then asks for the approval, then stores the device that the server gave with its token. After a cut it goes on with these keys and that device: [`Device::Known`](transport.md) asks for the same one again. **The server names a new device in the answer that brings the token.** A cut before that answer is stored leaves a device that nobody holds: the next try makes another one, and the owner revokes the first at the server. It is in no directory and no channel.
 - **The name of an agent on this machine leads to one device**, so to one agent, and to one home: the request for the log of the home comes from the identifier of the agent. To add an agent under a name that serves already changes the settings of that one. Once the directory has revoked it, the same name leads to a new device, with new keys.
 - **A configuration may come too late**, for `Agent` and for `Settings`: a device, a stop or other settings came in the home after what the owner had read. It never counts then. When the text is still the same, the notebook signs the same file again, as another request; otherwise it answers `Confirm`.
 - **A file that no message can hold does not begin** (`Configuration`): above 42 KB or so, less than [what the format allows](config.md).

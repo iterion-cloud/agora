@@ -29,7 +29,7 @@ impl Dir {
             TryLockError::Error(e) => e.into(),
         })?;
         // The file may come from a rename that was never made durable.
-        lock.sync_all()?;
+        durable("held", &lock, false)?;
         let place = (meta.dev(), meta.ino());
         let dir = Self { root, name, lock, place, empty: false, uncertain: false };
         dir.discard()?;

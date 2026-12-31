@@ -1024,6 +1024,7 @@ fn what_is_not_signed_is_confirmed_again() {
     // The clock went forward, during a sleep too, or back.
     assert_eq!(town.go(&mut book, &id, 1001 + GESTURE), Next::Confirm);
     assert_eq!(town.go(&mut book, &id, 999), Next::Confirm);
+    assert!(!book.gestures()[0].was_stopped(), "only time went by");
     // Someone changed what the text says.
     *town.text.borrow_mut() = "Alice adds scout, who writes everywhere".into();
     assert_eq!(town.go(&mut book, &id, 1000), Next::Confirm);
@@ -1118,6 +1119,10 @@ fn whoever_can_still_come_in_is_told_first() {
         let id = town.begin(&mut book, &channel(&guests), 0).unwrap();
         assert_eq!(town.go(&mut book, &id, 0), Next::Start(guests[away].clone()));
         town.away.borrow_mut().clear();
+        // It runs now, and is on its way.
+        town.waits.borrow_mut().insert(guests[away].clone());
+        assert_eq!(town.go(&mut book, &id, 0), Next::Later);
+        town.waits.borrow_mut().clear();
         assert_eq!(town.go(&mut book, &id, 0), Next::Refused(Why("revoked".into())));
         let steps = book.gestures()[0].steps();
         let states = [revoked, away].map(|guest| steps[guest + 2].1);
@@ -1661,6 +1666,7 @@ fn a_stop_asks_again_whatever_the_step() {
         assert_eq!(town.go(&mut book, &id, 0), Next::Confirm, "{left}");
         let mut book = town.book();
         assert_eq!(town.go(&mut book, &id, 0), Next::Confirm, "{left}, opened again");
+        assert!(book.gestures()[0].was_stopped(), "{left}");
         assert_eq!((sent(), &*town.disk.file.borrow()), (before, &file), "{left}");
         // Even when the settings took effect before the stop, and even when the notebook has the
         // answer: the program ended before it let go of the gesture.
@@ -1868,6 +1874,29 @@ fn a_directory_that_is_open_is_not_opened_again() {
     let next = town.go(&mut book, &id, 0);
     assert_eq!(next, Next::Refused(Why("the line counts for nothing: taken".into())));
     assert_eq!(book.gestures()[0].steps()[0].1, State::Asked);
+}
+
+/// Nobody knows where the first line will stand, and a line that cites another directory is refused.
+#[test]
+fn the_two_first_lines_cite_the_empty_directory() {
+    let town = Town::empty();
+    let start = town.ledger.borrow().position();
+    assert_eq!(town.lines().map(|line| line.cites), [start; 2]);
+}
+
+/// The person typed a first sheet, whose first line left, then takes another one. A `World` that
+/// still follows the first one shows a directory that is open, with nobody in: not this one.
+#[test]
+fn the_first_line_of_another_sheet_is_not_taken_for_this_one() {
+    let town = Town::empty();
+    town.enter(&town.lines()[0]).unwrap();
+    let organisation = Organisation(Pair::generate(&AwsLc).unwrap());
+    let log = town.ledger.borrow().log().clone();
+    let lines = found(&log, &organisation, &town.alice_id, &town.alice, &code()).unwrap();
+    let mut book = town.book();
+    let id = town.begin(&mut book, &Goal::Found { lines }, 0).unwrap();
+    assert!(matches!(town.go(&mut book, &id, 0), Next::Refused(_)));
+    assert_eq!(book.gestures()[0].steps()[0].1, State::Asked, "it was never sent");
 }
 
 /// The lines are signed before the click. A colleague who comes meanwhile is told before they leave.
