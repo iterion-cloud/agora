@@ -183,7 +183,10 @@ The caller of `Daemon::open` gives:
   call that is refused at once writes nothing. After that, a text that a limit holds waits, `queued`,
   until the limit changes or an hour has passed.
 - **Nothing leaves before the home is read to its end**, then each channel that the project of the
-  session has read. After a start, every channel has to be read again, one that was paused included.
+  session has read. After a start, every channel has to be read again. One that is paused is not read,
+  however long that lasts: what draws on it waits, and the owner is told why.
+- **The home waits for no other channel.** So an agent can always tell its owner what stops it, and the
+  owner can answer a draft before the text may leave.
 - **A channel whose keeper said nothing for three minutes counts as not read**, by the clock of the
   machine and in both directions: it slept, or this keeper is gone. What needs this channel waits
   until it is read to its end.
@@ -194,9 +197,9 @@ The caller of `Daemon::open` gives:
 - **The keeper waits as long as nobody knows whether a note in hand may leave**: until the home, and
   the channels that its project read, are read to their end. Until then nothing leaves for this channel,
   not even a change of its group. Without a note in hand, the keeper never waits. It asks once more for
-  each note just before it sends it. When the home is
-  paused or over, the notes come back at once: their texts wait here, and each is encrypted once more
-  when the home is read.
+  each note just before it sends it. When the home, or a channel that they draw on, is
+  paused, the notes come back at once, and so they do when the home is over: their texts wait here, and
+  each is encrypted once more when that channel is read.
 - **A text is judged with what its project had read when it was written.** What is read later asks
   nothing about it, but the class of a channel counts as it is now. An introduction is judged with
   what the project had read when it was encrypted, since a session can say a new role at any time.

@@ -552,17 +552,21 @@ impl Story {
         if let Err(e) = self.may_leave(c, &message) {
             panic!("{e}: {why}");
         }
-        if let Some(text) = self.pages.texts.get(&message.text) {
-            let read = self.pages.had.iter().take(text.knew);
-            for (_, source, ..) in read.filter(|(project, ..)| *project == text.project) {
-                let is_read = self.pages.fresh.contains(source);
+        // The home waits for no other channel.
+        if let Some(text) = self.pages.texts.get(&message.text).filter(|_| c != HOME) {
+            for source in self.drawn(text) {
+                let is_read =
+                    self.pages.fresh.contains(&source) && !self.pages.paused.contains(&source);
                 // Nobody can read one that this device is out of, or that it just came back in.
-                let is_known = is_read
-                    || !self.pages.open.contains(source)
-                    || self.pages.paused.contains(source);
-                assert!(is_known, "{} is not read: {why}", NAMES[*source]);
+                let is_known = is_read || !self.pages.open.contains(&source);
+                assert!(is_known, "{} is not read: {why}", NAMES[source]);
             }
         }
+    }
+    /// The channels that this text can draw on.
+    fn drawn(&self, text: &Text) -> impl Iterator<Item = usize> {
+        let read = self.pages.had.iter().take(text.knew);
+        read.filter(move |(project, ..)| *project == text.project).map(|(_, source, ..)| *source)
     }
 
     /// The book takes a note back: it has to be encrypted again, if it ever leaves.
@@ -587,8 +591,10 @@ impl Story {
         let gave = gave.filter(|((of, one), at)| *of == c && self.is_recent(c, one, **at));
         let is_full =
             self.pages.wants.is_some_and(|wants| recent.count() + gave.count() > wants.per_hour);
+        let is_paused = |one: usize| self.pages.paused.contains(&one);
         let may_not = self.may_leave(c, &message).is_err()
-            || self.pages.paused.contains(&HOME)
+            || is_paused(HOME)
+            || self.drawn(text).any(is_paused)
             || is_full
             || self.pages.untold.contains(&(c, session))
             || self.world.logs[c].messages().iter().any(is_there);

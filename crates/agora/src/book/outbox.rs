@@ -179,28 +179,37 @@ impl Book {
         &self.projects.get(reading).sources
     }
 
-    /// What this text can draw on is up to date, as far as it can be.
-    fn is_read(&self, reading: Option<u64>) -> bool {
-        let is_away = |log: &LogId| {
-            self.channels.get(log).is_some_and(|channel| channel.stands == Stands::Away)
-        };
-        !self.projects.get(reading).channels.iter().any(is_away)
+    /// Whether what this text can draw on is up to date, as far as it can be. Nothing when nobody
+    /// knows yet. Nobody will read soon a channel that is paused.
+    fn is_read(&self, reading: Option<u64>) -> Option<bool> {
+        let mut is_read = Some(true);
+        for log in &self.projects.get(reading).channels {
+            match self.channels.get(log).map(|channel| channel.stands) {
+                Some(Stands::Paused) => return Some(false),
+                Some(Stands::Away) => is_read = None,
+                _ => {}
+            }
+        }
+        is_read
     }
 
     /// The same, and the home too.
     pub(super) fn is_current(&self, reading: Option<u64>) -> bool {
         self.home().is_some_and(|(_, home, _)| home.stands == Stands::Follows)
-            && self.is_read(reading)
+            && self.is_read(reading) == Some(true)
     }
 
-    /// Whether anything that draws on this may leave now. Nothing when nobody knows yet. Nobody
-    /// will read soon a home that is paused or over.
-    fn is_ready(&self, reading: Option<u64>) -> Option<bool> {
-        let Some((_, home, house)) = self.home() else { return Some(false) };
-        match home.stands {
+    /// Whether anything that draws on this may leave now for this channel. Nothing when nobody
+    /// knows yet. Nobody will read soon a home that is paused or over. The home waits for no other
+    /// channel: its owner reads it, whatever a text draws on.
+    fn is_ready(&self, log: &LogId, reading: Option<u64>) -> Option<bool> {
+        let Some((home, channel, house)) = self.home() else { return Some(false) };
+        match channel.stands {
             Stands::Away => None,
-            Stands::Follows if !house.is_stopped() => self.is_read(reading).then_some(true),
-            _ => Some(false),
+            Stands::Follows if house.is_stopped() => Some(false),
+            Stands::Follows if home == log => Some(true),
+            Stands::Follows => self.is_read(reading),
+            Stands::Paused | Stands::Over => Some(false),
         }
     }
 
@@ -332,7 +341,8 @@ impl Book {
         let channel = self.channel(log)?;
         let was = std::mem::replace(&mut channel.stands, Stands::Follows);
         if was != Stands::Follows {
-            channel.why = None;
+            // A warning is still true, and its keeper says it once.
+            channel.why.take_if(|_| was == Stands::Paused);
             self.stirred.extend(self.channels.keys().filter(|one| *one != log).cloned());
         }
         self.reconcile(log, waiting, given)?;
@@ -426,7 +436,7 @@ impl Book {
                 let Content::Introduction(who) = &message.content else {
                     unreachable!("it carries an introduction")
                 };
-                if !self.is_ready(*reading)? || !self.lets_write(log) {
+                if !self.is_ready(log, *reading)? || !self.lets_write(log) {
                     return Some(false);
                 }
                 let Ok(limits) = self.rules(given).limits(log, folder) else {
@@ -463,7 +473,9 @@ impl Book {
         match &message.content {
             Content::Draft(asks) => {
                 let is_its = matches!(&item.stage, Stage::Asks { id, .. } if *id == message.id);
-                let now = self.question(n, item, given)?;
+                // As long as a channel cannot be read, its question is the last one that was known.
+                // Once its owner approves it, the text is judged again.
+                let Some(now) = self.question(n, item, given) else { return Some(is_its) };
                 Some(is_its && now.is_some_and(|(body, _)| body == *asks))
             }
             _ => match self.weighs(n, item, true, given) {
@@ -543,7 +555,7 @@ impl Book {
 
     /// The message of this text, and whether it may leave now.
     fn weighs(&self, n: u64, item: &Item, is_placed: bool, given: &Given) -> Found {
-        match self.is_ready(item.reading) {
+        match self.is_ready(&item.place.channel, item.reading) {
             None => return Found::Unknown,
             Some(false) => return Found::Held,
             Some(true) => {}
@@ -783,7 +795,7 @@ impl Book {
         if known.is_some_and(|said| same(said) || whole == bare) {
             return None;
         }
-        if !self.is_read(reading) {
+        if self.is_ready(&place.channel, reading) != Some(true) {
             return known.is_none().then_some(Leaves::Stays);
         }
         let who = match may(&whole) {

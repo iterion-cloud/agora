@@ -1117,6 +1117,64 @@ fn a_channel_that_was_paused_is_read_again_after_a_start() {
     );
 }
 
+/// The vault stopped for a reason of its own, and became restricted while nobody read it. One text that
+/// draws on it is in hand.
+#[test]
+fn what_draws_on_a_channel_that_is_paused_waits() {
+    let mut world = World::running(asks_about_an_audience());
+    let [a, b] = ["a", "b"].map(|name| world.join(name, &format!("/work/{name}")));
+    world.change(VAULT, |line| line.policy.class = Class::Internal);
+    let at = world.note(VAULT, "a plan");
+    world.enters(ROOM, GUEST);
+    world.settle();
+    world.read(&a, &format!("vault#{at}")).unwrap();
+    let n = world.send(&a, ROOM, "about the plan").unwrap();
+    holds(&mut world, ROOM);
+    let log = world.logs[VAULT].id.clone();
+    let paused = Standing::Paused(words("update this program"));
+    world.act(|book, given| book.stands(&log, &paused, given)).unwrap();
+    world.keepers[VAULT].is_paused = true;
+    world.change(VAULT, |line| line.policy.class = Class::Restricted);
+    // Another project goes on in this room, and this one can tell its owner.
+    world.send(&b, ROOM, "beside").unwrap();
+    world.send(&a, HOME, "what do I do?").unwrap();
+    world.settle();
+    assert_eq!(world.texts(ROOM), ["beside"]);
+    assert_eq!(world.texts(HOME), ["what do I do?"]);
+    assert_eq!(followed(&world, "vault").why, Some(words("update this program")));
+    let keeper = &mut world.keepers[VAULT];
+    (keeper.is_paused, keeper.stirred) = (false, true);
+    world.settle();
+    assert!(is_held(&world.outcome(&a, n)));
+    assert_eq!(followed(&world, "vault").why, None);
+}
+
+/// The vault does not answer any more. A draft about it is in hand, and two sessions have something to
+/// tell their owner: the one that read it, and another.
+#[test]
+fn the_home_waits_for_no_other_channel() {
+    let mut world = World::running(asks_about_an_audience());
+    let [a, b] = ["a", "b"].map(|name| world.join(name, &format!("/work/{name}")));
+    world.note(VAULT, "a secret plan");
+    world.enters(ROOM, GUEST);
+    world.settle();
+    world.read(&a, "vault#2").unwrap();
+    let n = world.send(&a, ROOM, "about the plan").unwrap();
+    holds(&mut world, HOME);
+    let log = world.logs[VAULT].id.clone();
+    world.act(|book, given| book.stands(&log, &Standing::Away, given)).unwrap();
+    world.keepers[VAULT].is_paused = true;
+    for (one, text) in [(&a, "the vault is gone"), (&b, "the build is red")] {
+        world.send(one, HOME, text).unwrap();
+    }
+    world.settle();
+    assert_eq!(world.texts(HOME), ["about the plan", "the vault is gone", "the build is red"]);
+    // The owner can answer already. The text itself waits for the vault.
+    approves(&mut world, 0, Scope::Once);
+    world.settle();
+    assert!(is_queued(&world.outcome(&a, n)) && world.texts(ROOM).is_empty());
+}
+
 #[test]
 fn a_warning_holds_nothing() {
     let mut world = World::running(free());
@@ -1128,6 +1186,14 @@ fn a_warning_holds_nothing() {
     world.settle();
     let room = followed(&world, "room");
     assert_eq!((room.stands, world.texts(ROOM).len()), (Stands::Follows, 1));
+    assert_eq!(room.why, Some(words("a member goes on with an old device")));
+    // The machine slept. Its keeper slept too, and has nothing new to say of it.
+    world.book.silent(|one| *one == log);
+    assert_eq!(followed(&world, "room").stands, Stands::Away);
+    world.keepers[ROOM].stirred = true;
+    world.settle();
+    let room = followed(&world, "room");
+    assert_eq!(room.stands, Stands::Follows);
     assert_eq!(room.why, Some(words("a member goes on with an old device")));
     world.act(|book, given| book.stands(&log, &Standing::Follows, given)).unwrap();
     assert_eq!(followed(&world, "room").why, None);
