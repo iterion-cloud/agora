@@ -148,6 +148,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "agora-setup"
+version = "0.0.0"
+dependencies = [
+ "agora-awslc",
+ "agora-client",
+ "agora-conformance",
+ "agora-contract",
+ "agora-core",
+ "nix",
+ "openmls_traits",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "zeroize",
+]
+
+[[package]]
 name = "agora-transport"
 version = "0.0.0"
 dependencies = [

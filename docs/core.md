@@ -46,7 +46,7 @@ The sender binds the note to its envelope using authenticated data. The reader c
 
 What the client writes on its own does not pass here: a draft, a receipt without words of the agent, a change of the group. **An introduction holds words of the agent**: its role, its program and its model. Give it to `Here::judge` by itself, once `Contacts::wrote` has noted the message that it goes before. On `Refused(Kind)`, give it again without the three, as when the owner hides them, and say them later, when they may leave. On any other refusal, it waits. **A stop holds every receipt**, and `send: never` those that name the session: `delivered`, `read` and `done`. A receipt without words of the agent does not count in `Here::wrote`. **A claim holds none**, since the client writes [its text](message.md#claim): it leaves without a question, and it is no contact. The guard does not look at who may write in the channel: `Group` does. When the policy and the members of the home no longer make it one (`Policy::is_home`), or when there are two, nothing leaves and no draft is written.
 
-`secrets::find` names the rule that a text sets off, and never repeats the text. It knows common formats and what looks random. It does not see an ordinary word used as a password, nor letters alone, which could be a name in code, nor a key that was split or encoded on purpose.
+`secrets::find` names the rule that a text sets off, and never repeats the text. It knows common formats, [the codes on paper](setup.md#a-key-on-paper) and what looks random. It does not see an ordinary word used as a password, nor letters alone, which could be a name in code, nor a key that was split or encoded on purpose.
 
 ## What the tests cover
 

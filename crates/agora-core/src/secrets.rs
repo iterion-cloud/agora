@@ -54,7 +54,7 @@ const TOKENS: [(&str, &str); 22] = [
 ];
 
 /// Shapes that honest text has too.
-const CANDIDATES: [(&str, &str, Filter); 5] = [
+const CANDIDATES: [(&str, &str, Filter); 7] = [
     // `sk-` and 48 characters is also the name of a cache entry or of a branch.
     ("openai_legacy", r"sk-[A-Za-z0-9]{48}", |v| entropy(v) >= 4.5),
     (
@@ -85,6 +85,27 @@ const CANDIDATES: [(&str, &str, Filter); 5] = [
         |v| random(v) && !name(v),
     ),
     ("random", r"\b[A-Za-z0-9+/=_-]{32,}\b", |v| entropy(v) >= 4.5 && !digest(v) && !path(v)),
+    (
+        // A private key on paper, as `docs/setup.md` writes it or as people copy it. The code of
+        // a call has 8 groups and hides nothing.
+        "paper_code",
+        concat!(
+            r"(?:(?:[0-9A-Za-z]{4}(?:[\s-]|\xc2\xa0|\xe2\x80[\x90-\x95]){1,3}){13}[0-9A-Za-z]{4}",
+            r"|\b[0-9A-Z]{55,57}|\b[0-9a-z]{55,57})\b"
+        ),
+        paper,
+    ),
+    (
+        // The same with a sign or a group missing, or laid out another way: 13 groups hold the
+        // whole key, and a code that is refused is the one that people show.
+        "paper_code",
+        concat!(
+            r"(?:(?:[0-9A-Za-z?]{7,9}|[0-9A-Za-z?]{3,5})",
+            r"(?:[\s>|,.*_`-]|\xc2\xa0|\xe2\x80[\x80-\x95\xaf]|\xe2\x88\x92){1,8}){8,}",
+            r"(?:[0-9A-Za-z?]{7,9}|[0-9A-Za-z?]{3,5})"
+        ),
+        damaged_paper,
+    ),
 ];
 
 static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
@@ -139,6 +160,38 @@ fn random(value: &[u8]) -> bool {
     let bits = entropy(value);
     let digit = value.iter().any(u8::is_ascii_digit);
     bits >= 3.5 || (digit && bits >= 0.88 * (value.len() as f64).log2())
+}
+
+/// Neither a digest in groups, whose letters stop at `f`, nor short words with a year among them.
+fn paper(value: &[u8]) -> bool {
+    let signs: Vec<u8> = value.iter().copied().filter(u8::is_ascii_alphanumeric).collect();
+    let digits = signs.iter().filter(|sign| sign.is_ascii_digit()).count();
+    digits > 4 && signs.iter().any(|sign| !sign.is_ascii_hexdigit()) && entropy(&signs) >= 3.8
+}
+
+/// 9 or 10 groups in a row, where the first, the last and half of all mix digits and letters, as
+/// three out of four do, and half have a letter that no digest has. One of them may be long, a dash
+/// is missing, and then it mixes both too: a word between two times does not. The shape takes `?`
+/// for a sign that nobody can read.
+fn damaged_paper(value: &[u8]) -> bool {
+    let groups = value.split(|b| !b.is_ascii_alphanumeric()).filter(|group| !group.is_empty());
+    let groups: Vec<_> = groups.collect();
+    let mixed = |group: &[u8]| {
+        group.iter().any(u8::is_ascii_digit) && group.iter().any(u8::is_ascii_alphabetic)
+    };
+    let strange = |group: &[u8]| group.iter().any(|sign| !sign.is_ascii_hexdigit());
+    let half = |run: &[&[u8]], is: &dyn Fn(&[u8]) -> bool| {
+        2 * run.iter().filter(|group| is(group)).count() >= run.len()
+    };
+    (9..=10).flat_map(|count| groups.windows(count)).any(|run| {
+        mixed(run[0])
+            && mixed(run[run.len() - 1])
+            && run.iter().filter(|group| group.len() > 5).count() < 2
+            && run.iter().all(|group| group.len() < 6 || mixed(group))
+            && half(run, &mixed)
+            && half(run, &strange)
+            && entropy(&run.concat()) >= 3.8
+    })
 }
 
 /// What code calls a secret, not the secret: `MyServiceName`, `settings.api_key`.

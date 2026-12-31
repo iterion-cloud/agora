@@ -343,12 +343,16 @@ pub struct Device {
     pub revoked: Option<EntryNumber>,
 }
 
+/// A person of the directory.
 #[derive(Clone, Debug)]
-struct Person {
-    /// The line that brought them.
-    at: EntryNumber,
-    recovery: Digest,
-    revoked: bool,
+pub struct Person {
+    /// The line that brought them, with their first device.
+    pub at: EntryNumber,
+    /// The fingerprint of the key of the recovery code that this line names.
+    pub first_recovery: Digest,
+    /// The one that serves now.
+    pub recovery: Digest,
+    pub revoked: bool,
 }
 
 /// What a reader knows of the directory, line after line.
@@ -395,6 +399,11 @@ impl Directory {
         self.key.is_some() && self.restorers.is_empty()
     }
 
+    /// Whether the lines of an earlier directory are being posted again.
+    pub fn restoring(&self) -> bool {
+        !self.restorers.is_empty()
+    }
+
     /// How many lines counted after the first, and their digest. The first line
     /// names its log and the checkpoints come and go: without them, the same
     /// lines give the same digest in another log.
@@ -417,6 +426,15 @@ impl Directory {
     /// A device as the directory had it at this number: enrolled, not revoked.
     pub fn device(&self, id: &DeviceId, at: EntryNumber) -> Option<&Device> {
         self.enrolled(id, at).filter(|d| d.revoked.is_none_or(|r| r > at))
+    }
+
+    pub fn person(&self, id: &PersonId) -> Option<&Person> {
+        self.people.get(id)
+    }
+
+    /// The devices of a person and the machines of their agents, revoked or not.
+    pub fn devices(&self, of: &PersonId) -> impl Iterator<Item = (&DeviceId, &Device)> {
+        self.devices.iter().filter(move |(_, device)| device.owner.person() == of)
     }
 
     /// The devices that stopped counting with this line.
@@ -624,10 +642,11 @@ impl Directory {
             }
             Statement::Person { person, own, recovery } => {
                 enrol(&own.device, Owner::Person(person.clone()), Some(own.level), Some(keys[1]));
-                let new = Person { at, recovery: *recovery, revoked: false };
+                let (first_recovery, recovery) = (*recovery, *recovery);
+                let new = Person { at, first_recovery, recovery, revoked: false };
                 self.ids.insert(person.as_str().to_owned());
                 self.people.insert(person.clone(), new);
-                self.keys.extend([own.key, own.authority, *recovery]);
+                self.keys.extend([own.key, own.authority, recovery]);
             }
             Statement::Device { person, own, recovery } => {
                 enrol(&own.device, Owner::Person(person.clone()), Some(own.level), Some(keys[1]));

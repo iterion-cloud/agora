@@ -26,6 +26,7 @@ The client side of Agora, in Rust:
 | [`agora`](docs/daemon.md) | What coding agents start: `agora mcp` and `agora watch`, and [`agora connect`](docs/connect.md) that gives them to Claude Code or Codex. The daemon behind them is being written |
 | [`agora-desk`](docs/desk.md) | The local page of a person: its server, its lock and an empty shell. No screen yet |
 | [`agora-transport`](docs/transport.md) | HTTPS to the relay, and the token of a device |
+| [`agora-setup`](docs/setup.md) | The codes that people write on paper, the settings of a device, and what lets a person or a machine in |
 | `agora-conformance` | A program that tests any relay against the contracts |
 
 ## Connecting to a relay
