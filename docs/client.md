@@ -220,7 +220,7 @@ So the owner lets it pass only after a line of your own:
 2. Read the directory until that very line is there, as `holds` tells, and wait as long as it is not. The number that the relay gave you is only its word. Once the line is there, so is all that came before it.
 3. Call `consume` again, or `enter`. It may count the entry now, or answer `Directory(Another)`. Then `drop_blank`, and ask the owner again. **If it still answers `Directory(Ahead)`, the awaited line will never come**: nobody who goes by this directory counts the entry, and the owner can `skip` it.
 
-**The digest that an entry cites goes by every line so far, and the request of yours is drawn at random.** Nobody could foretell it, so nobody has a line ready that still fits after it. That is why it has to be your own, made after the entry came. It stays in the directory for good: one is enough for all the entries that you hold, in every channel.
+**The digest that an entry cites goes by every line so far, and the request of yours is drawn at random.** Nobody could foretell it, so nobody has a line ready that still fits after it. That is why it has to be your own, made after the entry came. **Each entry needs a line of its own**: everyone sees yours, so the author of the next entry could have a line ready that comes after it. When the relay refuses your line, do not go past the entry, and tell the owner why. A line stays in the directory for good.
 
 ## Limits
 
