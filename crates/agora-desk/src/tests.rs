@@ -29,6 +29,8 @@ struct Fake {
     came: Condvar,
     /// It answers at once that nothing came.
     hasty: AtomicBool,
+    /// It gives news again, under the mark that the page has.
+    stale: AtomicBool,
     /// A request `hold` may end.
     free: AtomicBool,
 }
@@ -66,7 +68,8 @@ impl Program for Fake {
             if hasty { Duration::ZERO } else { until.saturating_duration_since(Instant::now()) };
         let old = |n: &mut Option<(u64, _)>| n.as_ref().is_none_or(|(mark, _)| *mark <= after);
         let (news, _) = self.came.wait_timeout_while(news, left, old).unwrap();
-        Ok(news.clone().filter(|(mark, _)| *mark > after))
+        let news = news.clone().filter(|(mark, _)| *mark > after);
+        Ok(news.or_else(|| self.stale.load(SeqCst).then(|| (after, b"again".to_vec()))))
     }
 }
 
@@ -216,6 +219,8 @@ fn the_page_is_served_under_a_strict_policy() {
         ("/", "text/html; charset=utf-8", "<!doctype html>"),
         ("/page.css", "text/css; charset=utf-8", ":root"),
         ("/page.js", "text/javascript; charset=utf-8", "\"use strict\""),
+        ("/texts.js", "text/javascript; charset=utf-8", "\"use strict\""),
+        ("/screens.js", "text/javascript; charset=utf-8", "\"use strict\""),
     ] {
         let port = desk.port;
         let heard =
@@ -655,15 +660,18 @@ fn a_browser_that_leaves_gives_its_place_back() {
 
 #[test]
 fn a_program_that_does_not_wait_is_asked_twice_a_second() {
-    let desk = desk();
-    desk.fake.hasty.store(true, SeqCst);
-    let token = desk.unlock();
-    let start = Instant::now();
-    let waiting = desk.send(&desk.news(Some(&token), 0));
-    until("it is asked again", || desk.fake.waiting.load(SeqCst) >= 3);
-    assert!(start.elapsed() >= Duration::from_millis(900), "{:?}", start.elapsed());
-    *desk.fake.news.lock().unwrap() = Some((1, b"at last".to_vec()));
-    assert_eq!(hear(&waiting).unwrap().refusal(), (200, "at last"));
+    for stale in [false, true] {
+        let desk = desk();
+        desk.fake.hasty.store(true, SeqCst);
+        desk.fake.stale.store(stale, SeqCst);
+        let token = desk.unlock();
+        let start = Instant::now();
+        let waiting = desk.send(&desk.news(Some(&token), 3));
+        until("it is asked again", || desk.fake.waiting.load(SeqCst) >= 3);
+        assert!(start.elapsed() >= Duration::from_millis(900), "{:?}", start.elapsed());
+        *desk.fake.news.lock().unwrap() = Some((4, b"at last".to_vec()));
+        assert_eq!(hear(&waiting).unwrap().refusal(), (200, "at last"));
+    }
 }
 
 #[test]
