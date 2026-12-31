@@ -469,6 +469,8 @@ def message_cases():
     for how, n in (("zero", 0), ("null", None), ("in a text", "128")): yield f"draft that answers entry {how}", a, answering(n), "body"
     yield "draft that answers an entry above 2^53 - 1", a, answering(SAFE + 1), "malformed"
     yield "draft that answers an entry and no message", a, with_(DRAFT, body__answers=128), "body"
+    yield "draft of an answer, without a body", a, {**with_(DRAFT, body=drop), "reply_to": OTHER}, "body"
+    yield "draft of an answer, whose body is text", a, {**DRAFT, "body": "answers", "reply_to": OTHER}, "body"
     yield "draft by a person, that answers an entry and no message", p_, with_(DRAFT, session=drop, body__answers=128), "body"
     yield "unknown kind that looks like a draft", a, {**NOTE, "kind": "poll", "body": {"answers": 128}}, ok, None, with_(NOTE, kind="poll")
     yield "draft, a source given twice", a, with_(DRAFT, body__sources=[ID["log2"], ID["log"], ID["log2"]]), "body"
