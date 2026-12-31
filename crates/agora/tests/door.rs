@@ -8,21 +8,22 @@ mod common;
 mod crowd;
 #[path = "../../agora-client/tests/pair/mod.rs"]
 mod pair;
-use agora::up::vault_name;
-use agora_client::Client;
+use agora::{keeper::Decision, up::vault_name};
+use agora_client::{Client, Error};
 use agora_contract::{
     ids::{DeviceId, LogId},
     policy::Class,
-    relay::{Audience, Chain, Kind},
+    relay::{Audience, Chain, Kind, Slot},
 };
 use agora_vault::{Key, Vault};
 use bench::{
-    Book, Home, Player, homes, inside,
-    whole::{GIVEN, Machine, invite, published, remove, until},
+    Book, Home, Player, TestDesk, homes, inside,
+    whole::{GIVEN, Machine, enrol, invite, published, remove, stock, until},
 };
-use crowd::Crowd;
+use crowd::{AGENT, Crowd};
 use std::{
     fs::{self, DirBuilder},
+    iter,
     os::unix::fs::DirBuilderExt,
     path::PathBuf,
     sync::{Arc, atomic::Ordering::Relaxed},
@@ -34,6 +35,18 @@ fn last(crowd: &Crowd, log: &LogId) -> u64 {
 /// Where the machine keeps the stores of this channel.
 fn channel(agent: &Machine, log: &LogId) -> PathBuf {
     agent.setup.state.join("channels").join(log.as_str())
+}
+fn write_first(crowd: &Crowd, by: &DeviceId, log: &LogId, payload: &[u8]) {
+    let (cites, world) = (Chain::start(log).position(), &crowd.g.world);
+    let first = world.append(Kind::Join, cites, payload.to_vec().try_into().unwrap());
+    world.post(by, log, &first).unwrap();
+}
+/// A log that names this device, where nobody lets it in.
+fn made(crowd: &Crowd, device: &DeviceId, first: &[u8]) -> LogId {
+    let (g, list) = (&crowd.g, std::slice::from_ref(device));
+    let log = g.world.channel(&g.admin.id, Audience::Members, list).unwrap();
+    write_first(crowd, &g.admin.id, &log, first);
+    log
 }
 /// Once this device is revoked, Alice takes it out as her keeper does, then the other one, and
 /// lets that one in again.
@@ -213,17 +226,11 @@ fn nothing_is_made_of_a_log_before_a_welcome() {
     let state = tempfile::tempdir().unwrap();
     let agent = published(&crowd, state.path());
     let me = &agent.setup.device;
-    let ask = |by: &DeviceId, log: &LogId| {
-        let (cites, payload) = (Chain::start(log).position(), br#"{"kind":"person"}"#.to_vec());
-        let ask = g.world.append(Kind::Join, cites, payload.try_into().unwrap());
-        g.world.post(by, log, &ask).unwrap();
-    };
-    let list = std::slice::from_ref(me);
-    let deposit = g.world.channel(&g.admin.id, Audience::Members, list).unwrap();
-    ask(&g.admin.id, &deposit);
+    let first = br#"{"kind":"person"}"#;
+    let deposit = made(&crowd, me, first);
     let (log, chain, p, group) = pair::made(g, Class::Internal);
     crowd.open(&log);
-    ask(&crowd.carol.id, &log);
+    write_first(&crowd, &crowd.carol.id, &log, first);
     let home = Home::new(&crowd, 0, &log);
     let (place, device) = (&home.place, home.machine.id.clone());
     drop(Client::create(&place.root, place.key, device, chain.position(), p, group).unwrap());
@@ -235,6 +242,9 @@ fn nothing_is_made_of_a_log_before_a_welcome() {
         });
         until("a look at the other", || agent.line.reads(&deposit) > 0);
     });
+    // The relay lists the logs in their order: once this one was read, so was the first.
+    let later = iter::repeat_with(|| made(&crowd, me, first)).find(|log| *log > deposit).unwrap();
+    agent.run(|_| until("another start", || agent.line.reads(&later) > 0));
     // It was read once, twice alike.
     assert_eq!(agent.line.reads(&deposit), 2);
     assert_eq!((last(&crowd, &deposit), channel(&agent, &deposit).exists()), (1, false));
@@ -242,4 +252,70 @@ fn nothing_is_made_of_a_log_before_a_welcome() {
     let vault = Vault::open(&vault, &vault_name(me), Key::Given(&GIVEN)).unwrap();
     assert!(vault.get(&format!("channel {log} 1")).unwrap().is_some());
     assert!(vault.get(&format!("channel {deposit} 1")).unwrap().is_none());
+}
+
+/// The door reads the logs one after the other, in the order of the list.
+#[test]
+fn a_log_that_is_never_the_same_does_not_hold_the_others() {
+    let crowd = Arc::new(Crowd::new());
+    let g = &crowd.g;
+    let [a, _b] = homes(&crowd);
+    let (log, mut alice) = (&a.place.log, inside(g, &a));
+    let state = tempfile::tempdir().unwrap();
+    let agent = published(&crowd, state.path());
+    let mut others = iter::repeat_with(|| made(&crowd, &agent.setup.device, b"\0\0"));
+    let other = others.find(|other| other < log).unwrap();
+    invite(&mut alice, &agent.setup.device);
+    let (of, mut answers) = (other.clone(), 0u64);
+    agent.line.twist(move |log, page| {
+        answers += 1;
+        for slot in page.entries.iter_mut().filter(|_| *log == of) {
+            if let Slot::Entry(entry) = slot {
+                entry.time = answers.try_into().unwrap();
+            }
+        }
+    });
+    agent.run(|control| {
+        agent.until("it is in", Book::follows);
+        let answer = control.decide(&other, Decision::Skip(common::at(9))).recv().unwrap();
+        assert!(matches!(answer, Err(Error::NotWaiting)));
+    });
+}
+
+/// What this device owes to the relay every day is refused, and the packages that others already
+/// took serve all the same.
+#[test]
+fn a_relay_that_takes_no_package_does_not_close_the_door() {
+    let crowd = Arc::new(Crowd::new());
+    let [a, _b] = homes(&crowd);
+    let mut alice = inside(&crowd.g, &a);
+    let state = tempfile::tempdir().unwrap();
+    let agent = published(&crowd, state.path());
+    invite(&mut alice, &agent.setup.device);
+    agent.line.rule(|_, path| {
+        let full = r#"{"error_code":"rate_exceeded","error":"","setting":"packages"}"#;
+        (path == "/v0/key-packages").then_some((429, full))
+    });
+    agent.run(|control| {
+        agent.until("it is in", Book::follows);
+        until("a trouble", || control.troubles().contains_key(&None));
+        agent.line.heal();
+        until("it passes", || {
+            control.news(&crowd.g.log);
+            control.troubles().is_empty()
+        });
+    });
+}
+
+#[test]
+fn a_machine_that_was_revoked_says_so_and_offers_nothing() {
+    let crowd = Arc::new(Crowd::new());
+    let state = tempfile::tempdir().unwrap();
+    let agent = Machine::new(&crowd, enrol(&crowd, AGENT, state.path()), TestDesk::default());
+    pair::revoke(&crowd.g, &mut crowd.g.ledger.clone(), &agent.setup.device);
+    let said = "this device was revoked: enrol the machine again";
+    agent.run(|control| {
+        until("a trouble", || control.troubles().values().any(|why| why == said));
+    });
+    assert_eq!(stock(&agent).available.get(), 0);
 }

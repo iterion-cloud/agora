@@ -106,12 +106,7 @@ fn a_revocation_wakes_every_channel() {
     invite(&mut alice, &agent.setup.device);
     agent.run(|_| {
         agent.until("it is in", Book::follows);
-        // The listener takes the directory in its next wait.
-        alice.desk.say("a note, so that this wait ends");
-        alice.settle();
-        agent.until("the note", |book| book.notes().len() == 1);
-        let mut ledger = crowd.g.ledger.clone();
-        pair::revoke(&crowd.g, &mut ledger, &b.machine.id);
+        pair::revoke(&crowd.g, &mut crowd.g.ledger.clone(), &b.machine.id);
         // It leaves the others up to 10 seconds first, then says it in the channel.
         let me = &agent.setup.device;
         let said = bench::Heard::Control(me.clone(), Kind::Revocation);

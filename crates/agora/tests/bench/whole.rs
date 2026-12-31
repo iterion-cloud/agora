@@ -11,12 +11,12 @@ use agora::{
 };
 use agora_client::{Client, Error, Transport};
 use agora_contract::{
-    ids::{DeviceId, LogId, Number, RequestId},
+    ids::{DeviceId, LogId, RequestId},
     relay::{Page, Position, Ready, Refusal, Stock, Wait},
 };
 use agora_vault::{Key, Vault};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs::{self, DirBuilder},
     io,
     os::unix::fs::DirBuilderExt,
@@ -41,8 +41,7 @@ pub struct Line {
     rule: Mutex<Option<Rule>>,
     /// The method and the path of each request.
     asked: Mutex<Vec<String>>,
-    /// From where each wait named each log.
-    waits: Mutex<Vec<BTreeMap<LogId, Number>>>,
+    waits: Mutex<Vec<(BTreeSet<LogId>, Duration)>>,
 }
 type Twist = Box<dyn FnMut(&LogId, &mut Page) + Send>;
 type Rule = Box<dyn FnMut(&str, &str) -> Option<(u16, &'static str)> + Send>;
@@ -79,12 +78,20 @@ impl Line {
     /// Whether the last wait names all of these.
     pub fn waits_for(&self, logs: &[&LogId]) -> bool {
         let waits = self.waits.lock().unwrap();
-        waits.last().is_some_and(|wait| logs.iter().all(|log| wait.contains_key(*log)))
+        waits.last().is_some_and(|(names, _)| logs.iter().all(|log| names.contains(*log)))
+    }
+    /// What each wait named, and how long it could last.
+    pub fn waits(&self) -> Vec<(BTreeSet<LogId>, Duration)> {
+        self.waits.lock().unwrap().clone()
     }
     /// How many times a page of this log was asked for.
     pub fn reads(&self, log: &LogId) -> usize {
         let page = format!("GET /v0/logs/{log}/entries?");
         self.asked.lock().unwrap().iter().filter(|one| one.starts_with(&page)).count()
+    }
+    /// How many times the list of the logs was asked for.
+    pub fn rounds(&self) -> usize {
+        self.asked.lock().unwrap().iter().filter(|one| *one == "GET /v0/logs").count()
     }
 }
 pub struct Direct {
@@ -139,7 +146,8 @@ impl Transport for Direct {
 impl Relay for Direct {
     /// As `Https::wait`: a log that goes less far is asked again from there.
     fn wait(&self, wait: &Wait, until: Instant) -> Result<Ready, Error> {
-        self.line.waits.lock().unwrap().push(wait.after.clone());
+        let lasts = until.saturating_duration_since(Instant::now());
+        self.line.waits.lock().unwrap().push((wait.after.keys().cloned().collect(), lasts));
         let mut shown = wait.clone();
         loop {
             let body = serde_json::to_vec(&shown).unwrap();
@@ -294,6 +302,13 @@ pub fn invite(alice: &mut Player<'_>, device: &DeviceId) {
     let to = std::slice::from_ref(device);
     alice.keeper.as_mut().unwrap().invite(&alice.way, to).unwrap().unwrap();
     alice.settle();
+}
+/// The agent, off. It came in the channel of Alice, so its first wait will name it.
+pub fn let_in(crowd: &Arc<Crowd>, state: &Path, alice: &mut Player<'_>) -> Machine {
+    let agent = published(crowd, state);
+    invite(alice, &agent.setup.device);
+    agent.run(|_| agent.until("it is in", Book::follows));
+    agent
 }
 /// Alice takes this device out. No keeper does it to one that is well.
 pub fn remove(alice: &mut Player<'_>, target: &DeviceId) {
