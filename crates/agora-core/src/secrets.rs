@@ -54,7 +54,7 @@ const TOKENS: [(&str, &str); 22] = [
 ];
 
 /// Shapes that honest text has too.
-const CANDIDATES: [(&str, &str, Filter); 5] = [
+const CANDIDATES: [(&str, &str, Filter); 7] = [
     // `sk-` and 48 characters is also the name of a cache entry or of a branch.
     ("openai_legacy", r"sk-[A-Za-z0-9]{48}", |v| entropy(v) >= 4.5),
     (
@@ -68,19 +68,44 @@ const CANDIDATES: [(&str, &str, Filter); 5] = [
     }),
     (
         "assignment",
-        // Between the word and its value, what JSON, Markdown and French put there.
+        // Between the word and its value, what JSON, Markdown and French put there. A count
+        // of `jetons`, the end of `vehicle` or of `Oracle` announce no secret. The `m` and the
+        // `K` end a colour that a terminal left, and `\n` a line inside a quoted text.
         concat!(
-            r"(?i)(?:passw(?:or)?d|pwd|passphrase|mot de passe|mdp|token|secret(?:[ _-]?key)?",
-            r"|jeton(?: d.{1,3}acc\xc3\xa8s)?",
-            r"|cl\xc3\xa9 (?:d.{1,3})?(?:api|secr\xc3\xa8te|priv\xc3\xa9e|acc\xc3\xa8s)",
-            r"|(?:api|access|private)[ _-]?(?:key|token))",
-            r#"(?:[\s"'`*\\]|\xc2\xa0|\xe2\x80\xaf)*[:=|]"#,
-            r#"(?:[\s"'`*\\]|\xc2\xa0|\xe2\x80\xaf|\xc2\xab|\xe2\x80\x9c)*"#,
+            r"(?i)(?:passw(?:or)?ds?|pwd|passphrase|mots?[ _-]?de[ _-]?passe|mdp|token",
+            r"|secret(?:[ _-]?keys?)?",
+            r"|jeton(?:s?[ _-](?:d.{1,6})?(?:acc(?:\xc3[\xa8\x88]|e)s|api|session))?",
+            r"|(?:cl\xc3[\xa9\x89]|(?:\b|[_mk]|\\[nrt])clef?)s?[ _-](?:d.{1,6})?(?:api|secr(?:\xc3[\xa8\x88]|e)tes?",
+            r"|priv(?:\xc3[\xa9\x89]|e)es?|acc(?:\xc3[\xa8\x88]|e)s)",
+            r"|(?:api|access|private)[ _-]?(?:keys?|token))",
+            r#"(?:[\s"'`*\\]|\xc2[\xa0\xbb]|\xe2\x80[\xaf\x9d\x99])*[:=|]"#,
+            r#"(?:[\s"'`*\\]|\xc2[\xa0\xab]|\xe2\x80[\xaf\x9c\x98\x9e])*"#,
             r"([A-Za-z0-9_.-]{8,})"
         ),
         |v| random(v) && !name(v),
     ),
     ("random", r"\b[A-Za-z0-9+/=_-]{32,}\b", |v| entropy(v) >= 4.5 && !digest(v) && !path(v)),
+    (
+        // A private key on paper, as `docs/setup.md` writes it or as people copy it. The code of
+        // a call has 8 groups and hides nothing.
+        "paper_code",
+        concat!(
+            r"(?:(?:[0-9A-Za-z]{4}(?:[\s-]|\xc2\xa0|\xe2\x80[\x90-\x95]){1,3}){13}[0-9A-Za-z]{4}",
+            r"|\b[0-9A-Z]{55,57}|\b[0-9a-z]{55,57})\b"
+        ),
+        paper,
+    ),
+    (
+        // The same with a sign or a group missing, or laid out another way: 13 groups hold the
+        // whole key, and a code that is refused is the one that people show.
+        "paper_code",
+        concat!(
+            r"(?:[0-9A-Za-z]{3,5}",
+            r"(?:[\s>|,.*_`-]|\xc2\xa0|\xe2\x80[\x80-\x95\xaf]|\xe2\x88\x92){1,8}){8,}",
+            r"[0-9A-Za-z]{3,5}"
+        ),
+        damaged_paper,
+    ),
 ];
 
 static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
@@ -135,6 +160,35 @@ fn random(value: &[u8]) -> bool {
     let bits = entropy(value);
     let digit = value.iter().any(u8::is_ascii_digit);
     bits >= 3.5 || (digit && bits >= 0.88 * (value.len() as f64).log2())
+}
+
+/// Neither a digest in groups, whose letters stop at `f`, nor short words with a year among them.
+fn paper(value: &[u8]) -> bool {
+    let signs: Vec<u8> = value.iter().copied().filter(u8::is_ascii_alphanumeric).collect();
+    let digits = signs.iter().filter(|sign| sign.is_ascii_digit()).count();
+    digits > 4 && signs.iter().any(|sign| !sign.is_ascii_hexdigit()) && entropy(&signs) >= 3.8
+}
+
+/// 9 or 10 groups in a row, where the first, the last and half of all mix digits and letters, as
+/// three out of four do, and half have a letter that no digest has. This misses one code in a
+/// hundred.
+fn damaged_paper(value: &[u8]) -> bool {
+    let groups = value.split(|b| !b.is_ascii_alphanumeric()).filter(|group| !group.is_empty());
+    let groups: Vec<_> = groups.collect();
+    let mixed = |group: &[u8]| {
+        group.iter().any(u8::is_ascii_digit) && group.iter().any(u8::is_ascii_alphabetic)
+    };
+    let strange = |group: &[u8]| group.iter().any(|sign| !sign.is_ascii_hexdigit());
+    let half = |run: &[&[u8]], is: &dyn Fn(&[u8]) -> bool| {
+        2 * run.iter().filter(|group| is(group)).count() >= run.len()
+    };
+    (9..=10).flat_map(|count| groups.windows(count)).any(|run| {
+        mixed(run[0])
+            && mixed(run[run.len() - 1])
+            && half(run, &mixed)
+            && half(run, &strange)
+            && entropy(&run.concat()) >= 3.8
+    })
 }
 
 /// What code calls a secret, not the secret: `MyServiceName`, `settings.api_key`.

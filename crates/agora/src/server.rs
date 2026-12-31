@@ -4,7 +4,8 @@ use crate::{
     peer,
     say::say,
     wire::{
-        self, ANSWER_BYTES, Ask, GOT, HAND_OVER, NEXT, Next, REQUEST_BYTES, Reply, Version, WAIT,
+        self, ANSWER_BYTES, Ask, GOT, HAND_OVER, NEXT, Next, REQUEST_BYTES, REST, Reply, Version,
+        WAIT,
     },
 };
 use agora_contract::{
@@ -81,7 +82,8 @@ pub trait Service: Sync {
     fn inbox(&self, caller: &Caller, inbox: Inbox) -> Result<Waiting, Fault>;
     fn read(&self, caller: &Caller, read: Read) -> Result<Letter, Fault>;
     /// The program has the letter that it asked for: its message waits no more, and its
-    /// `read` receipt leaves. This never comes for a letter that was lost on its way.
+    /// `read` receipt leaves. This does not come for a letter that was lost on its way, and can
+    /// come for a call that was cancelled in its last milliseconds.
     fn got(&self, caller: &Caller, read: Read);
     /// The watch has printed the event that `next` gave with this position. This never comes
     /// for one that a watch had no time to print.
@@ -208,8 +210,8 @@ fn serve(stream: &UnixStream, service: &impl Service) {
     }
 }
 
-/// Nothing for a program of another account, or for one that never asks. `letter` is what
-/// asked for the letter that this answer holds.
+/// Nothing for a program of another account, or for one that never asks. `held` is what the
+/// program will say that it has, once this answer reached it.
 fn answer(stream: &UnixStream, service: &impl Service, held: &mut Option<Held>) -> Option<Reply> {
     peer::same_account(stream).ok()?;
     let folder = peer::folder(stream);
@@ -250,7 +252,8 @@ fn answer(stream: &UnixStream, service: &impl Service, held: &mut Option<Held>) 
         "agora_done" => tool(given, |r| service.done(caller, r)),
         NEXT => match relay::read::<Next>(given.get().as_bytes()) {
             Ok(next) => {
-                let heard = service.next(caller, next.session.as_ref(), next.after, WAIT);
+                let wait = if next.rest { REST } else { WAIT };
+                let heard = service.next(caller, next.session.as_ref(), next.after, wait);
                 if let Ok(Heard { position, event: Some(_) }) = &heard {
                     *held = Some(Held::Event(caller.clone(), next.session, *position));
                 }
