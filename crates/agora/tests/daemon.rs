@@ -416,6 +416,7 @@ type Steps = Daemon<Disk, Far, Stir>;
 /// A daemon whose keepers are called one step at a time.
 struct Bench {
     daemon: Arc<Steps>,
+    disk: Disk,
     here: Arc<Here>,
     gate: Arc<(Mutex<bool>, Condvar)>,
     meanwhile: Meanwhile,
@@ -430,10 +431,11 @@ impl Bench {
         let far = Far { here: here.clone(), gate: gate.clone(), meanwhile: meanwhile.clone() };
         let woken = meanwhile.clone();
         let stir: Stir = Box::new(move |_| woken.is(At::Stir));
-        let daemon = Arc::new(Daemon::open(me(), Disk::default(), far, stir).unwrap());
+        let disk = Disk::default();
+        let daemon = Arc::new(Daemon::open(me(), disk.clone(), far, stir).unwrap());
         let mut world = World::new(1);
         world.configure(free());
-        let mut bench = Self { daemon, here, gate, meanwhile, world };
+        let mut bench = Self { daemon, disk, here, gate, meanwhile, world };
         [HOME, ROOM].iter().for_each(|c| bench.reads(*c));
         bench
     }
@@ -462,8 +464,11 @@ impl Bench {
         assert_eq!(self.next(c, &[]), Order::Nothing);
     }
     fn next(&self, c: usize, waiting: &[RequestId]) -> Order {
+        self.asks(c, waiting).unwrap()
+    }
+    fn asks(&self, c: usize, waiting: &[RequestId]) -> io::Result<Order> {
         let line = self.world.logs[c].last();
-        in_room(&self.log(c), line, |room| Desk::next(&*self.daemon, room, waiting)).unwrap()
+        in_room(&self.log(c), line, |room| Desk::next(&*self.daemon, room, waiting))
     }
     fn later(&self, seconds: u64) {
         self.here.now.fetch_add(seconds, SeqCst);
@@ -594,6 +599,18 @@ fn a_night_that_begins_during_a_call_counts() {
         joins_in(&bench.daemon, "/work/a");
         assert_eq!(bench.stands(HOME), Stands::Away, "{is_asking}");
     }
+}
+
+/// The machine wakes up, and what the keeper of the home read cannot be stored.
+#[test]
+fn a_call_that_was_not_stored_leaves_its_keeper_silent() {
+    let bench = Bench::new();
+    bench.later(8 * HOUR);
+    bench.disk.is_full.store(true, SeqCst);
+    assert!(bench.asks(HOME, &[]).is_err());
+    bench.disk.is_full.store(false, SeqCst);
+    joins_in(&bench.daemon, "/work/a");
+    assert_eq!(bench.stands(HOME), Stands::Away);
 }
 
 /// The machine wakes up. Another call comes as soon as one keeper has read its log.
