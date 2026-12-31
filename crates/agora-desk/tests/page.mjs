@@ -1,144 +1,8 @@
 // The script of the page, against a false document, a false server and a clock of its own.
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import test from "node:test";
 import vm from "node:vm";
-
-const read = (name) => readFileSync(new URL(`../src/${name}`, import.meta.url), "utf8");
-const SCRIPT = process.env.PAGE_JS ? readFileSync(process.env.PAGE_JS, "utf8") : read("page.js");
-const HTML = read("page.html");
-
-/** Lets the script go as far as it can without the clock or the server. */
-const settle = () => new Promise((done) => setImmediate(done));
-
-class Element {
-  constructor(tab, attributes) {
-    this.attributes = attributes;
-    this.id = attributes.get("id") ?? "";
-    this.hidden = attributes.has("hidden");
-    this.value = this.textContent = "";
-    this.dataset = {};
-    if (attributes.has("data-text")) this.dataset.text = attributes.get("data-text");
-    this.classList = { toggle() {} };
-    this.focus = () => (tab.focus = this.id);
-    this.addEventListener = (_, act) => (this.act = act);
-  }
-  getAttribute(name) {
-    return this.attributes.get(name) ?? null;
-  }
-  setAttribute(name, value) {
-    this.attributes.set(name, value);
-  }
-  removeAttribute(name) {
-    this.attributes.delete(name);
-  }
-}
-
-/** A tab that opens the page. Each request waits in `asked` until the test answers it. */
-class Tab {
-  constructor({ session, blocked = false, languages = ["en"] } = {}) {
-    this.now = 0;
-    this.timers = [];
-    this.asked = [];
-    this.stored = new Map(session ? [["session", session]] : []);
-    this.elements = [...HTML.matchAll(/<[a-z][a-z0-9]*((?:\s+[a-z-]+(?:="[^"]*")?)*)\s*>/g)].map(
-      ([, all]) => {
-        const attributes = [...all.matchAll(/([a-z-]+)(?:="([^"]*)")?/g)];
-        return new Element(this, new Map(attributes.map(([, name, value]) => [name, value ?? ""])));
-      },
-    );
-    this.document = {
-      documentElement: {},
-      getElementById: (id) => this.at(id),
-      querySelectorAll: () => this.elements.filter((e) => e.dataset.text),
-    };
-    const world = {
-      document: this.document,
-      navigator: { languages },
-      fetch: (route, init) => this.fetch(route, init),
-      setTimeout: (act, wait) => void this.timers.push({ at: this.now + wait, act }),
-      AbortSignal: { timeout: (wait) => ({ at: this.now + wait }) },
-    };
-    Object.defineProperty(world, "sessionStorage", {
-      get: () => {
-        if (blocked) throw new Error("the browser keeps nothing for this site");
-        return {
-          getItem: (key) => this.stored.get(key) ?? null,
-          setItem: (key, value) => this.stored.set(key, value),
-          removeItem: (key) => this.stored.delete(key),
-        };
-      },
-    });
-    vm.runInNewContext(SCRIPT, world);
-  }
-  at(id) {
-    return this.elements.find((element) => element.id === id);
-  }
-  fetch(route, { headers, body, signal }) {
-    return new Promise((done, fail) => {
-      const request = { name: headers["Agora-Do"] ?? "news", route, headers, body, done, fail };
-      this.asked.push(request);
-      if (signal) {
-        this.timers.push({ at: signal.at, act: () => (this.drop(request), fail(new Error("late"))) });
-      }
-    });
-  }
-  drop(request) {
-    this.asked = this.asked.filter((other) => other !== request);
-  }
-  /** The oldest request of this name that waits. */
-  waits(name) {
-    return this.asked.find((request) => request.name === name);
-  }
-  async answer(name, status, text = "", headers = {}) {
-    const request = this.waits(name);
-    assert.ok(request, `the page does not ask for ${name}`);
-    this.drop(request);
-    if (name === "news" && status === 200) headers = { "Agora-Mark": "0", ...headers };
-    request.done({
-      ok: status === 200,
-      status,
-      headers: { get: (key) => headers[key] ?? null },
-      text: async () => text,
-    });
-    await settle();
-    return request;
-  }
-  async cut(name) {
-    const request = this.waits(name);
-    this.drop(request);
-    request.fail(new Error("cut"));
-    await settle();
-  }
-  /** The time goes by, in milliseconds. */
-  async wait(time) {
-    this.now += time;
-    const due = this.timers.filter((timer) => timer.at <= this.now);
-    this.timers = this.timers.filter((timer) => timer.at > this.now);
-    for (const timer of due) timer.act();
-    await settle();
-  }
-  async submit(phrase) {
-    this.at("phrase").value = phrase;
-    void this.at("form").act({ preventDefault() {} });
-    await settle();
-  }
-  async close() {
-    void this.at("close").act();
-    await settle();
-  }
-  get link() {
-    return this.at("link").textContent;
-  }
-  get said() {
-    return this.at("said").textContent;
-  }
-  /** The view that shows, and where the focus is. */
-  get view() {
-    const shown = ["lock", "room", "leaving"].filter((id) => !this.at(id).hidden);
-    return `${shown.join("+")} ${this.focus}`;
-  }
-}
+import { SCRIPTS, Tab } from "./browser.mjs";
 
 /** A tab with an open session, that waits for its news. */
 async function opened(options) {
@@ -173,10 +37,12 @@ test("a session opens, listens and closes", async () => {
   assert.equal(first.headers["Agora-Wait"], undefined);
   assert.equal(first.headers["Agora-Mark"], "0");
   assert.equal(tab.waits("news").headers["Agora-Mark"], "4");
+  tab.at("screen").textContent = "what this session showed";
   await tab.close();
   await tab.answer("close", 200);
   assert.equal(tab.view, "lock phrase");
   assert.equal(tab.stored.size, 0);
+  assert.equal(tab.at("screen").textContent, "");
 });
 
 test("the page speaks French to a browser that asks for it", async () => {
@@ -294,6 +160,35 @@ test("a new session listens at once, from the start", async () => {
   assert.equal(tab.view, "room title");
   const { headers } = tab.waits("news");
   assert.deepEqual([headers["Agora-Session"], headers["Agora-Mark"]], ["token-2", "0"]);
+});
+
+test("a late answer to a closing leaves the next session alone", async () => {
+  const tab = await opened();
+  await tab.close();
+  await tab.answer("news", 401);
+  await tab.submit("a phrase");
+  await tab.answer("unlock", 200, "token-2");
+  await tab.answer("close", 401);
+  assert.equal(tab.view, "room title");
+  assert.equal(tab.stored.get("session"), "token-2");
+});
+
+test("the lock keeps its words and the focus while the page asks", async () => {
+  const tab = new Tab();
+  await tab.answer("news", 401);
+  await tab.submit("a phrase");
+  await tab.answer("unlock", 422);
+  tab.focus = "unlock";
+  await tab.answer("news", 401);
+  assert.equal(tab.said, "This is not the right passphrase.");
+  assert.equal(tab.focus, "unlock");
+});
+
+test("every text is in both languages", () => {
+  const { fr, en } = vm.runInNewContext(`${SCRIPTS[0]}; TEXTS`, { navigator: { languages: [] } });
+  const shape = (value) =>
+    typeof value !== "object" ? typeof value : Object.entries(value).map(([key, part]) => [key, shape(part)]);
+  assert.deepEqual(shape(fr), shape(en));
 });
 
 test("a page that is loaded again keeps its session", async () => {
