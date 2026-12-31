@@ -995,7 +995,8 @@ impl Story {
     fn reads_letter(&mut self) -> String {
         let session = self.session();
         let waiting = self.world.inbox(&session);
-        // What waits is what others wrote, for all or for this agent, and that nobody has.
+        // What waits is what others wrote, for all or for this agent, and that nobody has. Only the
+        // owner writes to it in the home.
         let mut expected = vec![];
         for (c, read) in &self.pages.read {
             for (at, author, message) in self.world.logs[*c].messages() {
@@ -1014,6 +1015,7 @@ impl Story {
                 let is_its = asked.is_some_and(|one| one == session || self.is_over(&one));
                 if at <= *read
                     && author != ME
+                    && (*c != HOME || author != INTRUDER)
                     && (asks && is_ours && author != TWIN || is_its)
                     && !self.pages.got.contains_key(&(*c, at))
                     && !self.pages.missed.contains(&(*c, at))

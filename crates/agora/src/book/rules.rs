@@ -326,7 +326,8 @@ impl<'a> Rules<'a> {
         };
         let mut to: Vec<_> = signed.to.iter().filter_map(names).collect();
         if signed.to.is_empty() {
-            to.push(To::Everyone);
+            // The owner has nobody else to write to in the home.
+            to.push(if self.is_home(log) { To::Agent } else { To::Everyone });
         }
         if to.is_empty() {
             return None;

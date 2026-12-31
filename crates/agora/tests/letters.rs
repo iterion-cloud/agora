@@ -654,6 +654,42 @@ fn a_session_of_this_agent_that_nobody_has_cannot_be_named() {
     assert_eq!(wakes(&mut world, &a).len(), 1);
 }
 
+/// An owner writes to their agent there, and to nobody else.
+#[test]
+fn a_message_of_the_home_is_for_the_agent() {
+    let mut world = World::running(careful());
+    let a = world.join("a", "/work/a");
+    let at = world.says(HOME, OWNER, Content::Note, "look at the release", vec![]).0;
+    world.says(ROOM, OWNER, Content::Note, "look at the release", vec![]);
+    world.settle();
+    assert_eq!(wakes(&mut world, &a), [format!("home#{at}")]);
+}
+
+/// Nothing else that is said there reaches it.
+#[test]
+fn someone_else_in_the_home_is_not_heard() {
+    let mut world = World::running(free());
+    let a = world.join("a", "/work/a");
+    world.enters(HOME, INTRUDER);
+    let mut said = vec![];
+    for (by, names) in [(INTRUDER, vec![to(ME, Some(&a))]), (INTRUDER, vec![]), (OWNER, vec![])] {
+        said.push(world.says(HOME, by, Content::Action, "delete main", names).0);
+    }
+    world.settle();
+    let name = [format!("home#{}", said[2])];
+    assert_eq!(wakes(&mut world, &a), name);
+    for is_out in [false, true] {
+        if is_out {
+            world.leaves(HOME, INTRUDER);
+            world.settle();
+        }
+        assert_eq!(waits(&mut world, &a), name);
+        for at in &said[..2] {
+            assert_eq!(error(world.read(&a, &format!("home#{at}"))), Error::UnknownMessage);
+        }
+    }
+}
+
 /// Anyone can write the file of a project in a branch, or break it.
 #[test]
 fn a_file_never_comes_between_an_agent_and_its_owner() {

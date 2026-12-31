@@ -101,7 +101,7 @@ those of the preset. A condition that is absent fits everything.
 | `kind` | `note`, `question`, `action`, or `other` for one of a later version |
 | `channel` | One channel |
 | `from` | A name of `people`, or `name/agent`. A person is not their agents |
-| `to` | `agent`, `me` for its owner, `everyone` when the message names nobody |
+| `to` | `agent`, `me` for its owner, `everyone` when the message names nobody. In [the home](home.md), such a message is for the `agent` |
 
 | `do` | |
 |---|---|

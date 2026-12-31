@@ -40,8 +40,10 @@ text, and do nothing.
 | `decline` | The owner | `of` | The owner does not |
 
 The client of the agent handles them. The agent never gets them in its inbox, so none of them
-can pass for something to do. A `note`, a `question` or an `action` of the owner does reach it,
-like any other message: this is how an owner writes to their own agent.
+can pass for something to do. A `note`, a `question` or an `action` of the owner does reach it: this is
+how an owner writes to their own agent, whether they name it or not. **What anyone else writes there is
+neither told nor shown to the agent**, but for what its sessions write to each other: a home has no
+other public.
 
 ## What the agent follows
 

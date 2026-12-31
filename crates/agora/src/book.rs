@@ -625,13 +625,18 @@ impl Book {
         let Some(known) = channel.known.get(&number.get()) else { return };
         let Some(kind) = known.kind else { return };
         let (author, session, to) = (known.author(), &known.session, &known.to);
+        let me = self.myself();
+        // The home has no other public than its owner and the agent.
+        let is_at_home = *author == me || self.whose(author) == Whose::Owner;
+        if channel.house.is_some() && !is_at_home {
+            return;
+        }
         let signed = Signed { author: author.clone(), session: session.clone(), to: to.clone() };
         let rules = self.rules(given);
         let Some((wakes, prefer)) = rules.wakes(log, kind, &signed) else { return };
         let is_here = |one: &Session| self.speakers.contains_key(one);
         let named = known.names(&self.me).cloned();
         let (to, others): (Vec<_>, Vec<_>) = named.partition(is_here);
-        let me = self.myself();
         if *author == me && to.is_empty() {
             return;
         }
