@@ -11,11 +11,14 @@ use nix::sys::socket::{
     AddressFamily, Backlog, SockFlag, SockType, UnixAddr, bind, listen, socket,
 };
 use std::{
-    fs::{self, Permissions},
+    fs::{self, File, Permissions},
     io::{Read, Write},
     os::{
         fd::AsRawFd,
-        unix::{fs::PermissionsExt, net::UnixStream},
+        unix::{
+            fs::PermissionsExt,
+            net::{UnixListener, UnixStream},
+        },
     },
     process::{Command, Stdio},
     sync::atomic::Ordering::Relaxed,
@@ -64,6 +67,87 @@ fn a_broken_neighbour_holds_no_stop_back() {
     assert_eq!((code, first.stops.load(Relaxed)), (Some(1), 1), "{said}");
     assert!(out.starts_with("first: stopped\n"), "{out}");
     assert!(said.contains("broken\" is no agent"), "{said}");
+    // Whoever reads that has to know that nothing there was stopped.
+    assert!(said.contains("Nothing was asked of it: end `agora up`"), "{said}");
+}
+
+/// Its daemon holds the lock of its folder: whatever else is gone from there, it is not forgotten.
+#[test]
+fn an_agent_that_runs_is_stopped_without_its_settings() {
+    let home = Home::new();
+    let (first, second) = (home.serve_as("first"), home.serve_as("second"));
+    fs::remove_file(home.folder_of("second").join("setup.json")).unwrap();
+    // Nobody set this one up yet, and nothing runs there.
+    fs::create_dir(home.folder_of("third")).unwrap();
+    let (code, out, said) = says(home.bare(&["stop"]));
+    assert_eq!(code, Some(0), "{said}");
+    assert!(out.starts_with("first: stopped\nsecond: stopped\nOnly the page"), "{out}");
+    assert_eq!((first.stops.load(Relaxed), second.stops.load(Relaxed)), (1, 1));
+    assert!(home.folder_of("second").join("stop").exists());
+    let (code, out, _) = says(home.bare(&["status", "--agent", "second"]));
+    assert_eq!((code, out.as_str()), (Some(0), "second: runs, stopped\n"));
+    let (code, _, said) = says(home.bare(&["stop", "--agent", "third"]));
+    assert!(code == Some(1) && said.contains("no agent third here"), "{said}");
+}
+
+/// It runs, and nobody can ask it anything. The owner hears that, and never that it is off.
+#[test]
+fn a_daemon_out_of_reach_is_not_said_to_be_off() {
+    let home = Home::new();
+    let first = home.serve_as("first");
+    let socket = home.socket_of("first");
+    fs::remove_file(&socket).unwrap();
+    for refuses in [false, true] {
+        if refuses {
+            // As one that nothing listens to any more.
+            drop(UnixListener::bind(&socket).unwrap());
+        }
+        for (command, told) in [("stop", "NOT known to be stopped"), ("status", "gives no answer")]
+        {
+            let (code, out, said) = says(home.bare(&[command]));
+            assert_eq!(code, Some(1), "{out}{said}");
+            assert!(said.contains(told) && said.contains("it runs, and its socket"), "{said}");
+        }
+    }
+    assert!(home.folder_of("first").join("stop").exists());
+    assert_eq!(first.stops.load(Relaxed), 0);
+}
+
+#[test]
+fn two_commands_do_not_take_each_other_for_a_daemon() {
+    let home = Home::new();
+    home.agent("first");
+    // As another one that looks at the same moment.
+    let folder = File::open(home.folder_of("first")).unwrap();
+    folder.try_lock_shared().unwrap();
+    let (code, out, said) = says(home.bare(&["status"]));
+    assert_eq!((code, out.as_str()), (Some(0), "first: off. Start `agora up`\n"), "{said}");
+}
+
+/// Something has the name of the order already: the next start finds it, and that is enough.
+#[test]
+fn an_order_of_another_form_counts() {
+    let home = Home::new();
+    home.agent("first");
+    fs::create_dir(home.folder_of("first").join("stop")).unwrap();
+    let (code, out, said) = says(home.bare(&["stop"]));
+    assert_eq!(code, Some(0), "{said}");
+    assert!(out.starts_with("first: stopped. `agora up` does not run"), "{out}");
+}
+
+/// As when a program took all the threads of the account.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_stop_needs_no_thread() {
+    let home = Home::new();
+    let first = home.serve_as("first");
+    let mut command = Command::new("prlimit");
+    command.args(["--nproc=1:1", env!("CARGO_BIN_EXE_agora"), "stop"]);
+    command.env("HOME", home.path()).current_dir(home.path());
+    let (code, out, said) = says(command);
+    assert_eq!(code, Some(0), "{said}");
+    assert!(out.starts_with("first: stopped\n"), "{out}");
+    assert!(first.stops.load(Relaxed) == 1 && home.folder_of("first").join("stop").exists());
 }
 
 #[test]

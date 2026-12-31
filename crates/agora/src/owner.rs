@@ -16,42 +16,55 @@ const DAY: u64 = 86_400;
 /// How long before its end a token is worth a word, in days.
 const SOON: u64 = 14;
 
-/// The one that was named, or all of them. One that nobody can read is said, and holds no other.
-fn named(agent: Option<Nickname>) -> Result<Vec<(Nickname, io::Result<()>)>, String> {
-    let Some(agent) = agent else {
-        let every = link::every().map_err(|e| e.to_string())?;
-        return match every.is_empty() {
-            true => Err("this account has no agent yet: `agora desk` adds one".into()),
-            false => Ok(every),
-        };
-    };
-    match link::is_here(&agent).map_err(|e| e.to_string())? {
-        true => Ok(vec![(agent, Ok(()))]),
-        false => Err(format!("no agent {agent} here")),
-    }
+type Answer = Result<String, String>;
+
+/// Asks for all of them at the same time: one that is slow holds no other.
+fn all(
+    names: &[Nickname],
+    ask: impl Fn(&Nickname) -> Option<Answer> + Sync,
+) -> Vec<Option<Answer>> {
+    thread::scope(|scope| {
+        let ask = &ask;
+        let apart = |name| thread::Builder::new().spawn_scoped(scope, move || ask(name));
+        let asked: Vec<_> = names.iter().map(|name| (name, apart(name))).collect();
+        let failed = |_| Some(Err("this program failed".to_owned()));
+        let answers = asked.into_iter().map(|(name, one)| match one {
+            Ok(one) => one.join().unwrap_or_else(failed),
+            // The account has no thread left: one after the other.
+            Err(_) => ask(name),
+        });
+        answers.collect()
+    })
 }
 
-/// Asks for each agent at the same time, then answers in the order of their names. An error when
-/// one of them has one.
+/// Asks the agent that was named, or every one, then answers in the order of their names. An error
+/// when one of them has one, or when nobody can read it.
 fn each(
     agent: Option<Nickname>,
-    ask: impl Fn(&Nickname) -> Result<String, String> + Sync,
+    ask: impl Fn(&Nickname) -> Answer + Sync,
     last: &str,
 ) -> Result<(), String> {
-    let agents = named(agent)?;
-    let answers: Vec<_> = thread::scope(|scope| {
-        let ask = &ask;
-        let asked: Vec<_> = agents
-            .iter()
-            .map(|(name, is)| {
-                scope.spawn(move || is.as_ref().map_err(|e| e.to_string()).and_then(|()| ask(name)))
-            })
-            .collect();
-        let failed = || Err("this program failed".to_owned());
-        asked.into_iter().map(|one| one.join().unwrap_or_else(|_| failed())).collect()
+    let none = match &agent {
+        Some(agent) => format!("no agent {agent} here"),
+        None => "this account has no agent yet: `agora desk` adds one".to_owned(),
+    };
+    let names = agent.map_or_else(link::names, |agent| Ok(vec![agent]));
+    let names = names.map_err(|e| e.to_string())?;
+    let answers = all(&names, |name| match link::is_there(name) {
+        Ok(true) => Some(ask(name)),
+        Ok(false) => None,
+        Err(why) => {
+            let after = "Nothing was asked of it: end `agora up`, if it runs that agent";
+            Some(Err(format!("{why}. {after}")))
+        }
     });
+    let answers = names.iter().zip(answers).filter_map(|(name, answer)| Some((name, answer?)));
+    let answers: Vec<_> = answers.collect();
+    if answers.is_empty() {
+        return Err(none);
+    }
     let mut wrong = vec![];
-    for ((name, _), answer) in agents.iter().zip(answers) {
+    for (name, answer) in answers {
         match answer {
             Ok(said) => show(&format!("{name}: {said}"))?,
             Err(why) => wrong.push(format!("{name}: {why}")),
@@ -155,4 +168,32 @@ fn told(status: &Status, now: u64) -> String {
         lines.push(format!("{}{home}: {stands}{why}", channel.label));
     }
     lines.join("\n  ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Nickname, all, thread};
+    use std::{
+        sync::atomic::{AtomicUsize, Ordering::SeqCst},
+        time::{Duration, Instant},
+    };
+
+    /// Each one waits for the others: all have to be asked at once.
+    #[test]
+    fn one_that_is_slow_holds_no_other() {
+        let names = ["first", "second", "third"];
+        let agents = names.map(|name| Nickname::try_from(name).unwrap());
+        let (asked, start) = (AtomicUsize::new(0), Instant::now());
+        let answers = all(&agents, |name| {
+            asked.fetch_add(1, SeqCst);
+            while asked.load(SeqCst) < names.len() {
+                if start.elapsed() > Duration::from_secs(10) {
+                    return None;
+                }
+                thread::sleep(Duration::from_millis(5));
+            }
+            Some(Ok(name.to_string()))
+        });
+        assert_eq!(answers, names.map(|name| Some(Ok(name.to_owned()))));
+    }
 }

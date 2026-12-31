@@ -13,7 +13,7 @@ use agora_contract::{
 use serde_json::value::{RawValue, to_raw_value};
 use std::{
     env, fmt,
-    fs::{self, File, OpenOptions},
+    fs::{self, File, OpenOptions, TryLockError},
     io::{self, ErrorKind},
     os::unix::{fs::OpenOptionsExt, net::UnixStream},
     path::{Path, PathBuf},
@@ -73,27 +73,50 @@ pub fn is_here(agent: &Nickname) -> io::Result<bool> {
     }
 }
 
-/// What has the name of an agent and is one, or why nobody can tell.
-pub fn every() -> io::Result<Vec<(Nickname, io::Result<()>)>> {
+/// Whether a daemon runs there. It holds the lock of its folder for as long as it does, whatever
+/// became of its settings and of its socket.
+fn is_held(folder: &Path) -> bool {
+    // Shared: two commands do not take each other for a daemon.
+    let lock = File::open(folder).map(|folder| folder.try_lock_shared());
+    matches!(lock, Ok(Err(TryLockError::WouldBlock)))
+}
+
+/// Whether the owner has something to ask there: an agent that is set up, or a daemon that runs
+/// without its settings. A folder that does not answer soon is asked all the same.
+pub(crate) fn is_there(agent: &Nickname) -> io::Result<bool> {
+    let agent = agent.clone();
+    let look = move || Ok(is_here(&agent)? || is_held(&folder(&agent)?));
+    match within(DISK, look) {
+        Err(e) if e.kind() == ErrorKind::TimedOut => Ok(true),
+        is => is,
+    }
+}
+
+/// What has a name that an agent could have.
+pub(crate) fn names() -> io::Result<Vec<Nickname>> {
     let state = state()?;
     let unreadable = |e: io::Error| io::Error::new(e.kind(), format!("{state:?}: {e}"));
     let entries = match fs::read_dir(&state) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(vec![]),
         entries => entries.map_err(unreadable)?,
     };
-    let mut agents = vec![];
+    let mut names = vec![];
     for entry in entries {
-        let entry = entry.map_err(unreadable)?;
-        let name = entry.file_name().into_string().ok();
-        let Some(name) = name.and_then(|name| Nickname::try_from(name).ok()) else { continue };
-        match is_here(&name) {
-            Ok(true) => agents.push((name, Ok(()))),
-            Ok(false) => {}
-            Err(why) => agents.push((name, Err(why))),
-        }
+        let name = entry.map_err(unreadable)?.file_name().into_string().ok();
+        names.extend(name.and_then(|name| Nickname::try_from(name).ok()));
     }
-    agents.sort_by(|(one, _), (other, _)| one.cmp(other));
-    Ok(agents)
+    names.sort();
+    Ok(names)
+}
+
+/// What has the name of an agent and is one, or why nobody can tell.
+pub fn every() -> io::Result<Vec<(Nickname, io::Result<()>)>> {
+    let is = |name: Nickname| match is_here(&name) {
+        Ok(true) => Some((name, Ok(()))),
+        Ok(false) => None,
+        Err(why) => Some((name, Err(why))),
+    };
+    Ok(names()?.into_iter().filter_map(is).collect())
 }
 
 /// The agents that are set up here, whether their daemon runs or not.
@@ -126,7 +149,13 @@ pub fn list(agents: &[Nickname]) -> String {
 /// Leaves the order to stop in the folder of an agent. It is durable when this returns.
 fn order(folder: &Path) -> io::Result<()> {
     let mut file = OpenOptions::new();
-    file.create(true).write(true).mode(0o600).open(folder.join(ORDER))?;
+    let made = file.create(true).write(true).mode(0o600).open(folder.join(ORDER));
+    // Whatever has that name already stops the next start.
+    if let Err(why) = made
+        && !is_ordered(folder).unwrap_or(false)
+    {
+        return Err(why);
+    }
     File::open(folder)?.sync_all()
 }
 /// Whether an order waits there.
@@ -162,13 +191,20 @@ pub struct Stopped {
     pub written: io::Result<()>,
 }
 
-/// Runs this apart, and waits for it that long. What comes later is lost.
-fn within<T: Send + 'static>(
-    wait: Duration,
-    act: impl FnOnce() -> io::Result<T> + Send + 'static,
-) -> io::Result<T> {
-    let (tell, told) = channel();
-    thread::Builder::new().spawn(move || tell.send(act()))?;
+/// Runs this apart, and waits for it that long. What comes later is lost. When the account has no
+/// thread left, it runs here and takes its time: what the owner asks comes first.
+fn within<T, F>(wait: Duration, act: F) -> io::Result<T>
+where
+    T: Send + 'static,
+    F: FnOnce() -> io::Result<T> + Send + 'static,
+{
+    // The thread is given its work once it is there: until then, the work stays here.
+    let ((give, given), (tell, told)) = (channel::<F>(), channel());
+    let apart = move || given.recv().map(|act| tell.send(act()));
+    if thread::Builder::new().spawn(apart).is_err() {
+        return act();
+    }
+    _ = give.send(act);
     told.recv_timeout(wait).unwrap_or_else(|_| Err(ErrorKind::TimedOut.into()))
 }
 
@@ -179,6 +215,7 @@ fn ask_owner(
     wait: Duration,
 ) -> io::Result<Option<Box<RawValue>>> {
     let link = Link { path: folder.join(SOCKET), program: None };
+    let folder = folder.to_owned();
     within(wait, move || {
         let nothing = to_raw_value(&())?;
         match link.ask(what, nothing, wait) {
@@ -187,6 +224,10 @@ fn ask_owner(
             Err(Broken::Unreachable(e))
                 if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::ConnectionRefused) =>
             {
+                if is_held(&folder) {
+                    let why = format!("it runs, and its socket is out of reach: {e}");
+                    return Err(io::Error::other(why));
+                }
                 Ok(None)
             }
             Err(broken) => Err(io::Error::other(broken.to_string())),

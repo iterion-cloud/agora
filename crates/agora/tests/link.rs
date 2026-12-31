@@ -9,7 +9,7 @@ use agora::server::Server;
 use fake::{Home, SOON, question};
 use serde_json::{Value, json};
 use std::{
-    fs,
+    fs::{self, File},
     io::{ErrorKind, Read, Write},
     os::unix::{
         fs::{PermissionsExt, symlink},
@@ -123,6 +123,21 @@ fn the_folder_belongs_to_the_account() {
     fs::create_dir_all(folder.parent().unwrap()).unwrap();
     symlink(&target, &folder).unwrap();
     assert_eq!(kind(&linked), Some(ErrorKind::PermissionDenied));
+}
+
+/// `agora stop` and `agora status` take the lock for an instant, to know whether a daemon runs.
+#[test]
+fn a_start_waits_for_a_command_that_looks() {
+    let home = Home::new();
+    home.agent("helper");
+    let folder = File::open(home.folder_of("helper")).unwrap();
+    folder.try_lock_shared().unwrap();
+    let looks = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(50));
+        drop(folder);
+    });
+    Server::open(&home.socket()).unwrap();
+    looks.join().unwrap();
 }
 
 #[test]

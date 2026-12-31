@@ -41,6 +41,10 @@ const CONNECTIONS: usize = 256;
 /// seconds, for a machine that has no descriptor left.
 const FAILURES: usize = 50;
 
+/// How long a start waits for the lock of its folder. A command of the owner takes it for an
+/// instant, to know whether a daemon runs there.
+const LOOKED: Duration = Duration::from_secs(1);
+
 /// Which program asks. The agent chose none of it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Caller {
@@ -128,11 +132,16 @@ impl Server {
             let why = "its folder has to be a directory of this account, closed to the others";
             return Err(no(ErrorKind::PermissionDenied, why));
         }
-        let lock = File::open(folder)?;
-        lock.try_lock().map_err(|e| match e {
-            TryLockError::WouldBlock => no(ErrorKind::AddrInUse, "another daemon listens there"),
-            TryLockError::Error(e) => e,
-        })?;
+        let (lock, start) = (File::open(folder)?, Instant::now());
+        while let Err(e) = lock.try_lock() {
+            match e {
+                TryLockError::Error(e) => return Err(e),
+                TryLockError::WouldBlock if start.elapsed() > LOOKED => {
+                    return Err(no(ErrorKind::AddrInUse, "another daemon listens there"));
+                }
+                TryLockError::WouldBlock => thread::sleep(Duration::from_millis(10)),
+            }
+        }
         // The lock is ours, so a socket that is there belongs to a daemon that ended.
         match fs::symlink_metadata(socket) {
             Ok(old) if old.file_type().is_socket() => fs::remove_file(socket)?,
@@ -220,7 +229,6 @@ fn answer(
     held: &mut Option<Held>,
 ) -> Option<Reply> {
     peer::same_account(stream).ok()?;
-    let folder = peer::folder(stream);
     let line = match wire::receive(stream, REQUEST_BYTES, Instant::now() + HAND_OVER) {
         Err(e) if e.kind() == ErrorKind::InvalidData => {
             return Some(Reply::Failed("this question is too long".into()));
@@ -239,7 +247,8 @@ fn answer(
     let Ok(ask) = serde_json::from_slice::<Ask>(&line) else {
         return failed("this is not a question".into());
     };
-    // Wherever the owner types it, even in a folder that is gone.
+    // Wherever the owner types it, even in a folder that is gone or on a disk that does not answer:
+    // nobody looks at that folder first.
     match ask.ask.as_str() {
         STOP => {
             owner.stop();
@@ -248,7 +257,7 @@ fn answer(
         STATUS => return reply(Ok(owner.status())),
         _ => {}
     }
-    let folder = match folder {
+    let folder = match peer::folder(stream) {
         Ok(folder) => folder,
         Err(e) => return failed(format!("it cannot tell in which folder this program works: {e}")),
     };

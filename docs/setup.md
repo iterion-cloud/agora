@@ -47,7 +47,7 @@ One file for each device, beside its vault. A program reads it first, since the 
 
 - **It holds no secret.** Whoever can change it can send the device to another organisation, so the file is 0600 in a folder that is 0700. Both belong to the account that runs the program. Anything else is refused, to read and to write, and so is a link.
 - **Every field is there, and no other.** The error names the one that is missing, wrong or unknown. The JSON follows [the rules for every body](relay.md#rules-for-every-body).
-- **Read before you write.** `write` refuses to replace the settings of another device (`Taken`), since nothing else names its vault, and a file that it cannot read. To start an arrival again, first move the whole folder of the old device aside: `setup.json`, the vault, the mark and the presentation.
+- **Read before you write.** `write` refuses to replace the settings of another device (`Taken`), since nothing else names its vault, and a file that it cannot read. To start an arrival again, end `agora up`, then move the whole folder of the old device aside: `setup.json`, the vault, the mark and the presentation.
 - **A new file replaces the old one whole**: written as `setup.next`, synced, then renamed. Nothing reads `setup.next`, and the next writing removes it.
 - **One program writes at a time**: the one that holds the vault.
 

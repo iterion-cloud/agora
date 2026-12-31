@@ -27,8 +27,9 @@ says that it has what it was given. `crates/agora/tests/fake` holds a service wi
 - **That path comes from the home directory alone**: programs hand few variables to the servers they
   start. `open` makes the folder of the agent, closed to other accounts,
   and refuses one that is open to them. It holds a lock on that folder, so one daemon listens at a
-  time, and it replaces the socket of a daemon that ended. **A folder that is moved takes its lock
-  along**: the store of the daemon needs a lock of its own.
+  time, and it replaces the socket of a daemon that ended. **Keep `Server` until the agent has ended**,
+  even when `run` came back: by this lock, [`agora stop`](#stopping-and-looking) knows that it runs.
+  **A folder that is moved takes its lock along**: the store of the daemon needs a lock of its own.
 - **Both sides check that the other runs under the same account**, as the kernel says it.
 - **`Caller.folder` is the working directory of the process that asks**, without links, as the
   kernel gives it. A program whose folder is gone, or is another one here, is refused.
@@ -122,9 +123,13 @@ reads another `format` says which one it speaks, and the program has to be start
 
 `agora stop` stops every agent of this account, or the one that `--agent` names. `agora status` says
 where they stand. Both ask the daemons by their socket, from any folder, and never the relay. Each agent
-is asked on its own, for a second at most, so one that is silent does not hold the others. The command
-ends with an error when the owner has something left to do. **Neither lets an agent go on**: only a
-decision that the owner signs in the page does.
+is asked on its own, for a second and a half at most, so one that is silent, or whose disk is, does not
+hold the others. The command ends with an error when the owner has something left to do. **Neither lets
+an agent go on**: only a decision that the owner signs in the page does.
+
+**An agent whose daemon runs is asked even when its `setup.json` is gone**: the daemon holds the lock of
+its folder. When its socket is gone, the command says that it runs, and that nobody knows whether it
+stopped.
 
 **The order is a file, `stop`, in the folder of the agent.** The command writes it first, then asks the
 daemon. The daemon takes it away once its book says that the agent is stopped, so a crash at any moment
@@ -146,7 +151,7 @@ leaves the order in one or the other.
 | `stopped` | The daemon has it, and the order is on the disk |
 | `agora up` does not run | Nothing leaves. The next start is stopped, unless the disk refused the order: the command then says so |
 | as long as `agora up` runs | The daemon has it, and the disk refused the order |
-| NOT known to be stopped | The daemon runs and gives no answer. End it: its next start is stopped |
+| NOT known to be stopped | The daemon runs, and gives no answer or lost its socket. End it: its next start is stopped |
 | NOT stopped | The same, and the disk refused the order |
 
 `Owner::stop` and `Owner::status` return at once: they wait for neither the disk, nor the relay, nor a
@@ -410,6 +415,10 @@ hear.** These rules come with the daemon, in the change that also runs them.
 
 ## What this does not do
 
+- **`agora stop` finds an agent by its folder, and believes what stands there.** When that folder is moved
+  or removed while `agora up` runs, the command no longer knows of this agent. When another folder or
+  another socket stands in its place, it says `stopped`, and only the next start is. So end `agora up`
+  before you move a folder. A program of the same account can do that too.
 - **A program of the same account can go around it**: start `agora mcp` in another folder, give
   another `--program` or `--agent`, or speak on the socket itself. See
   [what a configuration does not do](config.md#what-this-does-not-do).
