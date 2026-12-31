@@ -12,6 +12,7 @@ use agora_contract::{
     harness::Event,
     ids::{Digest, EntryNumber, LogId, MessageId, Number},
     message::{Approval, Content, Identity, Message, Reference},
+    policy,
 };
 use agora_core::outgoing::Approved;
 use serde::{Deserialize, Serialize};
@@ -72,20 +73,17 @@ impl Decided {
 impl Book {
     /// Whether this channel was opened by the owner to be the home of this agent.
     pub(super) fn is_house(me: &Me, channel: &Channel) -> bool {
-        channel.policy.home.as_ref() == Some(&me.agent)
-            && channel.policy.admins == [me.owner.clone()]
+        channel.policy.house(&me.owner) == Some(&me.agent)
     }
 
     /// The home of the agent: the only one, where nobody else is.
     pub(super) fn home(&self) -> Option<(&LogId, &Channel, &House)> {
-        let mut found = self.channels.iter().filter_map(|(log, channel)| {
+        let open = self.channels.iter().filter_map(|(log, channel)| {
             let house = channel.house.as_ref().filter(|_| !channel.is_over())?;
-            Some((log, channel, house))
+            let members = channel.members.iter().map(|(_, owner)| owner);
+            Some(((log, channel, house), &channel.policy, members))
         });
-        let (log, channel, house) = found.next().filter(|_| found.next().is_none())?;
-        let members = channel.members.iter().map(|(_, owner)| owner);
-        let is_home = channel.policy.is_home(&self.me.agent, &self.me.owner, members);
-        is_home.then_some((log, channel, house))
+        policy::home(open, &self.me.agent, &self.me.owner)
     }
 
     /// The homes that are open: one, unless the owner opened another.
@@ -145,11 +143,13 @@ impl Book {
         let is_home = self.home().is_some_and(|(home, _, _)| home == log);
         let channel = self.channels.get_mut(log).expect("it is known");
         let Some(house) = &mut channel.house else { return };
+        if !message.content.decides(is_home, self.me.is_owned_by(&by.enrolled.owner)) {
+            return;
+        }
         let holds = |key: &[u8], signed: &[u8], of: &[u8]| given.machine.holds(key, signed, of);
         match &message.content {
-            // Whoever is there: it only stops.
             Content::Stop => house.home.stop(number.into()),
-            Content::Configuration(sent) if is_home => {
+            Content::Configuration(sent) => {
                 let digests = &house.digests;
                 let digest = |at: Number| digests.get(&at.get()).copied();
                 let device = |id: &_| (id == by.device).then_some(by.enrolled);
@@ -160,7 +160,7 @@ impl Book {
                     self.review(given);
                 }
             }
-            Content::Approval(approval) if is_home => {
+            Content::Approval(approval) => {
                 let Some(n) = self.asked(&approval.of) else { return };
                 let home = self.home().expect("it was found").2.home.clone();
                 let item = self.items.get_mut(&n).expect("it was found");
@@ -182,7 +182,7 @@ impl Book {
                 };
                 self.stirred.insert(item.place.channel.clone());
             }
-            Content::Decline(decline) if is_home && self.me.is_owned_by(&by.enrolled.owner) => {
+            Content::Decline(decline) => {
                 let Some(n) = self.asked(&decline.of) else { return };
                 let item = self.items.remove(&n).expect("it was found");
                 let What::Said { session, .. } = item.what else { return };

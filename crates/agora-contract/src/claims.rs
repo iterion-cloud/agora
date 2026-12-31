@@ -12,6 +12,20 @@ use std::collections::BTreeMap;
 /// used it.
 pub const TAKEN: u64 = 2000;
 
+/// Whether this entry finds its identifier taken. `used` holds the identifiers of the entries before
+/// it, also of those whose message is shown to nobody.
+pub fn is_taken<'a>(
+    used: impl IntoIterator<Item = (u64, &'a Reference)>,
+    number: EntryNumber,
+    name: &Reference,
+) -> bool {
+    used.into_iter().any(|(used, other)| is_near(used, number) && other == name)
+}
+
+fn is_near(used: u64, number: EntryNumber) -> bool {
+    number.get().saturating_sub(used) <= TAKEN
+}
+
 /// Who claims: one session of an agent, or a person.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Holder {
@@ -81,8 +95,8 @@ impl Claims {
         message: &Message,
     ) -> Effect {
         let name = Reference { author: author.clone(), id: message.id.clone() };
-        self.used.retain(|used, _| number.get().saturating_sub(used.get()) <= TAKEN);
-        let is_taken = self.used.values().any(|used| *used == name);
+        self.used.retain(|used, _| is_near(used.get(), number));
+        let is_taken = is_taken(self.used.iter().map(|(n, used)| (n.get(), used)), number, &name);
         // One that is shown to nobody counts too: a reader that began in between agrees.
         self.used.insert(number, name.clone());
         if is_taken {
