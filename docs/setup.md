@@ -81,9 +81,9 @@ The directory has another log, and [its lines are posted again](directory.md#aft
 1. Put the old mark **and the lines that were kept** aside, once: when this starts again, take those that are aside. They serve until the checkpoint counts, and what is read meanwhile never takes their place.
 2. Look at the new log with `follow` and `Mark::new`. A restored log has no first line of this organisation: the answer is an empty directory, or `Stranger` when someone posted before you.
    - **It is `restoring`**: this restore has begun. Go on with step 3, without the first line.
-   - **It is `settled`**, and its first line is the one that the holder signed for this log: the restore is over. Otherwise this is no restore, and the relay shows an old log. Stop, and keep what is aside.
+   - **It is `settled`**: call `follow` with the old mark, `moved` to this log. When it passes, the restore is over. Otherwise stop, and keep what is aside: the relay shows an old log, or the restore lost a line that this device knew, as at the end of this section.
 3. Post the first line, then each line that was kept and is not back, in their order, with `Ledger::again` and `post`. `post` reads the whole directory for each line, so a long one takes a while.
-4. Ask the others to look, each with their own mark. `Less` means that they know a line that is missing: they give it, and it joins the list. **Take only a line of the last directory that was open**: any other waits for the checkpoint. `Another` tells you to look for a wrong line. If there is one, [this log is over](directory.md#after-a-restore). **If there is none, go on**: that member follows the last part of this section after the checkpoint.
+4. Ask the others to look, each with their own mark. `Less` means that they know a line that is missing: they give it, it joins the list on the disk, then you post it. **Take only a line of the last directory that was open**, the one that `directory` named in their `setup.json` before they changed it: any other waits for the checkpoint. `Another` tells you to look for a wrong line. If there is one, [this log is over](directory.md#after-a-restore). **If there is none, go on**: that member follows the last part of this section after the checkpoint.
 5. Before the holder signs the checkpoint, `Ledger::earlier` is the list, and `follow` with the old mark, `moved` to this log, has to pass. A holder who uses another device does the same there with its own mark.
 
 **A holder who is not in charge** signs the first line on `Ledger::new` with this log, and gives it to the device in charge, which posts it. `post` refuses it from a mark that remembers lines: `Less`.
@@ -93,7 +93,7 @@ The directory has another log, and [its lines are posted again](directory.md#aft
 1. Put the old mark and the lines that this device had kept aside, once.
 2. Start from `Mark::new` with this log, and `follow`. **What it shows has to be what was compared.** Write nothing of it in the place of the old ones yet.
 3. Post again, with `Ledger::again` and `post`, each line that this device had kept and that the new `Ledger::earlier` does not have. **Do it soon**: when the lost line is a revocation, the device that it took out counts again for everyone.
-4. Once they are all there, write the new mark and the new lines, and throw away what was aside.
+4. Once each of them is there, or refused for good (`Worthless`), write the new mark and the new lines, and throw away what was aside.
 
 `Mark::new` forgets all that the device knew, so never do this before the comparison.
 
@@ -200,7 +200,7 @@ The first 20 bytes of the SHA-384 of a list of fields: the text `agora.call/0`, 
 
 The reasons of `Worthless` and `Unsigned` are those of [the directory](directory.md#what-is-refused):
 
-- **`taken`**: this device, this key or this person is there already. **Ask `Opened::entered`, with the directory that `follow` gives.** An answer whose `owner` is the agent or the person that you wanted means that all is done, and that there is nothing to sign. Another agent: this machine serves that one already, so take another machine. `Misnamed` means that the device is there for someone else, **with the same keys**, since they are public: accept nobody, and tell the newcomer. It can also be there from an earlier try of the same person: see below. Nothing there: look for the person with `Ledger::devices`. If it finds any, this identifier has served, so draw another one and sign again. Otherwise the recovery code or a key has served already, so the newcomer needs a new sheet and new keys.
+- **`taken`**: this device, this key or this person is there already. **Ask `Opened::entered`, with the directory that `follow` gives.** An answer whose `owner` is the agent or the person that you wanted means that all is done, and that there is nothing to sign. Another agent: this machine serves that one already, so take another machine. A person under another identifier: an earlier signature let them in, so keep that identifier. `Misnamed` means that the device is there for someone else, **with the same keys**, since they are public: accept nobody, and tell the newcomer. It can also be there from an earlier try of the same person: see below. Nothing there: look for the person with `Ledger::devices`. If it finds any, this identifier has served, so draw another one and sign again. Otherwise the recovery code or a key has served already, so the newcomer needs a new sheet and new keys.
 - **`signer`**: this device may not sign this line, now or later: it was revoked, or it is `shared`, or it belongs to someone else. Another signature changes nothing. Use another device, or the recovery code.
 - **`absent`**: the person, the agent or the device was revoked since. Ask whether the line is still wanted.
 
