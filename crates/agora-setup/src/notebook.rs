@@ -11,7 +11,7 @@ use agora_contract::{
     frame::SIGNATURE_BYTES,
     ids::{
         AgentId, ChannelLabel, ChannelName, DeviceId, Digest, EntryNumber, LogId, Nickname, Number,
-        Payload, PersonId, RequestId, Topic,
+        Payload, PersonId, RequestId,
     },
     message::MESSAGE_BYTES,
     policy::{Class, Policy, Writers},
@@ -42,8 +42,13 @@ const FORMAT: &str = "agora.notebook/0";
 const ENTRY: &str = "gestures";
 
 pub type GestureId = RequestId;
-/// The language of the text that a person read, as the page names it. It means nothing here.
-pub type Lang = Topic;
+/// The language of the text that a person read, as the page names it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Lang {
+    En,
+    Fr,
+}
 
 /// What a person confirms: what it is, and the text that they read about it. What is no `Goal` is
 /// a list of `Fields` with a name of its own: a `Goal` is JSON, so none is ever taken for another.
