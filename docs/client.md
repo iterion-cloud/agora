@@ -2,7 +2,7 @@
 
 `agora-client` is an experimental Unix library, not a daemon. Use synthetic data. It takes an established group with its dedicated `Provider`, a verified log position, and a private local directory per device and channel. The host supplies the rest:
 
-- **The [directory](directory.md) of the organisation. Write it on your disk before you give it to the client, and never give less of it than you gave**, even after a restart. The client does not remember what it was given: with less, it would write to a device that was revoked. One copy serves every channel.
+- **The [directory](directory.md) of the organisation. Write it on your disk before you give it to the client, and never give less of it than you gave**, even after a restart. The client does not remember what it was given: with less, it would write to a device that was revoked. Only the owner can say that a part of it [was false](#the-directory-that-a-channel-goes-by). One copy serves every channel.
 - The authenticated [transport](transport.md) and the signing identity.
 - A fresh random 32-byte storage key for each store, kept outside its directory.
 
