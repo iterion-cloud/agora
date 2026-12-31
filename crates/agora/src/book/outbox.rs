@@ -56,7 +56,12 @@ pub(super) struct Place {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) enum What {
     /// A message of the agent, whose session wants to know what becomes of it.
-    Said { session: Session, bytes: String },
+    Said {
+        session: Session,
+        bytes: String,
+        /// The entry that it answers. What it replies to can name another one too.
+        answers: Option<EntryNumber>,
+    },
     /// Its generation is the next one when it leaves.
     Claim { session: Session, of: Reference, seconds: u32 },
     /// Work that is finished, with words of the agent or without.
@@ -146,6 +151,11 @@ impl What {
 }
 
 impl Item {
+    /// What the guard asks about this text, with what only the book knows of it.
+    fn asks(&self, body: Draft) -> Draft {
+        let answers = if let What::Said { answers, .. } = self.what { answers } else { None };
+        Draft { replaces: self.shown.clone(), answers, ..body }
+    }
     /// A draft that the home does not show can still change.
     fn unasked(&mut self) {
         if matches!(self.stage, Stage::Asks { number: None, .. }) {
@@ -319,11 +329,11 @@ impl Book {
 
     /// The owner has to see this text: the draft leaves for the home.
     pub(super) fn hold(&mut self, n: u64, verdict: Verdict, message: &Message, given: &Given) {
-        let Verdict::Hold { mut body, there } = verdict else { unreachable!("only what is held") };
-        body.replaces = self.items[&n].shown.clone();
+        let Verdict::Hold { body, there } = verdict else { unreachable!("only what is held") };
+        let body = self.items[&n].asks(*body);
         let door = self.door().expect("nothing is held without a home");
         let why = body.why.clone();
-        let draft = Message { id: given.id(), content: Content::Draft(*body), ..message.clone() };
+        let draft = Message { id: given.id(), content: Content::Draft(body), ..message.clone() };
         let bytes = self.written(&draft);
         self.stirred.insert(door.log.clone());
         let item = self.items.get_mut(&n).expect("it is kept");
@@ -513,9 +523,7 @@ impl Book {
         match self.weighs(n, &ready, true, given) {
             Found::Unknown => None,
             Found::Judged(judged) => match judged.1 {
-                Verdict::Hold { body, there } => {
-                    Some(Some((Draft { replaces: item.shown.clone(), ..*body }, there)))
-                }
+                Verdict::Hold { body, there } => Some(Some((item.asks(*body), there))),
                 _ => Some(None),
             },
             Found::Held => Some(None),

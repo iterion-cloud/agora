@@ -3,7 +3,10 @@
 use crate::{
     Fields,
     harness::{Held, Reasons, Sent},
-    ids::{AgentId, Harness, LogId, MessageId, Model, Number, Payload, PersonId, Role, Session},
+    ids::{
+        AgentId, EntryNumber, Harness, LogId, MessageId, Model, Number, Payload, PersonId, Role,
+        Session,
+    },
     json, present,
     relay::sha384,
 };
@@ -300,6 +303,10 @@ pub struct Draft {
     /// The last draft of the same text that this home shows: it is over.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub replaces: Option<MessageId>,
+    /// With a `reply_to` and never without it: the entry of `channel` where the
+    /// agent read the message that it answers. An `id` can name another one there.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub answers: Option<EntryNumber>,
 }
 
 #[derive(Deserialize)]
@@ -311,6 +318,8 @@ struct RawDraft {
     sources: Vec<LogId>,
     #[serde(default, deserialize_with = "present")]
     replaces: Option<MessageId>,
+    #[serde(default, deserialize_with = "present")]
+    answers: Option<EntryNumber>,
 }
 
 impl TryFrom<RawDraft> for Draft {
@@ -323,8 +332,8 @@ impl TryFrom<RawDraft> for Draft {
         if r.sources.len() > SOURCES || !each_once {
             return Err("up to 256 sources, each once");
         }
-        let RawDraft { channel, kind, why, sources, replaces } = r;
-        Ok(Self { channel, kind, why, sources, replaces })
+        let RawDraft { channel, kind, why, sources, replaces, answers } = r;
+        Ok(Self { channel, kind, why, sources, replaces, answers })
     }
 }
 
@@ -551,6 +560,10 @@ impl Message {
         let hops =
             u8::try_from(raw.hops.get()).ok().filter(|h| *h <= HOPS).ok_or(Rejected::Hops)?;
         let content = Content::read(&raw.kind, raw.body.as_ref())?;
+        let is_answer = matches!(&content, Content::Draft(draft) if draft.answers.is_some());
+        if raw.reply_to.is_none() && is_answer {
+            return Err(Rejected::Body);
+        }
         if !content.may_come_from(author) {
             return Err(Rejected::Author);
         }

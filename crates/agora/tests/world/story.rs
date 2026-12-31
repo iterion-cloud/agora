@@ -69,6 +69,8 @@ struct Text {
     channel: usize,
     n: u64,
     is_secret: bool,
+    /// The entry that it answers.
+    answers: Option<u64>,
     to: Vec<PersonId>,
     /// How much of what the projects read had been read then.
     knew: usize,
@@ -535,6 +537,7 @@ impl Story {
                     Some(one) => shown.is_some_and(|shown| shown.contains(one)),
                 };
                 assert!(is_known, "it replaces {:?}, and not {shown:?}: {why}", body.replaces);
+                assert_eq!(body.answers.map(u64::from), text.answers, "{why}");
                 let of = |log: &LogId| self.world.logs.iter().position(|it| it.id == *log).unwrap();
                 // It takes the place of another one, whose approval counts for nothing.
                 for (id, one) in &mut self.pages.asked {
@@ -890,7 +893,7 @@ impl Story {
         if has_key {
             send["key"] = format!("k{}", self.count).into();
         }
-        let mut to = vec![];
+        let (mut to, mut answers) = (vec![], None);
         if self.world.dice.chance(4) && self.pages.read.contains_key(&channel) {
             let read = self.pages.read[&channel];
             let mut asks = self.world.logs[channel].messages();
@@ -905,6 +908,7 @@ impl Story {
             });
             if let Some((at, author, _)) = asks.last() {
                 send["answers"] = format!("{}#{at}", NAMES[channel]).into();
+                answers = Some(*at);
                 // It goes to whoever asked, when it names nobody.
                 to.push(person(*author));
             }
@@ -957,6 +961,7 @@ impl Story {
             channel,
             n,
             is_secret,
+            answers,
             to,
             knew,
             at,
@@ -1243,6 +1248,7 @@ impl Story {
             channel: c,
             n,
             is_secret,
+            answers: None,
             to: vec![],
             knew: self.pages.had.len(),
             at: self.world.now(),

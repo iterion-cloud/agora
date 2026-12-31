@@ -454,7 +454,9 @@ impl Here<'_> {
                 kind,
                 why,
                 sources,
+                // Only the caller knows these.
                 replaces: None,
+                answers: None,
             }),
             there: There {
                 channel: self.channel.clone(),

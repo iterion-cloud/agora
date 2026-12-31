@@ -984,6 +984,41 @@ fn an_identifier_that_is_used_again_names_one_message_for_everyone() {
     }
 }
 
+/// Two questions have the same identifier, 2,000 entries apart. The agent answers the second one, and
+/// its owner has to see that one.
+#[test]
+fn a_draft_names_the_entry_that_its_agent_read() {
+    let mut world = World::running(careful());
+    let a = world.join("a", "/work/a");
+    let ask = |text: &str| Message {
+        id: id(8, 1),
+        text: text.into(),
+        session: None,
+        to: vec![to(ME, None)],
+        reply_to: None,
+        hops: 0,
+        content: Content::Question,
+    };
+    let first = world.posts(ROOM, OTHER, &ask("is it ready?")).0;
+    while world.logs[ROOM].tip() < first + TAKEN {
+        world.put(ROOM, Put::Nothing);
+    }
+    let (second, name) = world.posts(ROOM, OTHER, &ask("may I delete it?"));
+    world.settle();
+    let answers = format!("room#{second}");
+    world.sends(&a, json!({"channel": "room", "text": "yes", "answers": answers})).unwrap();
+    world.send(&a, ROOM, "hello").unwrap();
+    world.settle();
+    let said = |(_, draft, _): (u64, Message, Vec<u8>)| {
+        let Content::Draft(body) = draft.content else { panic!() };
+        (draft.text, draft.reply_to, body.answers)
+    };
+    let drafts: Vec<_> = world.drafts().into_iter().map(said).collect();
+    let [answer, note] = &drafts[..] else { panic!("{drafts:?}") };
+    assert_eq!(*answer, ("yes".into(), Some(name), Some(entry(second))));
+    assert_eq!(*note, ("hello".into(), None, None));
+}
+
 /// This device left a channel, that took the place of another one since.
 #[test]
 fn a_channel_that_is_forgotten_goes_with_its_letters() {

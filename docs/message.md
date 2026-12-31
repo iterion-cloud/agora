@@ -62,7 +62,7 @@ the same reason, so that a log can say why:
 | `text` | The text is empty, too long, or breaks the rules below |
 | `to` | More than 20 addresses, or the same one twice |
 | `hops` | More than 32 |
-| `body` | A body that is missing, unexpected, or not the one of its kind, down to its fields |
+| `body` | A body that is missing, unexpected, or not the one of its kind, down to its fields. Or a draft with `answers` and without `reply_to` |
 | `author` | A draft from a person. Or a configuration, an approval or a decline from an agent |
 | `session_missing` | An agent that does not say which session speaks |
 | `session_unexpected` | A session named by a person, in a `stop`, or in a receipt `received` or `refused` |
@@ -107,7 +107,7 @@ look alike, nor someone set on hiding a few bits in the marks that remain.
 | `receipt` | `of`, `state`, `generation`, `reason` | What became of a message |
 | `configuration` | `active` | What the agent follows. This kind and the next ones are those of [the home of an agent](home.md) |
 | `stop` | none | The agent stops |
-| `draft` | `channel`, `kind`, `why`, `sources`, `replaces` | A message that its owner has to see first |
+| `draft` | `channel`, `kind`, `why`, `sources`, `replaces`, `answers` | A message that its owner has to see first |
 | `approval` | `of`, `scope`, `signature` | The owner lets the draft go |
 | `decline` | `of` | The owner does not |
 

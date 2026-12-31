@@ -464,6 +464,13 @@ def message_cases():
     yield "draft that replaces another", a, with_(DRAFT, body__replaces=OTHER["id"]), ok
     for how, id_ in (("null", None), ("a short identifier", "e09b"), ("a reference", OTHER)):
         yield f"draft that replaces {how}", a, with_(DRAFT, body__replaces=id_), "body"
+    answering = lambda n, **more: {**with_(DRAFT, body__answers=n), "reply_to": OTHER, **more}
+    for n in (1, SAFE): yield f"draft that answers entry {n}", a, answering(n), ok
+    for how, n in (("zero", 0), ("null", None), ("in a text", "128")): yield f"draft that answers entry {how}", a, answering(n), "body"
+    yield "draft that answers an entry above 2^53 - 1", a, answering(SAFE + 1), "malformed"
+    yield "draft that answers an entry and no message", a, with_(DRAFT, body__answers=128), "body"
+    yield "draft by a person, that answers an entry and no message", p_, with_(DRAFT, session=drop, body__answers=128), "body"
+    yield "unknown kind that looks like a draft", a, {**NOTE, "kind": "poll", "body": {"answers": 128}}, ok, None, with_(NOTE, kind="poll")
     yield "draft, a source given twice", a, with_(DRAFT, body__sources=[ID["log2"], ID["log"], ID["log2"]]), "body"
     yield "identifier in capitals", a, with_(NOTE, id="A" + NOTE["id"][1:]), "malformed"
     heard = {**NOTE, "to": [{**g, "session": "agora-7k3q"}], "reply_to": OTHER, "hops": 1}

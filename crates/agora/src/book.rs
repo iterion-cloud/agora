@@ -1022,16 +1022,17 @@ impl Book {
         let log = self.finds(caller, &send.channel, given)?;
         self.writes(&log, given)?;
         let channel = &self.channels[&log];
-        let answered = match &send.answers {
+        let (answers, answered) = match &send.answers {
             Some(name) => {
                 let at = self.find(caller, name, given)?;
                 if at.channel != log {
                     return Err(no(Error::UnknownMessage, ELSEWHERE));
                 }
                 let known = channel.known.get(&at.number.get());
-                Some(known.ok_or_else(|| no(Error::UnknownMessage, OLD))?)
+                let known = known.ok_or_else(|| no(Error::UnknownMessage, OLD))?;
+                (Some(at.number), Some(known))
             }
-            None => None,
+            None => (None, None),
         };
         let to = match (&send.to, answered) {
             (Some(names), _) => self.who(&log, names, given)?,
@@ -1060,7 +1061,7 @@ impl Book {
         let reading = self.reading(session);
         let verdict = self.first_look(&place, reading, &message, false, given)?;
         let bytes = String::from_utf8(bytes).expect("JSON");
-        let what = What::Said { session: session.clone(), bytes };
+        let what = What::Said { session: session.clone(), bytes, answers };
         let item = Item {
             id: message.id.clone(),
             place,
