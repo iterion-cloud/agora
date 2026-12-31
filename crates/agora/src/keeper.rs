@@ -544,7 +544,8 @@ impl<'a> Keeper<'a> {
         }
         let why = match say {
             Say::Away => "the relay does not answer".to_owned(),
-            Say::Paused(why) | Say::Over(why) => self.locate(halt, why),
+            Say::Paused(why) => self.locate(halt, why),
+            Say::Over(why) => (*why).to_owned(),
         };
         let waiting = self.client.as_ref().map(Client::waiting_change);
         let goes_on = |asked: &Asked| match (&asked.request, &waiting) {
