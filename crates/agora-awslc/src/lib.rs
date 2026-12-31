@@ -44,6 +44,13 @@ fn sign(seed: &[u8], message: &[u8]) -> Result<Vec<u8>, CryptoError> {
     Ok(signature)
 }
 
+/// The public key that the seed of a key pair of ML-DSA-87 derives.
+pub fn public_key(seed: &[u8]) -> Result<Vec<u8>, CryptoError> {
+    let pair = PqdsaKeyPair::from_seed(&ML_DSA_87_SIGNING, seed)
+        .map_err(|_| CryptoError::InvalidLength)?;
+    Ok(pair.public_key().as_ref().to_vec())
+}
+
 use agora_kem::MLKEM1024_SEED;
 fn mlkem1024_from_seed(seed: &[u8]) -> Result<(Vec<u8>, zeroize::Zeroizing<Vec<u8>>), HpkeError> {
     let seed = seed.try_into().map_err(|_| HpkeError::KemInvalidSecretKey)?;

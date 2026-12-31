@@ -27,6 +27,26 @@ fn capitals(len: usize) -> String {
     drawn(&format!("{CAPITALS}{DIGITS}"), len)
 }
 
+/// The 14 groups of 4 signs of a private key on paper, with this between them.
+fn paper(between: &str) -> String {
+    groups(&signs(7), between)
+}
+
+/// As random as the signs of a real code, which come back: 4.4 bits each, too few for `random`.
+fn signs(start: u32) -> String {
+    let mut state = start;
+    let mut next = || {
+        state = state.wrapping_mul(1_103_515_245).wrapping_add(12_345) & 0x7fff_ffff;
+        char::from(b"0123456789ABCDEFGHJKMNPQRSTVWXYZ"[(state >> 16) as usize % 32])
+    };
+    (0..56).map(|_| next()).collect()
+}
+
+fn groups(signs: &str, between: &str) -> String {
+    let signs: Vec<char> = signs.chars().collect();
+    signs.chunks(4).map(String::from_iter).collect::<Vec<_>>().join(between)
+}
+
 /// One sample for each rule, and the secret in it.
 fn samples() -> Vec<(&'static str, String, String)> {
     let token = |rule, start: [&str; 2], rest: String| {
@@ -87,6 +107,7 @@ fn samples() -> Vec<(&'static str, String, String)> {
         within("assignment", "Le mot de passe : ", letters(16)),
         within("assignment", "API_KEY=", letters(16)),
         within("random", "it is ", letters(44)),
+        ("paper_code", paper(" "), paper(" ")),
     ]
 }
 
@@ -187,6 +208,59 @@ fn a_password_is_seen_however_it_is_written() {
 }
 
 #[test]
+fn a_key_on_paper_is_seen_however_it_is_copied() {
+    for between in ["-", " ", "", "\n", " - ", "\u{a0}", "\u{2013}"] {
+        for code in [paper(between), paper(between).to_lowercase()] {
+            assert_eq!(find(&code), Some("paper_code"), "{code}");
+            let within = format!("Voici mon code : {code}.");
+            assert_eq!(find(&within), Some("paper_code"), "{code}");
+        }
+    }
+    // Most groups of this one hold letters alone.
+    let plain = groups(&signs(221), "-");
+    assert_eq!(find(&plain), Some("paper_code"), "{plain}");
+    // What two people read aloud hides nothing.
+    let call = "KXCD-BW7G-HD0B-THT6-WC1F-MEJK-NDTH-2H8H";
+    assert_eq!(find(&format!("On lit {call} tous les deux")), None);
+}
+
+/// A code that is refused is the one that people show when they ask for help.
+#[test]
+fn a_damaged_key_on_paper_is_seen() {
+    let code = paper("-");
+    let half = |from: usize| code.split('-').skip(from).take(7).collect::<Vec<_>>().join("-");
+    let (one, two) = (half(0), half(7));
+    for shown in [
+        code.replacen('5', "", 1),
+        code.replacen('5', "55", 1),
+        code.replacen('-', "", 1).replacen('5', "", 1),
+        paper("").replacen('5', "", 1),
+        paper("").replacen('5', "55", 1),
+        code[..code.len() - 5].to_owned(),
+        code[5..].to_owned(),
+        format!("{one}\n    {two}"),
+        format!("> {one}\n> {two}"),
+        format!("_{code}_"),
+        format!("**{one}**\n**{two}**"),
+        format!("| {} |", paper(" | ")),
+        paper("\u{2212}"),
+        paper("\u{202f}"),
+        paper(" \u{2013}  "),
+        code.replacen('E', "?", 5),
+    ] {
+        let within = format!("Mon code est refusé : {shown}");
+        assert_eq!(find(&within), Some("paper_code"), "{shown}");
+    }
+    // One dash is missing, wherever it is, and one sign that nobody can read.
+    for (place, _) in code.match_indices('-') {
+        let joined = format!("{}{}", &code[..place], &code[place + 1..]);
+        assert_eq!(find(&joined), Some("paper_code"), "{joined}");
+        let stained = format!("{}?{}", &code[..=place], &code[place + 2..]);
+        assert_eq!(find(&stained), Some("paper_code"), "{stained}");
+    }
+}
+
+#[test]
 fn the_answer_holds_nothing_of_the_secret() {
     for (rule, sample, secret) in samples() {
         let answer = format!("{:?}", find(&sample));
@@ -250,6 +324,14 @@ fn honest_text_is_left_alone() {
         format!("kubectl get secret sk-{} -o yaml", hex(48)),
         format!("commit {}", hex(40)),
         format!("md5 {} sha256 {} sha384 {}", hex(32), hex(64), hex(96)),
+        format!("sha256 {} of the key", groups(&hex(64), " ")),
+        "this that with from have been were they will your when what some 2026 time".into(),
+        "iphone16 iphone15 galaxy24 galaxy23 pixel9pro pixel8pro pixel7pro oneplus12 redmi13c"
+            .into(),
+        "h264 pour les gens qui sont sans rien, puis av1".into(),
+        "8h30 9h15 10h00 11h45 12h30 14h00 15h15 16h30 17h45 18h00 19h30 20h15".into(),
+        "A101 A102 A103 B201 B202 B203 C301 C302 D401 D402 E501 E502".into(),
+        "q4_k q8_0 iq4 4bit 8bit 16bit gpt4 gpt5 r1 k2 o3 v3.1 v3.2 v4".into(),
         "12345678-1234-1234-1234-123456789abc".into(),
         format!("integrity sha512-{}==", letters(86)),
         "NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin".into(),
@@ -267,6 +349,18 @@ fn honest_text_is_left_alone() {
 }
 
 /// The pages of this repository talk about keys, digests and signatures all along.
+#[test]
+fn the_plan_of_a_day_is_left_alone() {
+    for text in [
+        "Demain : 9h30 point, 10h15 pause, 10h30 atelier, 12h00 repas, 14h00 bilan.",
+        "9am standup, 10am sync, 11am demo, 12pm lunch, 2pm retro",
+        "8h30 maths A101, 9h45 anglais B204, 11h00 sport C301, 14h00 droit D402",
+        "mp3, m4a, ac3, h264, h265, matroska, vp8, vp9, av1",
+    ] {
+        assert_eq!(find(text), None, "{text}");
+    }
+}
+
 #[test]
 fn the_documentation_is_left_alone() {
     let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs");
@@ -301,6 +395,9 @@ fn a_crafted_text_costs_its_length() {
         "xoxb-1111111111-1111111111-",
         "sk-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa ",
+        "aaaa ",
+        "00zz-",
+        "00zz 11yy ",
         "é",
     ];
     for piece in pieces {
