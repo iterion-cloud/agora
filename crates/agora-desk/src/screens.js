@@ -8,7 +8,7 @@ let ui;
 /** Forgets all that a session showed. */
 function empty() {
   state = null;
-  ui = { panel: null, address: null, sheet: null, past: null, busy: false, draft: 1, log: null, typed: {}, turn: 0, halts: new Map() };
+  ui = { panel: null, address: null, sheet: null, past: null, busy: false, draft: 1, log: null, typed: {}, leaving: [], turn: 0, sure: new Map(), halts: new Map() };
   at("notice").textContent = at("note").textContent = at("stopped").textContent = "";
   fill(at("tabs"), []);
   fill(at("screen"), []);
@@ -176,10 +176,11 @@ async function ask(name, fields = {}, wrong = notice) {
   } catch {
     if (used !== token) return {};
     show("cut");
-    wrong(text.lost);
+    wrong(first ? text.stopLost : text.lost);
   }
   if (!first) mine.busy = false;
   draw();
+  if (name !== "write") void leave();
   return answer;
 }
 /** What went wrong, or what was done. Each request starts without either. */
@@ -191,20 +192,24 @@ function notice(wrong = "", done = "") {
 }
 
 /** What came of the stops, for each agent. It takes the place of no other notice. Who did not stop
- * stays there until another screen opens, and so does a stop that nobody answered. */
+ * stays there until another screen opens, and so does a stop that nobody answered. How many comes
+ * first: the names may be too many for the window. */
 function stopped() {
-  const halts = [...ui.halts];
-  const wrong = [halts.map(([id, { why }]) => why && [agentName(id), ": ", said(why), " "]), ui.unsure && [ui.unsure.words, " "]].flat(9).filter(Boolean);
-  const count = (which) => halts.filter(([, one]) => which(one)).length;
-  const counts = ui.counts && text.stopped(count(({ here }) => here)) + text.told(count(({ here, told }) => told && !here));
-  fill(at("stopped"), [wrong.length > 0 && h("span", { class: "wrong" }, wrong), counts].filter(Boolean));
+  const halts = [...ui.halts].map(([id, one]) => ({ id, ...one }));
+  const others = halts.filter(({ here }) => !here);
+  const here = halts.length - others.length;
+  const red = (...words) => h("span", { class: "wrong" }, words, " ");
+  fill(at("stopped"), [ui.unsure && red(ui.unsure.words), others.length > 0 && red(text.notStopped(others.length)),
+    ui.counts && (here || !others.length) && h("span", null, text.stopped(here), " "),
+    ...others.map(({ id, why, told }) => red(agentName(id), ": ", why && [said(why), " "], told && text.told))].filter(Boolean));
 }
 async function stop(agent) {
   const mine = ui;
   const turn = (mine.turn += 1);
   // The latest press wins, whichever is answered first.
   const unsure = (words) => {
-    if (!(mine.unsure?.turn > turn)) mine.unsure = { turn, agent, words };
+    const later = Math.max(mine.unsure?.turn ?? 0, mine.sure.get(undefined) ?? 0, mine.sure.get(agent) ?? 0);
+    if (later <= turn) mine.unsure = { turn, agent, words };
     stopped();
   };
   const { done } = await ask("stop", agent ? { agent } : {}, unsure);
@@ -214,25 +219,59 @@ async function stop(agent) {
     if (ui.halts.get(id)?.turn > turn) continue;
     ui.halts.set(id, { turn, here: done.here.includes(id), told: done.told.includes(id), why: why.get(id) });
   }
+  mine.sure.set(agent, Math.max(turn, mine.sure.get(agent) ?? 0));
   // A stop of one agent says nothing of the others.
   if (ui.unsure?.turn < turn && (!agent || ui.unsure.agent === agent)) ui.unsure = null;
   ui.counts = true;
   if (done.unwritten) unsure(said(done.unwritten));
   settled();
 }
-/** Forgets that an agent stopped, once the state showed that it did, then that it runs again. That
- * it shows as stopped is no proof for one that did not: its home may have the stop, and not its
- * machine. */
+/** Forgets that an agent stopped, or would, once the state showed that it did, then that it runs
+ * again. That it shows as stopped is no proof for one that did not: its home may have the stop, and
+ * not its machine. */
 function settled() {
   for (const [id, one] of ui.halts) {
     if (state.agents.find((agent) => agent.id === id)?.runs !== "yes") one.seen = true;
-    else if (one.seen && one.here) {
-      ui.halts.delete(id);
-      ui.counts &&= [...ui.halts.values()].some(({ here, told }) => here || told);
+    else if (one.seen) {
+      if (one.why) one.told = false;
+      else ui.halts.delete(id);
+      ui.counts &&= [...ui.halts.values()].some(({ here }) => here);
     }
   }
   stopped();
 }
+
+/** Sends the messages one after the other. Each one keeps its place, the one that it is for and its
+ * key until the program has it. When one does not leave, those behind it wait for the person too. */
+async function leave() {
+  const mine = ui;
+  const [one] = mine.leaving.filter(({ stays }) => !stays);
+  if (!one || mine.busy) return;
+  const { log, to, words, key } = one;
+  const { done } = await ask("write", { log, to, text: words, key });
+  if (mine !== ui) return;
+  if (done) {
+    mine.leaving = mine.leaving.filter((other) => other !== one);
+    // The next one takes this away at once, when there is one.
+    notice("", text.sent);
+  } else for (const other of mine.leaving) other.stays = true;
+  draw();
+  void leave();
+}
+/** The messages that the program does not have yet, of one channel or of all. */
+const unsent = (of) => ui.leaving.filter(({ log }) => !of || log === of).map((one) => {
+  const { log, to, name, words, key, stays } = one;
+  const out = () => (ui.leaving = ui.leaving.filter((other) => other !== one));
+  return h("article", { key }, h("h2", null, stays ? text.stays : text.leaves), terms([text.draftIn, !of && channel(log)], [text.draftTo, name]), exact(words),
+    stays && h("div", { class: "row" }, button(text.resend, () => ((one.stays = false), draw(), leave())),
+      of && !ui.typed[log]?.words && button(text.edit, () => {
+        out();
+        ui.typed[log] = { words, to: to[0] };
+        ui.draft += 1;
+        draw();
+        at("message")?.focus();
+      }), button(text.takeOut, () => (out(), draw()))));
+});
 /** Shows what would be signed, for a goal or for the rest of a gesture. */
 async function review(what) {
   const { done } = await ask("show", { ...what, lang });
@@ -244,12 +283,13 @@ function sign(what, { text: words, digest }) {
   setTimeout(() => ((panel.ready = true), draw()), READ);
 }
 async function confirm() {
-  const { what, digest, ready } = ui.panel;
+  const { what, digest, ready, text: read } = ui.panel;
   if (!ready) return;
   const { done, refused } = await ask("confirm", { ...what, digest, lang });
   if (refused?.code === "changed") {
     sign(what, refused);
-    notice(text.again[refused.why] ?? text.changed);
+    const why = text.again[refused.why];
+    notice(why ? [why, refused.text !== read && ` ${text.otherText}`].filter(Boolean) : text.changed);
   } else if (done) {
     ui.sheet = null;
     open(null);
@@ -324,7 +364,7 @@ function setup() {
         field("server", text.server, text.serverHint, { type: "url" }))];
   }
   // Nobody knows yet whether an organisation lives: nothing here speaks of its sheets.
-  if (state.setup === "looking") return [h("h2", null, text.lookingTitle), h("p", null, text.lookingHelp)];
+  if (state.setup === "looking") return [h("h2", null, text.lookingTitle), h("p", null, text.lookingHelp), state.why && h("p", { class: "wrong" }, said(state.why))];
   if (state.setup === "founding") return [h("h2", null, text.founding), under("found")];
   const { kind = "organisation", code, step = "draw" } = ui.sheet ?? {};
   const move = (sheet) => {
@@ -389,7 +429,7 @@ function channels() {
   const entry = ({ log, stands }) => h("li", { key: log, class: "row" },
     button(channel(log), () => enter(log)), h("span", { class: "quiet" }, text.stands[stands]));
   return [ui.closed && h("p", { key: "closed", class: "wrong", role: "alert" }, text.elsewhere), under("channel"), state.channels.length ? h("ul", { class: "rows" }, sorted.map(entry)) : h("p", null, text.noChannel),
-    state.agents.length ? button(text.addChannel, () => open({ name: "channel" }), { class: "act" }) : h("p", null, text.firstAgent),
+    state.agents.length ? button(text.addChannel, () => open({ name: "channel" }), { class: "act" }) : h("p", null, text.firstAgent), unsent(),
     sorted.some(isHome) && h("p", { class: "quiet" }, text.homeHelp), h("p", { class: "quiet" }, text.legend)];
 }
 
@@ -414,28 +454,20 @@ function conversation() {
     ui.past = { log, more: done.more, messages: [...done.messages, ...ui.past.messages] };
     draw();
   };
-  const send = async () => {
-    if (ui.busy) return;
-    const mine = ui;
-    const [to] = chosen("to", room.members.map(({ id }) => id));
-    const what = { log, to: to ? [to] : [], text: at("message").value };
-    if (ui.sent?.what !== JSON.stringify(what)) ui.sent = { what: JSON.stringify(what), key: crypto.randomUUID() };
+  const agentsHere = room.members.filter(({ agent }) => agent);
+  const send = () => {
+    const [to] = chosen("to", ["all", ...agentsHere.map(({ id }) => id)]);
+    const words = at("message").value;
+    // The browser asks for both. None is not everyone.
+    if (!to || !words) return;
+    const one = agentsHere.find(({ id }) => id === to);
+    ui.leaving.push({ log, to: one ? [to] : [], name: one ? who(one) : text.everyone, words, key: crypto.randomUUID() });
     // The field is free at once for another message.
     ui.draft += 1;
     delete ui.typed[log];
-    const leaves = ask("write", { ...what, key: ui.sent.key });
-    at("message").focus();
-    const { done } = await leaves;
-    if (mine !== ui) return;
-    if (done) {
-      ui.sent = null;
-      notice("", text.sent);
-    } else {
-      // It comes back, before what was typed since.
-      const since = ui.typed[log] ?? {};
-      keep({ words: [what.text, since.words].filter(Boolean).join("\n"), to: since.to ?? to });
-    }
     draw();
+    at("message").focus();
+    void leave();
   };
   const message = ({ number, time, by, session, kind, to, text: words, reply_to: reply }) => h("li", { key: number },
     h("p", { class: "quiet" }, who(by), session && [", ", text.session, " ", theirs(session)], to.length > 0 && [" → ", list(to.map(who))], " · ", kindOf(kind), ` · ${date(time)}`),
@@ -446,10 +478,12 @@ function conversation() {
     more && button(text.earlier, earlier),
     messages.length ? h("ol", { class: "messages" }, messages.map(message)) : h("p", null, text.noMessage),
     // What the person was writing comes back with the one that it is for.
-    room.stands !== "over" && form(`write ${log} ${ui.draft}`, text.send, send,
-      field("message", text.message, null, { tag: "textarea", rows: 3, required: !ui.busy, value: kept.words, oninput: () => keep({ words: at("message").value }) }),
-      choices("radio", "to", text.draftTo, [["all", [text.everyone]], ...room.members.filter(({ agent }) => agent).map(({ id, name }) => [id, [name ?? id.slice(0, 8)]])],
-        kept.to, () => keep({ to: chosen("to", ["all", ...room.members.map(({ id }) => id)])[0] }))),
+    room.stands === "over" ? kept.words && [h("p", null, text.unfinished), exact(kept.words)] : form(`write ${log} ${ui.draft}`, text.send, send,
+      field("message", text.message, null, { tag: "textarea", rows: 3, required: !ui.leaving.length, value: kept.words, oninput: () => keep({ words: at("message").value }) }),
+      choices("radio", "to", text.draftTo, [["all", [text.everyone]], ...agentsHere.map(({ id, name }) => [id, [name ?? id.slice(0, 8)]])],
+        kept.to, () => keep({ to: chosen("to", ["all", ...agentsHere.map(({ id }) => id)])[0] }))),
+    // Below the form: it moves nothing when it comes and goes.
+    unsent(log),
     h("p", { class: "quiet" }, text.legend)];
 }
 const NAME = { pattern: "[a-z][a-z0-9\\-]*", autocapitalize: "none" };
@@ -469,7 +503,8 @@ function agents() {
   const agent = ({ id, name, runs, why, home, settings }) => h("article", { key: id },
     h("h2", null, name), h("p", { class: runs !== "yes" && "wrong" }, text.runs[runs], why && [". ", said(why)]),
     // Right after the status, which is always there: a file that changes does not move it.
-    runs !== "stopped" && button(text.stop, () => stop(id)),
+    // One that shows as stopped, with a reason, may run still.
+    (runs !== "stopped" || why) && button(text.stop, () => stop(id)),
     runs === "absent" && [h("p", null, text.absent), command("agora up")],
     runs === "stopped" && home && h("p", null, text.restart),
     settings.wrong && h("p", { class: "wrong" }, said(settings.wrong)),
