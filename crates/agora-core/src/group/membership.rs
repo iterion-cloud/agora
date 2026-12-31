@@ -9,23 +9,25 @@ use agora_contract::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 
-/// A device that the log shut out.
-#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
-struct Barred {
-    /// The first revocation that says it: what it wrote before still counts.
-    since: EntryNumber,
-    /// The one that the last revocation goes by.
-    directory: Point,
-}
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub(super) struct State {
+    /// What the last change that counted cites. The next one cites no less.
     floor: Point,
-    barred: BTreeMap<DeviceId, Barred>,
+    /// See `Group::directory`.
+    directory: Point,
+    /// The devices that the log shut out, each by the first revocation that says it: what it
+    /// wrote before still counts.
+    barred: BTreeMap<DeviceId, EntryNumber>,
     pending: Option<(Point, Vec<u8>)>,
 }
 impl State {
     pub(super) fn new(floor: Point) -> Self {
-        Self { floor, barred: BTreeMap::new(), pending: None }
+        Self { floor, directory: floor, barred: BTreeMap::new(), pending: None }
+    }
+    fn go_by(&mut self, point: Point) {
+        if point.number > self.directory.number {
+            self.directory = point;
+        }
     }
 }
 fn device(credential: &Credential) -> Result<DeviceId, Error> {
@@ -49,28 +51,28 @@ impl Group {
         if self.membership.barred.contains_key(id) { Err(Error::Revoked) } else { Ok(()) }
     }
     pub(super) fn allowed_at(&self, id: &DeviceId, n: EntryNumber) -> Result<(), Error> {
-        if self.membership.barred.get(id).is_some_and(|barred| barred.since < n) {
+        if self.membership.barred.get(id).is_some_and(|since| *since < n) {
             Err(Error::Revoked)
         } else {
             Ok(())
         }
     }
-    /// Refuse the directory of another organisation, and one from before the point that the
-    /// last change that counted cites. It only goes forward.
+    /// How far the directory went in what counted here, and in what this device wrote. The
+    /// group goes by it for good: by another one, the others would not be with it any more.
+    pub fn directory(&self) -> Point {
+        self.membership.directory
+    }
+    /// Refuse a directory that this group does not go by: one that ends before, and has to be
+    /// read on, and one that has something else there.
     pub fn check_position(&self, snapshot: Snapshot<'_>) -> Result<(), Error> {
         check_directory(self.inner.extensions(), snapshot.ledger)?;
-        snapshot.follows(self.membership.floor)
+        snapshot.follows(self.membership.directory)
     }
-    /// Whether the log shut this member out by the directory given. The others passed a
-    /// revocation that cites another one: it lets nobody remove that member, and has to be told
-    /// again.
-    fn is_told(&self, snapshot: Snapshot<'_>, id: &DeviceId) -> Result<bool, Error> {
-        let Some(barred) = self.membership.barred.get(id) else { return Ok(false) };
-        snapshot.follows(barred.directory).map(|()| true)
-    }
-    /// How far the author of the last change that counted had read the directory.
-    pub fn directory(&self) -> Point {
-        self.membership.floor
+    /// What this device signs now cites this directory. Store the group before that leaves.
+    pub fn go_by(&mut self, snapshot: Snapshot<'_>) -> Result<(), Error> {
+        self.check_position(snapshot)?;
+        self.membership.go_by(snapshot.point);
+        Ok(())
     }
     /// A newcomer has not read the revocations before it. It sees in the directory,
     /// where its change cites it, every device that they shut out.
@@ -88,11 +90,11 @@ impl Group {
         self.check_members(snapshot)
     }
     fn oldest_revoked(&self, snapshot: Snapshot<'_>) -> Option<EntryNumber> {
-        let known = |id: &DeviceId| self.is_told(snapshot, id).unwrap_or(false);
+        let known = |id: &DeviceId| self.membership.barred.contains_key(id);
         self.members().filter(|id| !known(id)).filter_map(|id| snapshot.revoked(&id)).min()
     }
     /// The oldest line of the directory that revokes a member and that the log has not
-    /// announced by this directory: the `statement` of the revocation to post.
+    /// announced: the `statement` of the revocation to post.
     pub fn unannounced(
         &self,
         id: &Identity<'_>,
@@ -188,11 +190,9 @@ impl Group {
             return Err(Error::Identity);
         }
         for id in ids {
-            let directory = frame.header.directory;
-            let first = Barred { since: entry.number, directory };
-            let barred = self.membership.barred.entry(id.clone());
-            barred.and_modify(|barred| barred.directory = directory).or_insert(first);
+            self.membership.barred.entry(id.clone()).or_insert(entry.number);
         }
+        self.membership.go_by(frame.header.directory);
         Ok(())
     }
     fn may_remove(
@@ -202,8 +202,11 @@ impl Group {
         member: &Member,
     ) -> Result<(), Error> {
         let id = device(&member.credential)?;
+        if self.membership.barred.contains_key(&id) {
+            return Ok(());
+        }
         let former = snapshot.ledger.enrolled(&id, snapshot.point.number).ok_or(Error::Identity)?;
-        if self.rules.policy.lets_out(author, &former.owner) || self.is_told(snapshot, &id)? {
+        if self.rules.policy.lets_out(author, &former.owner) {
             Ok(())
         } else {
             Err(Error::Rejected(Rejected::Removes))
@@ -248,7 +251,6 @@ impl Group {
     ) -> Result<Vec<u8>, Error> {
         self.local(id, snapshot.ledger)?;
         self.ready_to_send(snapshot)?;
-        self.check_position(snapshot)?;
         snapshot.owner(id.device, id.pair.key.as_bytes())?;
         self.judge(p, snapshot, id.device, None, Some(policy))?;
         let mut updated = self.inner.extensions().clone();
@@ -372,7 +374,7 @@ impl Group {
         }
         let point = frame.header.directory;
         let snapshot = Snapshot::new(ledger, point)?;
-        self.check_position(snapshot)?;
+        snapshot.follows(self.membership.floor)?;
         let msg = MlsMessageIn::tls_deserialize_exact_bytes(frame.content)
             .map_err(|_| Error::Encoding)?
             .try_into_protocol_message()
@@ -425,6 +427,7 @@ impl Group {
         }
         self.membership.pending = None;
         self.membership.floor = point;
+        self.membership.go_by(point);
         Ok(())
     }
 }

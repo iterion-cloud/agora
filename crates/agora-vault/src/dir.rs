@@ -29,7 +29,7 @@ impl Dir {
             TryLockError::Error(e) => e.into(),
         })?;
         // The file may come from a rename that was never made durable.
-        lock.sync_all()?;
+        durable("held", &lock, false)?;
         let place = (meta.dev(), meta.ino());
         let dir = Self { root, name, lock, place, empty: false, uncertain: false };
         dir.discard()?;
@@ -68,7 +68,7 @@ impl Dir {
         self.root.join(format!("{}.next", self.name))
     }
     /// Remove what an interrupted write left. Nothing ever reads it.
-    fn discard(&self) -> Result<(), Error> {
+    pub fn discard(&self) -> Result<(), Error> {
         match fs::remove_file(self.next()) {
             Err(e) if e.kind() != ErrorKind::NotFound => Err(e.into()),
             _ => Ok(()),
@@ -81,7 +81,7 @@ impl Dir {
             OpenOptions::new().create_new(true).write(true).mode(0o600).open(self.next())?;
         cut("created");
         let written = step("written", || file.write_all(bytes))
-            .and_then(|()| step("synced", || file.sync_all()));
+            .and_then(|()| durable("synced", &file, false));
         if let Err(e) = written {
             // Its room goes back to the disk. The first error is the one to tell.
             _ = self.discard();
@@ -106,7 +106,7 @@ impl Dir {
             return Err(if self.uncertain { Error::Reopen } else { e.into() });
         }
         self.empty = false;
-        self.uncertain = step("placed", || self.lock.sync_all()).is_err();
+        self.uncertain = durable("placed", &self.lock, false).is_err();
         if self.uncertain { Err(Error::Reopen) } else { Ok(()) }
     }
 }
@@ -117,6 +117,10 @@ impl Drop for Dir {
         // Nobody is left to tell. A lock that stays shows at the next opening.
         _ = self.lock.unlock();
     }
+}
+/// Nothing else makes something durable: a change inside a file, or all there is to it.
+pub fn durable(name: &str, file: &File, change: bool) -> std::io::Result<()> {
+    step(name, || if change { file.sync_data() } else { file.sync_all() })
 }
 fn private(meta: &Metadata) -> Result<(), Error> {
     if meta.mode() & 0o077 == 0 { Ok(()) } else { Err(Error::OpenToOthers) }

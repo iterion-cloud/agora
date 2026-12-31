@@ -8,8 +8,8 @@ let ui;
 /** Forgets all that a session showed. */
 function empty() {
   state = null;
-  ui = { panel: null, address: null, sheet: null, past: null, busy: false, draft: 1, log: null, typed: {} };
-  at("notice").textContent = at("note").textContent = "";
+  ui = { panel: null, address: null, sheet: null, past: null, busy: false, draft: 1, log: null, typed: {}, leaving: [], turn: 0, sure: new Map(), halts: new Map() };
+  at("notice").textContent = at("note").textContent = at("stopped").textContent = "";
   fill(at("tabs"), []);
   fill(at("screen"), []);
 }
@@ -63,33 +63,40 @@ const HIDDEN =
   /[\0-\x08\x0b-\x1f\x7f-\x9f\xad\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b\u2028-\u202e\u2060-\u206f\u3164\ufe00-\ufe0d\ufeff\uffa0\ufff0-\ufffb\u{1bca0}-\u{1bca3}\u{1d173}-\u{1d17a}\u{e0000}-\u{e0fff}]|(?<![^\s\u061c\u200c-\u200f\ufe0e\ufe0f])[\u061c\u200c-\u200f\ufe0e\ufe0f](?<![\ufe0e\ufe0f]\u200d)/gu;
 
 // More than three empty lines in a row, or a long run of blanks: what comes after them could stay out
-// of sight.
-const BLANK = "[ \\t\\xa0\\u1680\\u2000-\\u200a\\u202f\\u205f\\u2800\\u3000]";
-const EMPTY = new RegExp(`\\n(?:${BLANK}*\\n){4,}|${BLANK}{100,}`, "gu");
+// of sight. The list of blanks is the one of `docs/screens.md`: some of them are hidden signs too.
+const BLANK = "[ \\t\\xa0\\u061c\\u1680\\u2000-\\u200a\\u200c-\\u200f\\u202f\\u205f\\u2800\\u3000\\ufe0e\\ufe0f\\ufffc\\u{13441}\\u{13442}\\u{1d159}]";
+const gaps = (border) => new RegExp(`\\n(?:${border}${BLANK}*\\n){4,}|${BLANK}{100,}`, "gu");
+const EMPTY = gaps("");
+/** In a text to sign, the lines of others start with a border: one that holds nothing else is empty. */
+const BORDERED = gaps("│?");
 
 /** A text from elsewhere, with its hidden signs in sight, and a long gap as its size. */
-function seen(words) {
+function seen(words, empty = EMPTY) {
   const kids = [];
   let from = 0;
-  const found = [...words.matchAll(HIDDEN), ...words.matchAll(EMPTY)].sort((a, b) => a.index - b.index);
+  const found = [...words.matchAll(HIDDEN), ...words.matchAll(empty)].sort((a, b) => a.index - b.index || b[0].length - a[0].length);
   for (const { 0: gap, index } of found) {
+    // A hidden sign in the middle of a gap is counted with it.
+    if (index < from) continue;
     const code = `U+${gap.codePointAt(0).toString(16).toUpperCase().padStart(4, "0")}`;
     const lines = gap.split("\n").length - 2;
-    const mark = h("mark", null, lines > 0 ? text.emptyLines(lines) : gap.length >= 100 ? text.blanks(gap.length) : text.hiddenSign(code));
+    const mark = h("mark", null, lines > 0 ? text.emptyLines(lines) : [...gap].length >= 100 ? text.blanks([...gap].length) : text.hiddenSign(code));
     kids.push(words.slice(from, index), lines > 0 ? ["\n", mark, "\n"] : mark);
     from = index + gap.length;
   }
   return [...kids, words.slice(from)];
 }
 /** The lines of a text to sign, each one a block, whose rows after the first are set back: a long line
- * does not look like two. From left to right whatever they say, or a row could reach the edge. */
+ * does not look like two. One of someone else has its border along all its rows: in the middle of a
+ * long one, nothing else says whose it is. From left to right whatever they say, or a row could reach
+ * the edge. */
 function lines(words) {
   const rows = [[]];
-  for (const kid of seen(words).flat()) {
+  for (const kid of seen(words, BORDERED).flat()) {
     if (typeof kid === "object") rows.at(-1).push(kid);
     else kid.split("\n").forEach((part, i) => (i ? rows.push([part]) : rows.at(-1).push(part)));
   }
-  return rows.map((row) => h("span", { class: "line", dir: "ltr" }, row, "\n"));
+  return rows.map((row) => h("span", { class: String(row[0]).startsWith("│") ? "line others" : "line", dir: "ltr" }, row, "\n"));
 }
 const exact = (words) => h("p", { class: "text", dir: "auto" }, seen(words));
 /** What the program says, in the language of the page. */
@@ -140,13 +147,20 @@ const chosen = (name, values) => values.filter((value) => at(`${name}-${value}`)
  * was meant for what stood there before. */
 const READ = 1000;
 
-/** One request at a time. What makes everything stop does not wait for its turn. */
-async function ask(name, fields = {}) {
+/** One request at a time. What makes everything stop does not wait for its turn, and says what went
+ * wrong in a place of its own. */
+async function ask(name, fields = {}, wrong = notice) {
   const first = name === "stop";
   if (ui.busy && !first) return {};
   const [used, mine] = [token, ui];
   if (!first) mine.busy = true;
-  notice();
+  if (!first) {
+    notice();
+    // How many stopped was the answer to an earlier press. Who did not stop stays.
+    for (const [id, { why }] of mine.halts) if (!why) mine.halts.delete(id);
+  }
+  mine.counts = false;
+  stopped();
   draw();
   let answer = {};
   try {
@@ -156,33 +170,108 @@ async function ask(name, fields = {}) {
     if (used !== token) return {};
     judge(got, words);
     if (got.status === 401) forget(text.ended);
-    else if (!got.ok) notice(got.status === 503 ? text.full : text.trouble(words));
+    else if (!got.ok) wrong(got.status === 503 ? text.full : text.trouble(words));
     else answer = JSON.parse(words);
-    if (answer.refused) notice(said(answer.refused.words));
+    if (answer.refused) wrong(said(answer.refused.words));
   } catch {
     if (used !== token) return {};
     show("cut");
-    notice(text.lost);
+    wrong(first ? text.stopLost : text.lost);
   }
   if (!first) mine.busy = false;
   draw();
+  if (name !== "write") void leave();
   return answer;
 }
 /** What went wrong, or what was done. Each request starts without either. */
 function notice(wrong = "", done = "") {
-  fill(at("notice"), [ui.failed ?? [], wrong].flat());
+  fill(at("notice"), [wrong].flat());
   at("note").textContent = done;
   // The person may be far below, in a long conversation.
   if (wrong.length) at("notice").scrollIntoView({ block: "nearest" });
 }
 
-async function stop(agent) {
-  const { done } = await ask("stop", agent ? { agent } : {});
-  if (!done) return;
-  ui.failed = done.failed.map(({ id, words }) => [agentName(id), ": ", said(words), " "]).flat(9);
-  notice("", text.stopped(done.here.length) + text.told(done.told.length));
-  if (done.failed.length) at("notice").scrollIntoView({ block: "nearest" });
+/** What came of the stops, for each agent. It takes the place of no other notice. Who did not stop
+ * stays there until another screen opens, and so does a stop that nobody answered. How many comes
+ * first: the names may be too many for the window. */
+function stopped() {
+  const halts = [...ui.halts].map(([id, one]) => ({ id, ...one }));
+  const others = halts.filter(({ here }) => !here);
+  const here = halts.length - others.length;
+  const red = (...words) => h("span", { class: "wrong" }, words, " ");
+  fill(at("stopped"), [ui.unsure && red(ui.unsure.words), others.length > 0 && red(text.notStopped(others.length)),
+    ui.counts && (here || !others.length) && h("span", null, text.stopped(here), " "),
+    ...others.map(({ id, why, told }) => red(agentName(id), ": ", why && [said(why), " "], told && text.told))].filter(Boolean));
 }
+async function stop(agent) {
+  const mine = ui;
+  const turn = (mine.turn += 1);
+  // The latest press wins, whichever is answered first.
+  const unsure = (words) => {
+    const later = Math.max(mine.unsure?.turn ?? 0, mine.sure.get(undefined) ?? 0, mine.sure.get(agent) ?? 0);
+    if (later <= turn) mine.unsure = { turn, agent, words };
+    stopped();
+  };
+  const { done } = await ask("stop", agent ? { agent } : {}, unsure);
+  if (!done || mine !== ui) return;
+  const why = new Map(done.failed.map(({ id, words }) => [id, words]));
+  for (const id of new Set([...done.here, ...done.told, ...why.keys()])) {
+    if (ui.halts.get(id)?.turn > turn) continue;
+    ui.halts.set(id, { turn, here: done.here.includes(id), told: done.told.includes(id), why: why.get(id) });
+  }
+  mine.sure.set(agent, Math.max(turn, mine.sure.get(agent) ?? 0));
+  // A stop of one agent says nothing of the others.
+  if (ui.unsure?.turn < turn && (!agent || ui.unsure.agent === agent)) ui.unsure = null;
+  ui.counts = true;
+  if (done.unwritten) unsure(said(done.unwritten));
+  settled();
+}
+/** Forgets that an agent stopped, or would, once the state showed that it did, then that it runs
+ * again. That it shows as stopped is no proof for one that did not: its home may have the stop, and
+ * not its machine. */
+function settled() {
+  for (const [id, one] of ui.halts) {
+    if (state.agents.find((agent) => agent.id === id)?.runs !== "yes") one.seen = true;
+    else if (one.seen) {
+      if (one.why) one.told = false;
+      else ui.halts.delete(id);
+      ui.counts &&= [...ui.halts.values()].some(({ here }) => here);
+    }
+  }
+  stopped();
+}
+
+/** Sends the messages one after the other. Each one keeps its place, the one that it is for and its
+ * key until the program has it. When one does not leave, those behind it wait for the person too. */
+async function leave() {
+  const mine = ui;
+  const [one] = mine.leaving.filter(({ stays }) => !stays);
+  if (!one || mine.busy) return;
+  const { log, to, words, key } = one;
+  const { done } = await ask("write", { log, to, text: words, key });
+  if (mine !== ui) return;
+  if (done) {
+    mine.leaving = mine.leaving.filter((other) => other !== one);
+    // The next one takes this away at once, when there is one.
+    notice("", text.sent);
+  } else for (const other of mine.leaving) other.stays = true;
+  draw();
+  void leave();
+}
+/** The messages that the program does not have yet, of one channel or of all. */
+const unsent = (of) => ui.leaving.filter(({ log }) => !of || log === of).map((one) => {
+  const { log, to, name, words, key, stays } = one;
+  const out = () => (ui.leaving = ui.leaving.filter((other) => other !== one));
+  return h("article", { key }, h("h2", null, stays ? text.stays : text.leaves), terms([text.draftIn, !of && channel(log)], [text.draftTo, name]), exact(words),
+    stays && h("div", { class: "row" }, button(text.resend, () => ((one.stays = false), draw(), leave())),
+      of && !ui.typed[log]?.words && button(text.edit, () => {
+        out();
+        ui.typed[log] = { words, to: to[0] };
+        ui.draft += 1;
+        draw();
+        at("message")?.focus();
+      }), button(text.takeOut, () => (out(), draw()))));
+});
 /** Shows what would be signed, for a goal or for the rest of a gesture. */
 async function review(what) {
   const { done } = await ask("show", { ...what, lang });
@@ -194,12 +283,13 @@ function sign(what, { text: words, digest }) {
   setTimeout(() => ((panel.ready = true), draw()), READ);
 }
 async function confirm() {
-  const { what, digest, ready } = ui.panel;
+  const { what, digest, ready, text: read } = ui.panel;
   if (!ready) return;
   const { done, refused } = await ask("confirm", { ...what, digest, lang });
   if (refused?.code === "changed") {
     sign(what, refused);
-    notice(text.changed);
+    const why = text.again[refused.why];
+    notice(why ? [why, refused.text !== read && ` ${text.otherText}`].filter(Boolean) : text.changed);
   } else if (done) {
     ui.sheet = null;
     open(null);
@@ -217,7 +307,7 @@ async function address(name, fields) {
 /** Opens a channel here. The state says so a little later. */
 async function enter(log) {
   const { done } = await ask("open", { log });
-  if (done) Object.assign(ui, { log, met: state?.open?.log === log });
+  if (done) Object.assign(ui, { log, met: state?.open?.log === log, closed: false });
   focus();
   return done;
 }
@@ -247,7 +337,7 @@ function signing({ text: words }) {
   ];
 }
 
-function gesture({ id, goal, name, steps, next, why }) {
+function gesture({ id, goal, name, steps, next, why, stopped: came }) {
   const acts = {
     confirm: () => button(text.review, () => review({ gesture: id }), { class: "act" }),
     approve: () => [approval(id), button(text.getAddress, () => address("approve", { gesture: id }))],
@@ -257,7 +347,7 @@ function gesture({ id, goal, name, steps, next, why }) {
     h("h2", null, text.goal[goal], name && [" ", h("strong", null, name)]),
     h("ol", { class: "steps" }, steps.map(({ step, state, who: guest }, i) =>
       h("li", { class: state }, goal === "found" ? text.foundStep[i] : text.step[step], guest && [" : ", who(guest)], h("span", { class: "quiet" }, ` (${text.progress[state]})`)))),
-    h("p", { class: next === "refused" && "wrong" }, text.next[next], why && [" ", said(why)]),
+    h("p", { class: next === "refused" && "wrong" }, came && next === "confirm" ? text.stopCame : text.next[next], why && [" ", said(why)]),
     acts[next]?.(),
     goal !== "found" && h("details", null, h("summary", null, text.forget), h("p", null, text.forgetHelp),
       button(text.forget, async () => {
@@ -273,6 +363,8 @@ function setup() {
       ui.address ? [approval(), button(text.back, () => ((ui.address = null), focus()))] : form("link", text.linkButton, () => address("link", { server: at("server").value.trim() }),
         field("server", text.server, text.serverHint, { type: "url" }))];
   }
+  // Nobody knows yet whether an organisation lives: nothing here speaks of its sheets.
+  if (state.setup === "looking") return [h("h2", null, text.lookingTitle), h("p", null, text.lookingHelp), state.why && h("p", { class: "wrong" }, said(state.why))];
   if (state.setup === "founding") return [h("h2", null, text.founding), under("found")];
   const { kind = "organisation", code, step = "draw" } = ui.sheet ?? {};
   const move = (sheet) => {
@@ -300,7 +392,8 @@ function setup() {
 
 const waiting = () => state.gestures.filter(({ next }) => next !== "later");
 const held = () => state.drafts.filter(({ state: now }) => now !== "released");
-const pending = () => held().length + state.alerts.length + waiting().length;
+/** What waits for a decision. An alert that asks for none is not counted: the tab has a mark for it. */
+const pending = () => held().length + state.alerts.filter(({ owner }) => owner).length + waiting().length;
 
 /** The kind of a message is a word of its author: one that this page does not know has a frame. */
 const kindOf = (kind) => (Object.hasOwn(text.kind, kind) ? text.kind[kind] : theirs(kind));
@@ -335,8 +428,8 @@ function channels() {
   const sorted = [...state.channels.filter((room) => !isHome(room)), ...state.channels.filter(isHome)];
   const entry = ({ log, stands }) => h("li", { key: log, class: "row" },
     button(channel(log), () => enter(log)), h("span", { class: "quiet" }, text.stands[stands]));
-  return [under("channel"), state.channels.length ? h("ul", { class: "rows" }, sorted.map(entry)) : h("p", null, text.noChannel),
-    state.agents.length ? button(text.addChannel, () => open({ name: "channel" }), { class: "act" }) : h("p", null, text.firstAgent),
+  return [ui.closed && h("p", { key: "closed", class: "wrong", role: "alert" }, text.elsewhere), under("channel"), state.channels.length ? h("ul", { class: "rows" }, sorted.map(entry)) : h("p", null, text.noChannel),
+    state.agents.length ? button(text.addChannel, () => open({ name: "channel" }), { class: "act" }) : h("p", null, text.firstAgent), unsent(),
     sorted.some(isHome) && h("p", { class: "quiet" }, text.homeHelp), h("p", { class: "quiet" }, text.legend)];
 }
 
@@ -361,21 +454,20 @@ function conversation() {
     ui.past = { log, more: done.more, messages: [...done.messages, ...ui.past.messages] };
     draw();
   };
-  const send = async () => {
-    const [to] = chosen("to", room.members.map(({ id }) => id));
-    const what = { log, to: to ? [to] : [], text: at("message").value };
-    if (ui.sent?.what !== JSON.stringify(what)) ui.sent = { what: JSON.stringify(what), key: crypto.randomUUID() };
-    const { done } = await ask("write", { ...what, key: ui.sent.key });
-    if (!done) return;
-    ui.sent = null;
-    // What was typed since then is another message.
-    if ((ui.typed[log]?.words ?? what.text) === what.text) {
-      ui.draft += 1;
-      delete ui.typed[log];
-    }
-    notice("", text.sent);
+  const agentsHere = room.members.filter(({ agent }) => agent);
+  const send = () => {
+    const [to] = chosen("to", ["all", ...agentsHere.map(({ id }) => id)]);
+    const words = at("message").value;
+    // The browser asks for both. None is not everyone.
+    if (!to || !words) return;
+    const one = agentsHere.find(({ id }) => id === to);
+    ui.leaving.push({ log, to: one ? [to] : [], name: one ? who(one) : text.everyone, words, key: crypto.randomUUID() });
+    // The field is free at once for another message.
+    ui.draft += 1;
+    delete ui.typed[log];
     draw();
-    if (ui.log === log) at("message")?.focus();
+    at("message").focus();
+    void leave();
   };
   const message = ({ number, time, by, session, kind, to, text: words, reply_to: reply }) => h("li", { key: number },
     h("p", { class: "quiet" }, who(by), session && [", ", text.session, " ", theirs(session)], to.length > 0 && [" → ", list(to.map(who))], " · ", kindOf(kind), ` · ${date(time)}`),
@@ -386,10 +478,12 @@ function conversation() {
     more && button(text.earlier, earlier),
     messages.length ? h("ol", { class: "messages" }, messages.map(message)) : h("p", null, text.noMessage),
     // What the person was writing comes back with the one that it is for.
-    room.stands !== "over" && form(`write ${log} ${ui.draft}`, text.send, send,
-      field("message", text.message, null, { tag: "textarea", rows: 3, value: kept.words, oninput: () => keep({ words: at("message").value }) }),
-      choices("radio", "to", text.draftTo, [["all", [text.everyone]], ...room.members.filter(({ agent }) => agent).map(({ id, name }) => [id, [name ?? id.slice(0, 8)]])],
-        kept.to, () => keep({ to: chosen("to", ["all", ...room.members.map(({ id }) => id)])[0] }))),
+    room.stands === "over" ? kept.words && [h("p", null, text.unfinished), exact(kept.words)] : form(`write ${log} ${ui.draft}`, text.send, send,
+      field("message", text.message, null, { tag: "textarea", rows: 3, required: !ui.leaving.length, value: kept.words, oninput: () => keep({ words: at("message").value }) }),
+      choices("radio", "to", text.draftTo, [["all", [text.everyone]], ...agentsHere.map(({ id, name }) => [id, [name ?? id.slice(0, 8)]])],
+        kept.to, () => keep({ to: chosen("to", ["all", ...agentsHere.map(({ id }) => id)])[0] }))),
+    // Below the form: it moves nothing when it comes and goes.
+    unsent(log),
     h("p", { class: "quiet" }, text.legend)];
 }
 const NAME = { pattern: "[a-z][a-z0-9\\-]*", autocapitalize: "none" };
@@ -409,7 +503,8 @@ function agents() {
   const agent = ({ id, name, runs, why, home, settings }) => h("article", { key: id },
     h("h2", null, name), h("p", { class: runs !== "yes" && "wrong" }, text.runs[runs], why && [". ", said(why)]),
     // Right after the status, which is always there: a file that changes does not move it.
-    runs !== "stopped" && button(text.stop, () => stop(id)),
+    // One that shows as stopped, with a reason, may run still.
+    (runs !== "stopped" || why) && button(text.stop, () => stop(id)),
     runs === "absent" && [h("p", null, text.absent), command("agora up")],
     runs === "stopped" && home && h("p", null, text.restart),
     settings.wrong && h("p", { class: "wrong" }, said(settings.wrong)),
@@ -455,7 +550,8 @@ function focus() {
 }
 function go() {
   if (token === null || state === null) return;
-  ui.failed = null;
+  Object.assign(ui, { halts: new Map(), unsure: null, counts: false });
+  stopped();
   notice();
   open(null);
 }
@@ -464,6 +560,7 @@ function go() {
 function tell(next) {
   const first = state === null;
   const before = state && pending();
+  const heard = (state ?? next).alerts.map((one) => JSON.stringify(one));
   if (state && state.setup !== next.setup) notice();
   state = next;
   if (state.setup !== "link" && ui.address?.of === undefined) ui.address = null;
@@ -471,12 +568,15 @@ function tell(next) {
   const shown = state.open?.log ?? null;
   if (first) Object.assign(ui, { log: shown, met: true });
   if (shown === ui.log) ui.met = true;
-  const lost = ui.log !== null && ui.met && shown !== ui.log;
-  if (lost) ui.log = null;
+  // The list of channels says that it closed. A notice would take the person away from what they read.
+  if (ui.log !== null && ui.met && shown !== ui.log) Object.assign(ui, { log: null, closed: true });
   gather();
   draw();
-  if (lost) notice(text.elsewhere);
-  if (pending() > before) at("note").textContent = text.pending(pending());
+  settled();
+  const more = pending() > before;
+  // One that takes the place of another changes neither the number nor the mark.
+  const came = state.alerts.some((one) => !heard.includes(JSON.stringify(one)) && !(more && one.owner));
+  if (more || came) at("note").textContent = [more && text.pending(pending()), came && text.alertCame].filter(Boolean).join(" ");
 }
 
 /** Draws the screen. One that cannot be drawn says so, and keeps nobody from stopping everything. */
@@ -501,7 +601,8 @@ function paint() {
   at("title").textContent = text[title];
   document.title = `${count ? `(${count}) ` : ""}${text[title]} · Agora`;
   fill(at("tabs"), now === "setup" ? [] : Object.keys(SCREENS).map((name) =>
-    h("li", { key: name }, h("a", { href: `#${name}`, "aria-current": name === now && "page", onclick: () => void (name === now && go()) }, text[name], name === "decide" && count > 0 && ` (${count})`))));
+    h("li", { key: name }, h("a", { href: `#${name}`, "aria-current": name === now && "page", onclick: () => void (name === now && go()) }, text[name], name === "decide" && [count > 0 && ` (${count})`,
+      state.alerts.some(({ owner }) => !owner) && [h("span", { class: "alerted", "aria-hidden": "true" }, " ●"), h("span", { class: "aside" }, text.alerted)]]))));
   const held = document.activeElement;
   fill(at("screen"), [h("div", { key: ui.panel?.name ?? now }, body(ui.panel))]);
   // What had the focus is gone: the title takes it, or a keyboard would start again from the top.

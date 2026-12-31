@@ -20,6 +20,12 @@ thread_local! {
     static STOP: Cell<Option<&'static str>> = const { Cell::new(None) };
     static FAIL: Cell<Option<(&'static str, i32)>> = const { Cell::new(None) };
     static STEPS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    static MEANWHILE: RefCell<Option<Meanwhile>> = const { RefCell::new(None) };
+}
+type Meanwhile = (&'static str, Box<dyn FnOnce()>);
+/// Do this once, as soon as the step of this name is done.
+pub fn meanwhile(here: &'static str, what: impl FnOnce() + 'static) {
+    MEANWHILE.set(Some((here, Box::new(what))));
 }
 pub fn cut(here: &str) {
     if STOP.get() == Some(here) {
@@ -27,17 +33,25 @@ pub fn cut(here: &str) {
         panic!("the test stops the program at `{here}`");
     }
 }
-/// Does it, writes it down, then stops or fails there when a test asks.
+/// Does it, writes it down, then stops or fails there when a test asks. With `no ` before the
+/// name, it fails and nothing is done.
 pub fn step(here: &str, run: impl FnOnce() -> std::io::Result<()>) -> std::io::Result<()> {
+    let refused = |(point, _): &(&str, i32)| point.strip_prefix("no ") == Some(here);
+    if let Some((_, code)) = FAIL.get().filter(refused) {
+        return Err(std::io::Error::from_raw_os_error(code));
+    }
     run()?;
     STEPS.with_borrow_mut(|steps| steps.push(here.into()));
+    if let Some((_, what)) = MEANWHILE.with_borrow_mut(|one| one.take_if(|(at, _)| *at == here)) {
+        what();
+    }
     cut(here);
     match FAIL.get() {
         Some((point, code)) if point == here => Err(std::io::Error::from_raw_os_error(code)),
         _ => Ok(()),
     }
 }
-/// Every step of this name is done, and answers this error of the system.
+/// Every step of this name answers this error of the system.
 pub fn fail(how: Option<(&'static str, i32)>) {
     FAIL.set(how);
 }
@@ -711,6 +725,15 @@ fn a_directory_put_in_its_place_is_refused() {
 
 #[test]
 fn only_a_file_of_a_bounded_size_is_read() {
+    // It starts as a vault does, so only its length can refuse it.
+    let (long, vault) = given();
+    drop(vault);
+    let file = File::options().write(true).open(long.join("vault")).unwrap();
+    for (len, right) in [(MAX, true), (MAX + 1, false)] {
+        file.set_len(len).unwrap();
+        let said = Vault::way_of(&long);
+        assert_eq!(matches!(said, Ok(Way::Given)), right, "{len}: {said:?}");
+    }
     let (root, mut vault) = given();
     let most = seal::MAX as usize - fs::metadata(root.join("vault")).unwrap().len() as usize;
     assert!(matches!(vault.put("more", &vec![0; most]), Err(Error::TooLarge)));
@@ -780,4 +803,18 @@ fn the_real_keyring_keeps_a_key() {
     let entry = vault.lid.header.entry();
     vault.rekey(Key::Given(&GIVEN)).unwrap();
     assert!(System.get(&entry).unwrap().is_none());
+}
+
+/// The name of the file may come from a rename that was never made durable. After `Reopen`, the old
+/// key is let go once the vault has opened again.
+#[test]
+fn an_opening_makes_the_name_durable() {
+    let (root, vault) = given();
+    drop(vault);
+    steps();
+    drop(open(&root, Key::Given(&GIVEN), Fake::new()).unwrap());
+    assert_eq!(steps(), ["held"]);
+    fail(Some(("held", 5)));
+    assert!(matches!(open(&root, Key::Given(&GIVEN), Fake::new()), Err(Error::Io(_))));
+    fail(None);
 }

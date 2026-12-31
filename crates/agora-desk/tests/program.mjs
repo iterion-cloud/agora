@@ -6,6 +6,8 @@ import { createHash } from "node:crypto";
 const words = (en, fr = en) => ({ en, fr });
 const refused = (code, text, more) => ({ refused: { code, words: text, ...more } });
 const gone = refused("gone", words("It is no longer there.", "Ce n’est plus là."));
+const digest = (text) => createHash("sha256").update(text).digest("hex");
+const LOOKING = refused("looking", words("The directory is not read yet.", "L’annuaire n’est pas encore lu."));
 const FIELDS = {
   link: ["server"], code: ["kind"], typed: ["code", "kind"], approve: ["gesture"], forget: ["gesture"],
   decline: ["draft"], write: ["key", "log", "text", "to"], open: ["log"], earlier: ["before", "log"],
@@ -22,6 +24,14 @@ export class Program {
   extra = "";
   asked = [];
   stops = 0;
+  /** What each text was shown after, by its digest. */
+  shown = new Map();
+  /** The digests that were confirmed since their text was shown. */
+  made = new Set();
+  /** The agents whose machine does not say that it stopped. */
+  hangs = new Set();
+  /** Ten minutes went by since the texts were shown. */
+  late = false;
   constructor(state = {}) {
     const device = { account: "account-1", server: "https://server.example", level: "shared", token_ends: 1798761600 };
     this.state = { setup: "link", device, agents: [], channels: [], open: null, drafts: [], gestures: [], alerts: [], ...state };
@@ -29,7 +39,7 @@ export class Program {
     this.count = 0;
   }
   id() {
-    return createHash("sha256").update(String((this.count += 1))).digest("hex").slice(0, 32);
+    return digest(String((this.count += 1))).slice(0, 32);
   }
   text(goal, lang) {
     const [[kind, given]] = Object.entries(goal);
@@ -43,31 +53,62 @@ export class Program {
       settings: words(`${known?.name} follows these settings.`, `${known?.name} suit ces réglages.`),
       draft: words("This message leaves.", "Ce message part."),
     }[kind][lang];
-    const border = (text) => text.replace(/\n{5,}/g, (gap) => `\n\0${gap.length - 1}\n`).split("\n")
+    const border = (text) => text.replace(/\n(?:[ \t\xa0\u061c\u1680\u2000-\u200a\u200c-\u200f\u202f\u205f\u2800\u3000\ufe0e\ufe0f\ufffc\u{13441}\u{13442}\u{1d159}]*\n){4,}/gu, (gap) => `\n\0${gap.split("\n").length - 2}\n`).split("\n")
       .map((line) => (line.startsWith("\0") ? `(${line.slice(1)} ${say("empty lines", "lignes vides")})` : `│ ${line}`));
     const name = ({ id, name: own }) => own ?? id.slice(0, 8);
+    // A channel may be called “nothing”: its identifier says that it is one.
+    const channel = (label) => `${label} (${this.state.channels.find((one) => one.name === label)?.log ?? digest(label).slice(0, 32)})`;
+    /** The words of others, each block under its title, after the number of lines of each one. */
+    const others = (...blocks) => [
+      `${say("Below, what others wrote starts with │. Lines under each title:", "Plus bas, ce que d’autres ont écrit commence par │. Lignes sous chaque titre :")} ${blocks.map(([, rows]) => rows.length).join(" + ")}.`,
+      ...blocks.flat(2),
+    ];
+    const reply = draft?.reply_to;
+    const by = reply && name(reply.by);
+    const kinds = { note: ["a note", "une note"], question: ["a question", "une question"], action: ["a request to act", "une demande d’agir"] };
+    const reasons = {
+      wider_audience: ["someone in the channel has no access to what it has read", "quelqu’un du canal n’a pas accès à ce qu’il a lu"],
+      first_contact: ["it never wrote there, or to this one", "il n’a jamais écrit là, ou à ce destinataire"],
+      secret: ["the text looks like a password or a key", "le texte ressemble à un mot de passe ou à une clé"],
+      always: ["you asked to see all its messages", "tu as demandé à voir tous ses messages"],
+    };
+    const room = draft && this.state.channels.find(({ log }) => log === draft.channel);
     const about = draft ? [
-      `${say("From", "De")}: ${name(draft.agent)}`,
-      `${say("In", "Dans")}: ${this.state.channels.find(({ log }) => log === draft.channel).name}`,
+      `${say("From", "De")}: ${name(draft.agent)}${draft.session ? `${say(", in a session that it calls", ", dans une séance qu’il appelle")} ${draft.session}` : ""}`,
+      `${say("What", "Quoi")}: ${say(...kinds[draft.kind])}`,
+      `${say("In", "Dans")}: ${channel(room.name)}${room.stands === "over" ? say(", which is over", ", qui est terminé") : ""}`,
       `${say("To", "Pour")}: ${draft.to.map(name).join(", ") || say("the whole channel", "tout le canal")}`,
-      `${say("It has read", "Il a lu")}: ${draft.sources.join(", ")}`,
-      given.scope === "day" ? say("For 24 hours, for this channel, these sources and this reason.", "Pendant 24 heures, pour ce canal, ces sources et cette raison.") : say("Once.", "Une fois."),
-      ...(draft.reply_to ? [`${say("In answer to", "En réponse à")} ${name(draft.reply_to.by)}:`, ...border(draft.reply_to.text)] : []),
-      draft.reply_to?.cut && say("(only its start)", "(le début seulement)"),
-      say("The message, whole:", "Le message entier :"), ...border(draft.text),
+      ...(reply ? [reply.text ? say(`It answers a message of ${by}. It is below.`, `Il répond à un message de ${by}. Il est plus bas.`)
+        : say(`It answers a message of ${by}, that this computer does not have.`, `Il répond à un message de ${by}, que cet ordinateur n’a pas.`)] : []),
+      ...(draft.hops ? [say(`Agents have answered each other ${draft.hops} times already.`, `Des agents se sont déjà répondu ${draft.hops} fois.`)] : []),
+      ...draft.why.map((reason) => `${say("It asks because", "Il demande, car")} ${say(...reasons[reason])}.`),
+      ...draft.sources.map((source) => `${say("It has read", "Il a lu")}: ${channel(source)}`),
+      given.scope === "day" && draft.day ? say("For 24 hours, for this channel, these sources and this reason.", "Pendant 24 heures, pour ce canal, ces sources et cette raison.") : say("Once.", "Une fois."),
+      ...others(
+        ...(reply?.text ? [[say("What it answers:", "Ce à quoi il répond :"), [...border(reply.text), ...(reply.cut ? [say("(only its start)", "(seulement son début)")] : [])]]] : []),
+        [say("The message, whole:", "Le message, en entier :"), border(draft.text)],
+      ),
     ] : known ? [
       known.runs === "stopped" ? say(`It is stopped since 08:00 (stop ${this.stops}). It starts again.`, `Il est arrêté depuis 08:00 (arrêt ${this.stops}). Il repart.`) : say("It runs since 08:00.", "Il est en marche depuis 08:00."),
       say("The file names no channel and no folder.", "Le fichier ne nomme ni canal ni dossier."),
-      ...(known.settings.changed ? [say("What changes:", "Ce qui change :"), "│ + limits: { default: { send: ask } }"] : [say("Nothing changes.", "Rien ne change.")]),
-      say("What Agora understood of your file:", "Ce qu’Agora a compris de ton fichier :"), ...border(known.settings.text.trim()),
-    ] : border(JSON.stringify(given, null, 2));
-    return `${[effect, ...about.filter((line) => typeof line === "string")].join("\n")}${this.extra}`;
+      ...(known.settings.changed ? [] : [say("Nothing changes.", "Rien ne change.")]),
+      ...others(
+        ...(known.settings.changed ? [[say("What changes:", "Ce qui change :"), ["│ + limits: { default: { send: ask } }"]]] : []),
+        [say("All the settings, as Agora understood your file:", "Tous les réglages, comme Agora a compris ton fichier :"), border(known.settings.text.trim())],
+      ),
+    ] : others([say("What you chose:", "Ce que tu as choisi :"), border(JSON.stringify(given, null, 2))]);
+    return `${[effect, ...about].join("\n")}${this.extra}`;
   }
   show({ goal, gesture, lang }) {
     const real = goal ?? this.state.gestures.find(({ id }) => id === gesture)?.real;
     if (!real) return gone;
+    if (real.found && this.state.setup === "looking") return LOOKING;
     const text = this.text(real, lang);
-    const digest = createHash("sha384").update(JSON.stringify([real, text])).digest("hex");
+    // A stop of the page ends what was shown before, except for a draft.
+    const shown = JSON.stringify([real, text, real.draft ? 0 : this.stops]);
+    const digest = createHash("sha384").update(shown).digest("hex");
+    this.shown.set(digest, this.stops);
+    this.made.delete(digest);
     return { done: { text, digest } };
   }
   /** One request of the page, with exactly its fields. */
@@ -78,16 +119,23 @@ export class Program {
       const what = "goal" in fields ? "goal" : "gesture";
       assert.deepEqual(given, [...(name === "confirm" ? ["digest"] : []), what, "lang"].sort());
       assert.ok(["en", "fr"].includes(fields.lang));
+      // The same press again after a cut: it is done, whatever came since.
+      if (name === "confirm" && this.made.has(fields.digest)) return { done: {} };
     } else if (name !== "stop") assert.deepEqual(given, FIELDS[name], name);
     return this[name](fields) ?? { done: {} };
   }
   link({ server }) {
     if (!server.startsWith("https://")) return refused("address", words("This is not the address of a server.", "Ce n’est pas l’adresse d’un serveur."));
     this.state.device.server = server;
-    this.soon = () => (this.state.setup = "linked");
+    // The directory is read after the approval, and only then does the program know.
+    this.soon = () => {
+      this.state.setup = "looking";
+      this.soon = () => ((this.state.setup = "linked"), (this.soon = null));
+    };
     return { done: { address: `${server}/agora-auth?code_challenge=example` } };
   }
   code({ kind }) {
+    if (this.state.setup === "looking") return LOOKING;
     const signs = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
     const bytes = createHash("sha512").update(`${kind} ${this.id()}`).digest();
     const code = [...bytes.subarray(0, 56)].map((byte) => signs[byte % 32]).join("").match(/.{4}/g).join("-");
@@ -95,6 +143,7 @@ export class Program {
     return { done: { code } };
   }
   typed({ code }) {
+    if (this.state.setup === "looking") return LOOKING;
     if (code.replace(/[\s-]/g, "").toUpperCase() !== this.sheet?.replaceAll("-", "")) {
       return refused("paper", words("A sign is wrong, or two are swapped. Compare with your sheet.", "Un signe est faux, ou deux sont échangés. Compare avec ta feuille."));
     }
@@ -102,8 +151,12 @@ export class Program {
   confirm({ digest, ...what }) {
     const { done } = this.show(what);
     if (!done) return gone;
-    if (done.digest !== digest) return refused("changed", words("The text changed."), done);
-    if (what.gesture) return void (this.state.gestures.find(({ id }) => id === what.gesture).next = "later");
+    const draft = what.goal?.draft;
+    const why = !draft && this.shown.get(digest) < this.stops ? "stopped" : this.late ? "late" : undefined;
+    this.late = false;
+    if (why || done.digest !== digest) return refused("changed", words("Read it again."), { ...done, why });
+    this.made.add(digest);
+    if (what.gesture) return void Object.assign(this.state.gestures.find(({ id }) => id === what.gesture), { next: "later", stopped: false });
     const [[goal, given]] = Object.entries(what.goal);
     if (goal === "draft") return void Object.assign(this.state.drafts.find(({ id }) => id === given.id), { state: "released" });
     const name = given.name ?? this.state.agents.find(({ id }) => id === given.agent)?.name;
@@ -152,19 +205,30 @@ export class Program {
   stop({ agent }) {
     this.stops += 1;
     const agents = this.state.agents.filter(({ id }) => !agent || id === agent);
-    const absent = agents.filter(({ runs }) => runs === "absent");
-    for (const one of agents) if (one.runs === "yes") one.runs = "stopped";
     // What was confirmed before the stop starts no agent after it.
-    for (const one of this.state.gestures) if (["agent", "settings"].includes(one.goal) && (!agent || one.real.settings?.agent === agent)) one.next = "confirm";
-    const failed = absent.map(({ id }) => ({ id, words: words("Agora does not run there.", "Agora n’y tourne pas.") }));
-    return { done: { here: agents.filter(({ runs }) => runs === "stopped").map(({ id }) => id), told: [], failed } };
+    for (const one of this.state.gestures) if (["agent", "settings"].includes(one.goal) && (!agent || one.real.settings?.agent === agent)) Object.assign(one, { next: "confirm", stopped: true });
+    const done = { here: [], told: [], failed: [] };
+    for (const one of agents) {
+      const { id, runs, home } = one;
+      const why = runs === "absent" ? words("Agora does not run there.", "Agora n’y tourne pas.") : this.hangs.has(id) ? words("Its machine does not answer.", "Sa machine ne répond pas.") : null;
+      if (why) done.failed.push({ id, words: why });
+      else done.here.push(id);
+      // Its home has the stop: it shows as stopped, and says what is not sure.
+      if (why && home) done.told.push(id);
+      if (runs !== "absent") Object.assign(one, { runs: "stopped", why: why ? words("Its machine has not said so: it may still run", "Sa machine ne l’a pas confirmé : il tourne peut-être encore") : undefined });
+    }
+    return { done };
   }
   /** One step further, for what waits on others. Answers whether something moved. */
   tick() {
-    if (this.soon) return (this.soon(), (this.soon = null), true);
-    // A draft leaves once nothing holds it back.
-    const sent = this.state.drafts.findIndex(({ agent, state }) => state === "released" && this.runs(agent.id));
-    if (sent >= 0) return (this.state.drafts.splice(sent, 1), true);
+    if (this.soon) return (this.soon(), true);
+    // A draft leaves once nothing holds it back: the same message shows in its channel.
+    const sent = this.state.drafts.find(({ agent, state }) => state === "released" && this.runs(agent.id));
+    if (sent) {
+      const { agent, channel, kind, to, text, reply_to } = sent;
+      this.state.drafts = this.state.drafts.filter((one) => one !== sent);
+      return (this.say(channel, agent, text, { kind, to, reply_to }), true);
+    }
     const gesture = this.state.gestures.find(({ next }) => ["later", "approve"].includes(next));
     if (!gesture) return false;
     const step = gesture.steps.find(({ state }) => state !== "done");
@@ -197,7 +261,7 @@ export class Program {
     }
     if (goal === "settings") {
       const agent = this.state.agents.find(({ id: known }) => known === real.settings.agent);
-      agent.runs = "yes";
+      Object.assign(agent, { runs: "yes", why: undefined });
       agent.settings.changed = false;
     }
   }
@@ -218,7 +282,7 @@ export function busy() {
   program.state.drafts.push({
     id: program.id(), agent: program.who(builder.id), channel: room.log, kind: "question", to: [STRANGER], day: true,
     text: "The key is sk-example-0000. Can you try it?", why: ["wider_audience", "secret"], sources: ["finance", "legal"],
-    state: "waits", reply_to: { by: STRANGER, text: "Do you have the key?" },
+    state: "waits", session: "release-7k3q", hops: 2, reply_to: { by: STRANGER, text: "Do you have the key?" },
   });
   const steps = STEPS.agent.map((step, i) => ({ step, state: i ? "ahead" : "asked" }));
   const real = { agent: { name: "tester", preset: "quiet" } };

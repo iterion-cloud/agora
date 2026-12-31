@@ -1,5 +1,5 @@
 use super::*;
-use crate::tests::{fail, listed, root, steps, stop_at};
+use crate::tests::{fail, listed, meanwhile, root, steps, stop_at};
 use std::{fs, path::PathBuf, process::Command};
 
 /// What a disk answers when it is full, and when it fails.
@@ -291,8 +291,9 @@ fn what_reaches_the_disk_comes_in_order() {
     let root = root();
     steps();
     let pieces = create(&root);
-    let new = ["written", "synced", "renamed", "placed"];
-    assert_eq!(steps(), new);
+    let opened = ["held", "written", "synced", "renamed", "placed"];
+    let new = &opened[1..];
+    assert_eq!(steps(), opened);
     pieces.store(&[set("a", "1")]).unwrap();
     assert_eq!(steps(), ["appended", "stored"]);
     pieces.store(&[set("a", vec![0; 3 << 20])]).unwrap();
@@ -301,7 +302,7 @@ fn what_reaches_the_disk_comes_in_order() {
     assert_eq!(steps(), new);
     drop(pieces);
     drop(open(&root).unwrap());
-    assert_eq!(steps(), new);
+    assert_eq!(steps(), opened);
 }
 
 /// Run an ignored test on its own, under these limits of the shell.
@@ -333,7 +334,7 @@ fn full() {
     let large = [("a".to_owned(), vec![2; 20_000].into())].into();
     let mut state = pieces.state();
     let state = &mut *state;
-    let new = Log::begin(&mut state.dir, NAME, &state.secret, &large);
+    let new = Log::begin(&mut state.dir, NAME, &state.secret, &large, false);
     assert!(matches!(new, Err(Error::Io(_))));
     assert_eq!(bytes(&root), before);
     assert_eq!(listed(&root), [FILE]);
@@ -368,6 +369,8 @@ fn a_small_change_needs_little_room() {
         pieces.store(&[set("b", "3")]).unwrap();
         assert!(steps().contains(&"placed".to_owned()));
         assert!(bytes(&root).len() < 2_000_000);
+        assert_eq!(pieces.state().patience, 0);
+        assert_eq!(pieces.state().short, 0);
         drop(pieces);
         let want = [("agents".to_owned(), b"stop".to_vec()), ("b".to_owned(), b"3".to_vec())];
         assert_eq!(open(&root).unwrap().load().unwrap(), want);
@@ -379,6 +382,98 @@ fn a_small_change_needs_little_room() {
         assert_eq!(listed(&root), [FILE]);
         fail(None);
     }
+}
+
+/// Erasing leaves less to write, so the room is asked for again.
+#[test]
+fn erasing_gives_the_room_back() {
+    let root = root();
+    let pieces = create(&root);
+    pieces.store(&[set("large", vec![0; 3 << 20])]).unwrap();
+    fail(Some(("written", ENOSPC)));
+    for n in 1..4 {
+        pieces.store(&[set("large", vec![n; 3 << 20])]).unwrap();
+    }
+    steps();
+    pieces.store(&[set("a", "1")]).unwrap();
+    assert_eq!(steps(), ["appended", "stored"]);
+    fail(None);
+    assert!(bytes(&root).len() > 9 << 20);
+    pieces.store(&[erase("large")]).unwrap();
+    assert!(bytes(&root).len() < 1_000);
+    assert_eq!(all(&pieces)["a"], b"1");
+}
+
+/// A change in place needs no other descriptor. `ENFILE` and `EMFILE` say that none is left.
+#[test]
+fn a_change_needs_no_new_descriptor() {
+    for code in [23, 24] {
+        let root = root();
+        let pieces = create(&root);
+        pieces.store(&[set("large", vec![1; 3 << 20])]).unwrap();
+        fail(Some(("no written", code)));
+        pieces.store(&[erase("large"), set("agents", "stop")]).unwrap();
+        fail(None);
+        assert_eq!(all(&pieces)["agents"], b"stop");
+    }
+}
+
+#[test]
+fn a_rename_that_is_refused_changes_nothing_and_leaves_no_file() {
+    let root = root();
+    let pieces = create(&root);
+    pieces.store(&[set("large", vec![1; 3 << 20])]).unwrap();
+    let before = bytes(&root);
+    fail(Some(("no renamed", EIO)));
+    assert!(matches!(pieces.store(&[erase("large")]), Err(Error::Io(_))));
+    assert_eq!(bytes(&root), before);
+    fail(Some(("no renamed", ENOSPC)));
+    pieces.store(&[erase("large"), set("a", "1")]).unwrap();
+    fail(None);
+    assert_eq!(listed(&root), [FILE]);
+    assert_eq!(all(&pieces).len(), 1);
+}
+
+/// `/dev/null` cannot be synced, on Linux or on macOS.
+#[test]
+fn what_cannot_be_synced_says_so() {
+    let null = File::open("/dev/null").unwrap();
+    for change in [false, true] {
+        assert!(durable("a name", &null, change).is_err());
+    }
+}
+
+/// An end that nobody could read may be a stop. It is said until something is written after it.
+#[test]
+fn a_torn_end_is_said_until_a_change_is_stored() {
+    let (root, mut file, states) = four();
+    *file.last_mut().unwrap() ^= 1;
+    write(&root, &file);
+    // The file has taken its place each time, and the program does not hear what `torn` says.
+    for point in ["renamed", "placed"] {
+        fail(Some((point, EIO)));
+        assert!(matches!(open(&root), Err(Error::Reopen)));
+        fail(None);
+        stop_at(point, || _ = open(&root));
+    }
+    for _ in 0..2 {
+        let pieces = open(&root).unwrap();
+        assert!(pieces.torn());
+        assert_eq!(all(&pieces), states[2]);
+        // A change that is refused is none.
+        fail(Some(("appended", ENOSPC)));
+        assert!(matches!(pieces.store(&[set("alert", "1")]), Err(Error::Io(_))));
+        fail(None);
+        // So is a call without any.
+        pieces.store(&[]).unwrap();
+        assert_eq!(all(&pieces), states[2]);
+    }
+    let pieces = open(&root).unwrap();
+    pieces.store(&[set("alert", "1")]).unwrap();
+    pieces.store(&[set("b", "2")]).unwrap();
+    assert_eq!(all(&pieces).len(), states[2].len() + 2);
+    drop(pieces);
+    assert!(!open(&root).unwrap().torn());
 }
 
 /// On a network, a rename can be done and answer an error.
@@ -440,6 +535,12 @@ fn a_large_change_that_is_cut_is_a_cut() {
             assert!(!follows(&file[..file.len() - cut], SEAL, 1), "{len} without {cut}");
         }
     }
+    // The end of what was written, then zeros, reads as a block of number 0.
+    let mut file = [&[0; SEAL][..], &64_u32.to_be_bytes(), &1_u64.to_be_bytes()].concat();
+    file.extend([7; 12]);
+    file.extend([0, 0, 0, SEAL as u8]);
+    file.resize(200, 0);
+    assert!(!follows(&file, SEAL, 1));
     let root = root();
     drop(create(&root));
     let head = [&((16_u32 << 20) + 30).to_be_bytes()[..], &1_u64.to_be_bytes()].concat();
@@ -481,7 +582,8 @@ fn zeros() {
     assert!(matches!(open(&root), Err(Error::Format)));
 }
 
-/// Looks for the text in the whole memory of a program that runs nothing else.
+/// Looks for the text in the whole memory of a program that runs nothing else, after each step:
+/// the next one could take the place of what stayed.
 #[cfg(target_os = "linux")]
 #[test]
 fn no_piece_stays_in_memory() {
@@ -492,39 +594,64 @@ fn no_piece_stays_in_memory() {
 #[ignore = "no_piece_stays_in_memory runs it, alone"]
 fn wiped() {
     use zeroize::Zeroize;
-    // It is written nowhere as it is.
+    // The text is written nowhere as it is.
     let mask: Vec<u8> = (0..48).map(|n| n * 5 + 1).collect();
     let text = || mask.iter().map(|b| b ^ 0x5a);
-    let found = || {
+    // It is there from the start, and takes the place of nothing.
+    let mut part = vec![0; 1 << 20];
+    let mut found = || {
         let maps = fs::read_to_string("/proc/self/maps").unwrap();
         let memory = File::open("/proc/self/mem").unwrap();
         let mut found = 0;
         for line in maps.lines().filter(|line| line.contains(" rw")) {
             let (start, end) = line.split(' ').next().unwrap().split_once('-').unwrap();
-            let [start, end] = [start, end].map(|n| u64::from_str_radix(n, 16).unwrap());
-            let mut bytes = Zeroizing::new(vec![0; (end - start) as usize]);
-            if memory.read_exact_at(&mut bytes, start).is_ok() {
-                found += bytes.windows(48).filter(|w| w.iter().copied().eq(text())).count();
+            let [mut at, end] = [start, end].map(|n| u64::from_str_radix(n, 16).unwrap());
+            while at + 48 <= end {
+                let part = &mut part[..(end - at).min(1 << 20) as usize];
+                if memory.read_exact_at(part, at).is_err() {
+                    break;
+                }
+                found += part.windows(48).filter(|w| w.iter().copied().eq(text())).count();
+                at += part.len() as u64 - 47;
             }
         }
+        part.zeroize();
+        part.resize(1 << 20, 0);
         found
     };
+    let changes = || -> Vec<Change> {
+        let piece = || text().cycle().take(48 * 100).collect::<Vec<_>>();
+        (0..20).map(|n| set(&format!("k/{n}"), piece())).collect()
+    };
+    let wipe = |mut changes: Vec<Change>| changes.iter_mut().for_each(|(_, p)| p.zeroize());
+
     let root = root();
     let pieces = create(&root);
-    let mut changes: Vec<_> = (0..20)
-        .map(|n| set(&format!("k/{n}"), text().cycle().take(48 * 100).collect::<Vec<_>>()))
-        .collect();
+    let given = changes();
     assert!(found() >= 2000);
-    // Enough for a new file too.
-    for _ in 0..14 {
-        pieces.store(&changes).unwrap();
+    wipe(given);
+    // What is freed may be taken again at once, or not: it depends on the size.
+    for count in [1, 2, 3, 5, 8, 13, 20] {
+        let given = changes();
+        pieces.store(&given[..count]).unwrap();
+        wipe(given);
+        assert_eq!(found(), 0, "after a change of {count}");
     }
+    let given = changes();
+    for _ in 0..20 {
+        pieces.store(&given).unwrap();
+        if pieces.state().log.next == 1 {
+            break;
+        }
+    }
+    assert_eq!(pieces.state().log.next, 1);
+    wipe(given);
+    assert_eq!(found(), 0, "after a new file");
     drop(pieces);
     let pieces = open(&root).unwrap();
-    changes.extend(pieces.load().unwrap().into_iter().map(|(key, piece)| (key, Some(piece))));
-    changes.iter_mut().for_each(|(_, piece)| piece.zeroize());
-    drop(pieces);
-    assert_eq!(found(), 0);
+    assert_eq!(found(), 0, "after an opening");
+    wipe(pieces.load().unwrap().into_iter().map(|(key, piece)| (key, Some(piece))).collect());
+    assert_eq!(found(), 0, "after a reading");
 }
 
 #[test]
@@ -556,6 +683,7 @@ fn stories_at_random() {
         let root = root();
         let mut pieces = create(&root);
         let mut model = Model::new();
+        let mut torn = false;
         for _ in 0..60 {
             let mut changes = BTreeMap::new();
             for _ in 0..=draw.below(4) {
@@ -571,7 +699,7 @@ fn stories_at_random() {
                     None => next.remove(&key),
                 };
             }
-            let length = bytes(&root).len();
+            let length = pieces.state().log.end as usize;
             let block = pieces.state().log.block(&changes).unwrap().len();
             let live = next.iter().map(|(key, piece)| size(key, piece)).sum::<u64>();
             // Otherwise `store` writes a new file.
@@ -595,6 +723,7 @@ fn stories_at_random() {
                     assert!(now == model || now == next);
                     seen[usize::from(grows)] += 1;
                     model = now;
+                    torn = pieces.torn();
                     continue;
                 }
                 1 => {
@@ -602,12 +731,13 @@ fn stories_at_random() {
                     let point = ["created", "written", "synced", "renamed"][draw.below(4)];
                     stop_at(point, || _ = open(&root));
                     pieces = open(&root).unwrap();
-                    assert!(!pieces.torn());
+                    assert_eq!(pieces.torn(), torn);
                     seen[2] += 1;
                 }
                 _ => {
                     pieces.store(&changes).unwrap();
                     model = next;
+                    torn = false;
                     seen[3] += 1;
                 }
             }
@@ -633,4 +763,75 @@ fn several_threads_store_at_once() {
     });
     drop(pieces);
     assert_eq!(all(&open(&root).unwrap()).len(), 40);
+}
+
+/// A change in place needs no other descriptor, even when a new file is due.
+#[test]
+fn a_change_goes_in_place_when_no_descriptor_is_left() {
+    limited("ulimit -n 64", "none_left");
+}
+#[test]
+#[ignore = "a_change_goes_in_place_when_no_descriptor_is_left runs it, with a limit"]
+fn none_left() {
+    let root = root();
+    let pieces = create(&root);
+    pieces.store(&[set("large", vec![1; 3 << 20])]).unwrap();
+    let mut held = Vec::new();
+    while let Ok(file) = File::open("/dev/null") {
+        held.push(file);
+    }
+    pieces.store(&[erase("large"), set("agents", "stop")]).unwrap();
+    drop(held);
+    assert_eq!(all(&pieces)["agents"], b"stop");
+}
+
+/// A new file takes its time to find no room, and the one in place can leave meanwhile.
+#[test]
+fn no_change_goes_to_a_file_that_left_while_a_new_one_was_tried() {
+    let root = root();
+    let pieces = create(&root);
+    pieces.store(&[set("large", vec![1; 3 << 20])]).unwrap();
+    let (copy, file) = (root.join("copy"), root.join(FILE));
+    fs::copy(&file, &copy).unwrap();
+    fail(Some(("written", ENOSPC)));
+    meanwhile("written", move || fs::rename(copy, file).unwrap());
+    let said = pieces.store(&[erase("large"), set("agents", "stop")]);
+    fail(None);
+    assert!(matches!(said, Err(Error::Damaged)), "{said:?}");
+}
+
+/// The first change after an end that nobody could read may write a new file. It holds the alert.
+#[test]
+fn a_new_file_ends_what_torn_says() {
+    let root = root();
+    let pieces = create(&root);
+    pieces.store(&[set("large", vec![1; 3 << 20])]).unwrap();
+    pieces.store(&[set("agents", "stop")]).unwrap();
+    drop(pieces);
+    let mut file = bytes(&root);
+    *file.last_mut().unwrap() ^= 1;
+    write(&root, &file);
+    let pieces = open(&root).unwrap();
+    assert!(pieces.torn());
+    steps();
+    pieces.store(&[erase("large"), set("alert", "1")]).unwrap();
+    assert!(steps().contains(&"placed".to_owned()));
+    drop(pieces);
+    assert!(!open(&root).unwrap().torn());
+}
+
+/// On a full disk, only a book that lost half of its size is worth another try.
+#[test]
+fn a_full_disk_is_not_asked_again_for_little() {
+    let root = root();
+    let pieces = create(&root);
+    pieces.store(&[set("small", "1"), set("large", vec![0; 3 << 20])]).unwrap();
+    fail(Some(("written", ENOSPC)));
+    for n in 1..4 {
+        pieces.store(&[set("large", vec![n; 3 << 20])]).unwrap();
+    }
+    steps();
+    pieces.store(&[erase("small")]).unwrap();
+    fail(None);
+    assert_eq!(steps(), ["appended", "stored"]);
 }

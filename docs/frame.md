@@ -101,11 +101,16 @@ It is written here because a client that does otherwise ends up alone.
 
 **The directory first.** A verdict depends on two logs, the one of the channel and the
 directory **at the position the entry cites**. A client that has not read that far reads on
-before it judges. One whose digest differs at that number was shown another directory: it
-says so, keeps both digests, and stops there. What the directory gained since does not
-count: another client may not have read it. The directories of two keys can share a log, and
-its digests: the group [names the key](#the-group) it was made under, and a client judges it
-with no other.
+before it judges. When that line is not there, its author may have it ready: the client goes
+past the entry only after [a line of its own](client.md#a-line-that-is-not-there). One whose
+digest differs at that number was shown another directory: it says so, keeps both digests, and
+stops there. What the directory gained since does not count: another client may not have read
+it. The directories of two keys can share a log, and its digests: the group
+[names the key](#the-group) it was made under, and a client judges it with no other.
+
+**What counted by a false directory is never let go of**, nor what was written by it. The others
+passed it, and judge what follows without it. So the client that finds out goes on no more in
+this channel: a member removes its device, and [lets it in again](#asking-to-come-in).
 
 **The signature.** The key is the one [the directory](directory.md) gives to the device, at
 that position. An unknown or revoked device signs nothing.
@@ -137,11 +142,12 @@ counted: rule 5 makes this cover every device shut out before.
    shut out, and its `directory` shows as revoked every device shut out so far, member or not.
    A newcomer has not read those revocations, and would judge without them.
 6. MLS accepts it for the current epoch, and something can be encrypted to each key of the tree
-   that it leaves: those of the members, and those above them, which its author draws. Otherwise
-   nobody could change the group any more, and MLS alone does not say so to every member. The
-   lifetime of the key of a device it adds is judged **at the time of the
-   entry**, never at the clock of the reader, and its author judges it too. A member keeps its
-   key past that lifetime.
+   that it leaves: those of the members, and those above them, which its author draws. A key has
+   1,568 bytes, and each of its coefficients is under 3,329. **None is there twice.** Otherwise
+   nobody could change the group any more, or nobody could come in, and MLS alone does not say
+   so to every member. The lifetime of the key of a device it adds is judged **at the time of
+   the entry**, never at the clock of the reader, and its author judges it too. A member keeps
+   its key past that lifetime.
 
 **A change that counts and that this device cannot open** has cut it off: its author made it
 so, or the device lost its state. The device stops sending, says so with the author's name,
@@ -149,9 +155,9 @@ and comes back as a new device. Ignoring the change would split the group in sil
 
 **Its own change.** A device neither replaces nor withdraws a change it has prepared, until
 the log has settled the epoch, or shows that this change counts for nothing. It also lets go
-of one that the relay refused for good, or that cites a directory its owner has let go of,
-once the log, read to its end since then, does not show it. One that finds in the log an entry of its own that it does not remember was
-restored from an old state: it stops sending, and comes back as a new device.
+of one that the relay refused for good, once the log, read to its end since then, does not show
+it. One that finds in the log an entry of its own that it does not remember was restored from an
+old state: it stops sending, and comes back as a new device.
 
 **A revocation** counts when the line it names revokes, by the directory's own rules. Anyone
 can post it. From then on, any member can remove the devices that this line shut out, whatever

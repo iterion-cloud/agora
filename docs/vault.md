@@ -82,7 +82,7 @@ On Linux the label is `Agora vault` and these 8 digits. On macOS the item is nam
 | `KeyringAsks` | The keyring asks the person before each change, and the crate cannot show the question. Trying again changes nothing: take another way |
 | `KeyringRefused` | Any other refusal, with the name or the number of the error. `TimedOut` when the time is over |
 | `KeyringWithoutKey` | The keyring works but does not have the key: another account, another machine, or a keyring that was reset |
-| `Reopen` | The change is in place but may not be durable. Drop the vault and open it again. After a `rekey`, open it with the new key: until then `way` still answers the old way. The old key stays in the keyring |
+| `Reopen` | The change may be in place, and may not be durable. Drop the vault and open it again. After a `rekey`, try the new key, then the old one: `way` still answers the old way. The old key stays in the keyring |
 | `OldKeyKept` | `rekey` succeeded, and the old key is still in the keyring |
 | `Busy`, `Exists`, `Missing`, `OpenToOthers`, `Replaced` | About the directory. `Missing` is a directory without a vault. A directory that is not there, as on a disk that is not mounted, is `Io`: do not make a new vault for it. As in [the client](client.md), a replaced directory may be an older copy |
 
@@ -127,7 +127,7 @@ The file is named `pieces`, in a directory of its own with the same rules as a v
 - **Each file has its own key**: HKDF-SHA-384 of the key of the caller, with the salt and the name.
 - **Each block authenticates its length, its number and the 16 bytes before it**, which are the tag of the previous block. So one that was moved or repeated does not open, nor does the one that follows a block that was removed. `open` then answers `Damaged`, or `torn` when many were removed.
 - **Block 0 holds every piece.** A new file is complete before it takes the place of the old one, as for a vault.
-- **A change adds one block.** When the file would pass twice what its pieces take, plus 1 MiB, the call writes a new file instead. Whoever waits for this call waits longer then: about half a second for 60 MB of pieces, on a CI machine. The memory it needs for a moment is several times the size of the pieces. When the disk has no room for a new file, the block is added all the same, and the next new file waits until this one has doubled.
+- **A change adds one block.** When the file would pass twice what its pieces take, plus 1 MiB, the call writes a new file instead. Whoever waits for this call waits longer then: about half a second for 60 MB of pieces, on a CI machine. The memory it needs for a moment is several times the size of the pieces. When the disk has no room for a new file, the block is added all the same, and the next new file waits until this one has doubled, or its pieces have lost half of their size. The same goes when the program has no descriptor left.
 - **Opening writes a new file too.** So a piece that was erased or replaced stays, encrypted, until the next opening or the next new file. Opening needs room on the disk, and a disk that can be written.
 - **All the pieces of a book take less than 4 GiB**, since the first block holds them.
 
@@ -136,22 +136,22 @@ The file is named `pieces`, in a directory of its own with the same rules as a v
 | Answer | Meaning |
 |---|---|
 | `Authentication` | The first block does not open: a wrong key or name, or an altered file |
-| `Damaged` | A block does not open and others follow it, or the file changed under the program, which `store` and `load` see. Nothing is changed or guessed: drop the value, and put a copy back |
-| `Missing` | No book here. **`open` never begins one**, since a lost book would come back empty without a word |
+| `Damaged` | A block does not open and others follow it, or the file changed under the program, which `store` and `load` see. Nothing is changed or guessed. Drop the value and tell the owner, who decides: never open again on your own, since an older copy may be there. Opening is enough when a sound file was put back. A copy is needed only when `open` answers `Damaged` too |
+| `Missing` | No book here. `store` and `load` answer it when the file was removed under the program. **`open` never begins one**, since a lost book would come back empty without a word |
 | `Reopen` | The disk refused to make a change durable, or to undo a half of it. Every later call answers the same. Drop the value and open it again: the change may be there or not |
 | `Key`, `TooLarge` | A key is too long, or comes twice. The pieces would be too large together. Nothing changed |
 | Any other error of `store` | Nothing changed, as on a full disk. The next call may work. Erasing needs a little room too |
 
-**Begin a book once.** A stop during `create` can leave `Missing`. Note in the vault that the book exists only after `create` has answered: `Missing` without this note means that you can call `create` again, and with it, that the book is lost.
+**Begin a book once.** A stop during `create` can leave `Missing`. Note in the vault that the book exists only after `create` has answered: `Missing` without this note means that you can call `create` again, and with it, that the book is lost. Write the note too when `open` succeeds and it is not there: the program may have stopped just after `create`.
 
 `torn` tells whether the end of the file could not be read when it opened. That end is dropped. Two things give it, and nothing tells one from the other:
 
 - The program or the machine stopped during a `store`. This is ordinary, and loses nothing that was promised: the call had not answered.
 - The end of the file was altered later, by a failing disk for instance. Then one or more of the last changes are lost, and one of them may be a stop.
 
-**So tell the owner each time.** `torn` says it once: the next opening finds a whole file. Make the alert the first change that you store after the opening, so that it stays in the book until the owner has seen it.
+**So tell the owner each time.** Each opening says it again, until a change is stored: one byte stays after block 0 until then. So make the alert the first change that you store after the opening. It is then in the book, and `torn` does not repeat it.
 
-**The pieces are wiped from the memory where the crate makes copies.** What `load` gives, and what you give to `store`, are yours to wipe.
+**The pieces are wiped from the memory where the crate makes copies, except their keys.** What `load` gives, and what you give to `store`, are yours to wipe.
 
 What the file shows without its key: the size of each change since the file was made, how many there were, and the size of the whole.
 

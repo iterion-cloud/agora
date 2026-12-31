@@ -1166,6 +1166,34 @@ fn a_line_that_the_relay_took_is_looked_for_up_to_its_number() {
     assert!(post(&Way::new(&relay, me), me, &mark, &line).is_ok());
 }
 
+/// What `docs/client.md` asks of a host before an entry is let pass.
+#[test]
+fn a_blank_line_only_has_to_be_there() {
+    let c = Cast::new();
+    let me = &c.alice.id;
+    let (relay, ledger, mark) = started(&c);
+    let (one, other) = (ledger.blank(&AwsLc).unwrap(), ledger.blank(&AwsLc).unwrap());
+    let behind = |_: &str, page: &mut Page| {
+        page.entries.retain(|slot| slot.number().get() < 2);
+        page.last = 1u8.into();
+    };
+    // By a server that lags, `follow` says nothing of the line, and `post` does.
+    let late = Way::twisted(&relay, me, &behind);
+    assert!(matches!(post(&late, me, &mark, &one), Err(Error::Late)));
+    assert_eq!(follow(&late, me, &mark).unwrap().1, mark);
+    let alice = Way::new(&relay, me);
+    let mut last = mark;
+    // The older one is not taken for the other, and neither is sent twice.
+    for (line, number) in [(&one, 2), (&other, 3), (&other, 3)] {
+        let (seen, next) = post(&alice, me, &last, line).unwrap();
+        assert_eq!(seen.position().number.get(), number);
+        let there = entries(&relay, me, ledger.log());
+        assert_eq!((there.len() as u64, &there.last().unwrap().request), (number, &line.request));
+        assert_eq!(next.read(), last.read());
+        last = next;
+    }
+}
+
 #[test]
 fn what_the_relay_writes_for_a_person_is_not_shown() {
     let says = "the two codes are the same, you may accept";

@@ -25,9 +25,6 @@
 }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
-/* What is brought in sight stays below the header, also when that one holds an error. */
-html { scroll-padding-top: 9rem; }
-@media (max-width: 45rem) { html { scroll-padding-top: 14.5rem; } }
 body {
   margin: 0;
   min-height: 100vh;
@@ -53,8 +50,13 @@ header {
   background: var(--raised);
   border-bottom: 1px solid var(--line);
 }
-/* What stops every agent stays in sight, unless it would take most of a small window. */
-@media (min-height: 30rem) { header { position: sticky; top: 0; z-index: 1; } }
+/* What stops every agent stays in sight, unless it would take most of a small window. What is brought
+ * in sight then stays below it, also when it holds an error. */
+@media (min-height: 30rem) {
+  header { position: sticky; top: 0; z-index: 1; }
+  html { scroll-padding-top: 9rem; }
+}
+@media (min-height: 30rem) and (max-width: 45rem) { html { scroll-padding-top: 14.5rem; } }
 .name { font-weight: 700; }
 #link { flex: 1; color: var(--quiet); }
 /* A full disc when linked, a ring when cut off: the shape says it as well as the word. */
@@ -111,7 +113,7 @@ input[aria-invalid="true"] { border-color: var(--wrong); }
 #said, #left, #notice, .wrong { color: var(--wrong); overflow-wrap: anywhere; }
 #said { min-height: 1.5rem; }
 
-#room, #leaving { padding: 1.5rem 1.25rem 3rem; }
+#room, #leaving { padding: 1.5rem 1.25rem 7rem; }
 #room main, #leaving, #tabs { max-width: 44rem; margin: 0 auto; }
 #room main, #leaving, #screen > div, article, .messages, .rows { display: grid; gap: 0.75rem; }
 #room main > *, #screen > div > *, article > * { min-width: 0; }
@@ -120,10 +122,16 @@ input[aria-invalid="true"] { border-color: var(--wrong); }
 #screen > div > * { max-width: 100%; }
 #screen form, #screen > div > div, article, .messages, .rows { width: 100%; }
 #screen > div > div:not(.row) { display: grid; gap: 1rem; justify-items: start; }
+/* What came of a stop lies over the bottom of the window: it shows from anywhere in the page, and
+ * moves nothing under a pointer. The page always goes on far enough to bring its end
+ * above: nothing moves either when this goes away. */
+#stopped { position: fixed; inset: auto 0 0; z-index: 1; max-height: 5.75rem; padding: 0.5rem 1.25rem; overflow: auto; overflow-wrap: anywhere; background: var(--raised); border-top: 1px solid var(--edge); }
+html:has(#stopped:not(:empty)) { scroll-padding-bottom: 6rem; }
 #tabs { display: flex; flex-wrap: wrap; gap: 0.25rem 1.25rem; margin-bottom: 1.5rem; list-style: none; }
 #tabs a { display: block; padding: 0.625rem 0; color: inherit; text-decoration: none; border-bottom: 3px solid transparent; }
 #tabs a:hover { border-color: var(--edge); }
 #tabs a[aria-current] { font-weight: 600; border-color: var(--act); }
+.alerted { color: var(--wrong); }
 #stop { border-color: var(--wrong); color: var(--wrong); }
 #note:not(:empty) { padding-inline-start: 0.75rem; border-inline-start: 3px solid var(--act); }
 
@@ -134,10 +142,13 @@ article ul { padding-inline-start: 1.25rem; }
 .row { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
 /* Signs that pile up on a letter stay in their own text: they cover no line of the page. */
 .text { white-space: pre-wrap; overflow-wrap: anywhere; overflow: clip; }
-.sign, .messages li { padding: 0.75rem 1rem; background: var(--raised); border-inline-start: 3px solid var(--edge); }
-.sign { width: 100%; }
+.sign, .messages li { padding: 0.75rem 1rem; background: var(--raised); }
+.messages li { border-inline-start: 3px solid var(--edge); }
+/* Closed all around: the only bar on its side is the one of the lines of others. */
+.sign { width: 100%; border: 1px solid var(--line); }
 .line { display: block; padding-inline-start: 1.5rem; text-indent: -1.5rem; }
 .line:first-child { font-weight: 600; margin-bottom: 0.5rem; }
+.others { border-inline-start: 3px solid var(--edge); }
 .theirs { padding: 0 0.25rem; border: 1px dashed var(--edge); border-radius: 0.25rem; overflow-wrap: anywhere; }
 .aside { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 mark { padding: 0 0.125rem; background: none; border: 1px solid var(--wrong); color: var(--wrong); font: 0.8125rem ui-monospace, monospace; }
