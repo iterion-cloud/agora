@@ -10,7 +10,7 @@ mod pair;
 use agora::{
     keeper::Decision,
     room::Standing,
-    up::{Control, Down, KEY, SEED, Setup, TOKEN, up, vault_name},
+    up::{Control, Down, KEY, SEED, Setup, TOKEN, keep_token, up},
 };
 use agora_client::Error;
 use agora_contract::{
@@ -252,13 +252,18 @@ fn a_machine_that_was_not_enrolled_does_not_start() {
     let shut = start(&[8; 32]);
     assert!(matches!(shut, Err(Down::Vault(agora_vault::Error::Authentication))));
     let open = || {
-        let (dir, name) = (state.path().join("vault"), vault_name(&agent.setup.device));
-        Vault::open(&dir, &name, Key::Given(&GIVEN)).unwrap()
+        Vault::open(&state.path().join("vault"), &agent.setup.vault, Key::Given(&GIVEN)).unwrap()
     };
     // The key of someone else is not the one of this seed.
     open().put(KEY, crowd.id(0).pair.key.as_bytes()).unwrap();
     assert!(matches!(start(&GIVEN), Err(Down::Entry(KEY))));
     open().put(KEY, crowd.id(AGENT).pair.key.as_bytes()).unwrap();
+    // The vault and the settings speak of one device.
+    let token = agora_transport::Token::new("iag_test".to_owned()).unwrap();
+    keep_token(&mut open(), crowd.id(0).device, &token).unwrap();
+    assert!(matches!(start(&GIVEN), Err(Down::Device)));
+    open().put(TOKEN, b"iag_test").unwrap();
+    assert!(matches!(start(&GIVEN), Err(Down::Entry(TOKEN))));
     for name in [TOKEN, SEED] {
         open().remove(name).unwrap();
         assert!(matches!(start(&GIVEN), Err(Down::Entry(missing)) if missing == name));

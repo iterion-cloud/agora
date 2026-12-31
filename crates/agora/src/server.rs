@@ -3,9 +3,10 @@
 use crate::{
     peer,
     say::say,
+    status::Owner,
     wire::{
-        self, ANSWER_BYTES, Ask, GOT, HAND_OVER, NEXT, Next, REQUEST_BYTES, REST, Reply, Version,
-        WAIT,
+        self, ANSWER_BYTES, Ask, GOT, HAND_OVER, NEXT, Next, REQUEST_BYTES, REST, Reply, STATUS,
+        STOP, Version, WAIT,
     },
 };
 use agora_contract::{
@@ -144,7 +145,7 @@ impl Server {
 
     /// Serves every program, each on its own thread. It comes back only when the
     /// socket gives no connection any more.
-    pub fn run(&self, service: &impl Service) -> io::Error {
+    pub fn run(&self, service: &impl Service, owner: &impl Owner) -> io::Error {
         let open = &AtomicUsize::new(0);
         thread::scope(|scope| {
             let mut failures = 0;
@@ -173,7 +174,7 @@ impl Server {
                         return;
                     }
                     // A service that panics ends its own answer, and not `run`.
-                    _ = catch_unwind(AssertUnwindSafe(|| serve(&stream, service)));
+                    _ = catch_unwind(AssertUnwindSafe(|| serve(&stream, service, owner)));
                 });
             }
         })
@@ -195,9 +196,9 @@ enum Held {
     Event(Caller, Option<Session>, Number),
 }
 
-fn serve(stream: &UnixStream, service: &impl Service) {
+fn serve(stream: &UnixStream, service: &impl Service, owner: &impl Owner) {
     let mut held = None;
-    let Some(reply) = answer(stream, service, &mut held) else { return };
+    let Some(reply) = answer(stream, service, owner, &mut held) else { return };
     // A program that left does not need its answer.
     let sent = wire::send(stream, &reply, Instant::now() + HAND_OVER);
     let Some(held) = held.filter(|_| sent.is_ok()) else { return };
@@ -212,7 +213,12 @@ fn serve(stream: &UnixStream, service: &impl Service) {
 
 /// Nothing for a program of another account, or for one that never asks. `held` is what the
 /// program will say that it has, once this answer reached it.
-fn answer(stream: &UnixStream, service: &impl Service, held: &mut Option<Held>) -> Option<Reply> {
+fn answer(
+    stream: &UnixStream,
+    service: &impl Service,
+    owner: &impl Owner,
+    held: &mut Option<Held>,
+) -> Option<Reply> {
     peer::same_account(stream).ok()?;
     let folder = peer::folder(stream);
     let line = match wire::receive(stream, REQUEST_BYTES, Instant::now() + HAND_OVER) {
@@ -233,6 +239,15 @@ fn answer(stream: &UnixStream, service: &impl Service, held: &mut Option<Held>) 
     let Ok(ask) = serde_json::from_slice::<Ask>(&line) else {
         return failed("this is not a question".into());
     };
+    // Wherever the owner types it, even in a folder that is gone.
+    match ask.ask.as_str() {
+        STOP => {
+            owner.stop();
+            return reply(Ok(()));
+        }
+        STATUS => return reply(Ok(owner.status())),
+        _ => {}
+    }
     let folder = match folder {
         Ok(folder) => folder,
         Err(e) => return failed(format!("it cannot tell in which folder this program works: {e}")),

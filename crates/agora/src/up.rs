@@ -18,9 +18,11 @@ use agora_core::{
     group::{self, Snapshot},
     keys::{Key as PublicKey, Machine, Pair, Seed},
 };
+use agora_setup::settings;
 use agora_transport::{Https, Invalid, Token};
 use agora_vault::{Key, Vault};
 use openmls_traits::random::OpenMlsRand;
+use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt, fs, io,
@@ -32,9 +34,10 @@ use std::{
     thread::{self, Scope, ScopedJoinHandle},
     time::{Duration, Instant, SystemTime},
 };
+use zeroize::Zeroizing;
 
 /// The entries of the vault that enrolment writes: the seed of the device, its public key,
-/// and the token that the relay knows it by.
+/// and the token that the relay knows it by. See [`keep_token`].
 pub const SEED: &str = "seed";
 pub const KEY: &str = "key";
 pub const TOKEN: &str = "token";
@@ -52,9 +55,36 @@ const TICK: Duration = Duration::from_secs(10);
 const SLEPT: Duration = Duration::from_secs(30);
 const DAY: u64 = 24 * 3600;
 
-/// The vault of a device goes by this name.
-pub fn vault_name(device: &DeviceId) -> String {
-    format!("device {device}")
+/// The entry `token`. The device is not known before its token: both come in one writing, and the
+/// vault of another device does not pass for this one.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Known<'a> {
+    device: DeviceId,
+    token: &'a str,
+}
+/// Keeps the token of this device, in the place of the one before.
+pub fn keep_token(vault: &mut Vault, device: &DeviceId, token: &Token) -> Result<(), Down> {
+    let known = Known { device: device.clone(), token: token.expose() };
+    let bytes = Zeroizing::new(serde_json::to_vec(&known).map_err(|_| Down::Entry(TOKEN))?);
+    Ok(vault.put(TOKEN, &bytes)?)
+}
+pub(crate) fn token(vault: &Vault, device: &DeviceId) -> Result<Token, Down> {
+    let bytes = vault.get(TOKEN)?.ok_or(Down::Entry(TOKEN))?;
+    let known: Known = serde_json::from_slice(&bytes).map_err(|_| Down::Entry(TOKEN))?;
+    if known.device != *device {
+        return Err(Down::Device);
+    }
+    Token::new(known.token.to_owned()).map_err(|_| Down::Entry(TOKEN))
+}
+
+/// The key of a store, drawn and kept before anything is written under it.
+pub(crate) fn drawn(vault: &mut Vault, entry: &str) -> Result<[u8; 32], agora_vault::Error> {
+    if let Some(key) = vault.get(entry)? {
+        return key[..].try_into().map_err(|_| agora_vault::Error::Format);
+    }
+    let key: [u8; 32] = AwsLc.random_array().map_err(|_| agora_vault::Error::Random)?;
+    vault.put(entry, &key).map(|()| key)
 }
 
 /// What the owner settled when this machine came in the directory.
@@ -62,6 +92,8 @@ pub fn vault_name(device: &DeviceId) -> String {
 pub struct Setup {
     /// Where the daemon keeps all it has for this agent.
     pub state: PathBuf,
+    /// The name of its vault: see `host`.
+    pub vault: String,
     pub device: DeviceId,
     /// The fingerprint of the key of the organisation, that a person gave.
     pub organisation: Digest,
@@ -85,9 +117,12 @@ impl Relay for Https {
 /// Why nothing started, or why all of it stopped.
 #[derive(Debug)]
 pub enum Down {
+    Settings(settings::Error),
     Vault(agora_vault::Error),
     /// The vault lacks this entry, or holds something else there.
     Entry(&'static str),
+    /// The vault has the token of another device than the settings.
+    Device,
     Relay(Invalid),
     Directory(follow::Error),
     Arrivals(Error),
@@ -96,7 +131,9 @@ pub enum Down {
 impl fmt::Display for Down {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Settings(why) => why.fmt(f),
             Self::Vault(why) => why.fmt(f),
+            Self::Device => f.write_str("the vault is the one of another device"),
             Self::Entry(name) => write!(f, "the vault does not hold a good `{name}`"),
             Self::Relay(why) => write!(f, "the relay cannot be used: {why}"),
             Self::Directory(why) => why.fmt(f),
@@ -205,7 +242,7 @@ impl Control {
         let bells = shared.keepers.values().map(Arc::as_ref);
         bells.chain([&self.door, &self.listener]).for_each(|bell| bell.ring(|r| r.stop = true));
     }
-    fn stopped(&self) -> bool {
+    pub(crate) fn stopped(&self) -> bool {
         lock(&self.shared).stopped
     }
     /// The desk has something new for this channel.
@@ -328,21 +365,18 @@ pub fn up<T: Relay>(
     desk: &dyn Desk,
     control: &Arc<Control>,
 ) -> Result<(), Down> {
-    let Setup { state, device, organisation, directory } = setup;
+    let Setup { state, vault: name, device, organisation, directory } = setup;
     folder(state)?;
-    let vault = Vault::open(&state.join("vault"), &vault_name(device), key)?;
+    let vault = Vault::open(&state.join("vault"), name, key)?;
     let held = |name| vault.get(name)?.ok_or(Down::Entry(name));
     let seed = Seed::from_bytes(&held(SEED)?).map_err(|_| Down::Entry(SEED))?;
     let public = PublicKey::from_bytes(&held(KEY)?).map_err(|_| Down::Entry(KEY))?;
     let pair = Pair::restore(&AwsLc, seed, public).map_err(|_| Down::Entry(KEY))?;
     let machine = Machine { id: device.clone(), key: pair };
-    let token = held(TOKEN)?;
-    let token = std::str::from_utf8(&token).map_err(|_| Down::Entry(TOKEN))?;
-    let token = Token::new(token.to_owned()).map_err(|_| Down::Entry(TOKEN))?;
-    let relay = Arc::new(connect(&token).map_err(Down::Relay)?);
+    let relay = Arc::new(connect(&token(&vault, device)?).map_err(Down::Relay)?);
     let follow = Follow::open(&state.join("directory"), *organisation, directory.clone())?;
 
-    let mut stores = Stores { state, name: vault_name(device), key, vault: Some(vault) };
+    let mut stores = Stores { state, name, key, vault: Some(vault) };
     let arrivals = Some(stores.arrivals(device)?);
     thread::scope(|scope| {
         // Whatever ends this thread, a panic too, ends the others: the scope waits for them.
@@ -391,26 +425,18 @@ fn listen(relay: &impl Relay, control: &Control, directory: &LogId) {
 /// The vault and the folders of what it opens.
 struct Stores<'a> {
     state: &'a Path,
-    name: String,
+    name: &'a str,
     key: Key<'a>,
     /// Nothing once it has to be opened again.
     vault: Option<Vault>,
 }
 impl Stores<'_> {
-    /// The key of a store, drawn and kept before anything is written under it.
     fn key(&mut self, entry: &str) -> Result<[u8; 32], agora_vault::Error> {
         let mut vault = match self.vault.take() {
             Some(vault) => vault,
-            None => Vault::open(&self.state.join("vault"), &self.name, self.key)?,
+            None => Vault::open(&self.state.join("vault"), self.name, self.key)?,
         };
-        let key = match vault.get(entry) {
-            Ok(Some(key)) => key[..].try_into().map_err(|_| agora_vault::Error::Format),
-            Ok(None) => {
-                let key: [u8; 32] = AwsLc.random_array().map_err(|_| agora_vault::Error::Random)?;
-                vault.put(entry, &key).map(|()| key)
-            }
-            Err(e) => Err(e),
-        };
+        let key = drawn(&mut vault, entry);
         if !matches!(key, Err(agora_vault::Error::Reopen)) {
             self.vault = Some(vault);
         }

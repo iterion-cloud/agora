@@ -30,6 +30,11 @@ fn each_agent_has_its_daemon() {
     Program::start(home.bare(&["mcp"])).call("agora_inbox", inbox);
     first.last();
 
+    // One that the page has begun to add is none yet.
+    fs::create_dir(home.folder_of("begun")).unwrap();
+    Program::start(home.bare(&["mcp"])).call("agora_inbox", inbox);
+    first.last();
+
     // One whose daemon is stopped counts.
     home.agent("second");
     for command in ["mcp", "watch"] {

@@ -2,20 +2,36 @@
 
 use crate::{
     peer,
-    wire::{self, ANSWER_BYTES, Ask, GOT, HAND_OVER, Reply},
+    status::Status,
+    wire::{self, ANSWER_BYTES, Ask, GOT, HAND_OVER, Reply, STATUS, STOP},
 };
 use agora_contract::{
     harness::Refusal,
     ids::{Nickname, Program},
     relay::read,
 };
-use serde_json::value::RawValue;
+use serde_json::value::{RawValue, to_raw_value};
 use std::{
-    env, fmt, fs, io,
-    os::unix::net::UnixStream,
-    path::PathBuf,
+    env, fmt,
+    fs::{self, File, OpenOptions},
+    io::{self, ErrorKind},
+    os::unix::{fs::OpenOptionsExt, net::UnixStream},
+    path::{Path, PathBuf},
+    sync::mpsc::channel,
+    thread,
     time::{Duration, Instant},
 };
+
+const SOCKET: &str = "daemon.sock";
+/// What the page writes last when it adds an agent. Without it, the folder is not one yet.
+const SETUP: &str = "setup.json";
+/// The order of the owner to stop, until the daemon has written it in its book.
+const ORDER: &str = "stop";
+
+/// How long the owner waits for one agent to stop, or to say where it stands. The disk can take a
+/// part of it: the socket is asked whatever it does.
+const SOON: Duration = Duration::from_secs(1);
+const DISK: Duration = Duration::from_millis(400);
 
 pub(crate) fn home() -> io::Result<PathBuf> {
     let home = env::home_dir().filter(|home| home.is_absolute());
@@ -29,15 +45,20 @@ fn state() -> io::Result<PathBuf> {
     Ok(home()?.join(".local/state/agora"))
 }
 
-/// Where the daemon of this agent listens. A name that holds the rule of its type cannot
-/// lead out of the folder.
-pub fn socket(agent: &Nickname) -> io::Result<PathBuf> {
-    Ok(state()?.join(agent.as_str()).join("daemon.sock"))
+/// All that this machine has of an agent. A name that holds the rule of its type cannot lead out
+/// of the folder of all.
+pub fn folder(agent: &Nickname) -> io::Result<PathBuf> {
+    Ok(state()?.join(agent.as_str()))
 }
 
-/// Whether this agent has a folder here. Its daemon refuses a link, and so does this.
+/// Where the daemon of this agent listens.
+pub fn socket(agent: &Nickname) -> io::Result<PathBuf> {
+    Ok(folder(agent)?.join(SOCKET))
+}
+
+/// Whether this agent is set up here. Its daemon refuses a link, and so does this.
 pub fn is_here(agent: &Nickname) -> io::Result<bool> {
-    let folder = state()?.join(agent.as_str());
+    let folder = folder(agent)?;
     let no = |why: String| io::Error::other(format!("{folder:?} is no agent: {why}"));
     match fs::symlink_metadata(&folder) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
@@ -45,11 +66,15 @@ pub fn is_here(agent: &Nickname) -> io::Result<bool> {
         Ok(there) if !there.is_dir() => return Err(no("it is not a folder".into())),
         Ok(_) => {}
     }
-    fs::read_dir(&folder).map(|_| true).map_err(|e| no(e.to_string()))
+    fs::read_dir(&folder).map_err(|e| no(e.to_string()))?;
+    match fs::symlink_metadata(folder.join(SETUP)) {
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
+        there => there.map(|_| true).map_err(|e| no(e.to_string())),
+    }
 }
 
-/// The agents that have a folder here, whether their daemon runs or not.
-pub fn agents() -> io::Result<Vec<Nickname>> {
+/// What has the name of an agent and is one, or why nobody can tell.
+pub fn every() -> io::Result<Vec<(Nickname, io::Result<()>)>> {
     let state = state()?;
     let unreadable = |e: io::Error| io::Error::new(e.kind(), format!("{state:?}: {e}"));
     let entries = match fs::read_dir(&state) {
@@ -61,17 +86,24 @@ pub fn agents() -> io::Result<Vec<Nickname>> {
         let entry = entry.map_err(unreadable)?;
         let name = entry.file_name().into_string().ok();
         let Some(name) = name.and_then(|name| Nickname::try_from(name).ok()) else { continue };
-        // Left out in silence, it would leave another agent alone, and chosen.
-        let way_out = |e| io::Error::other(format!("{e}. Say which agent, with --agent"));
-        if is_here(&name).map_err(way_out)? {
-            agents.push(name);
+        match is_here(&name) {
+            Ok(true) => agents.push((name, Ok(()))),
+            Ok(false) => {}
+            Err(why) => agents.push((name, Err(why))),
         }
     }
-    agents.sort();
+    agents.sort_by(|(one, _), (other, _)| one.cmp(other));
     Ok(agents)
 }
 
-/// The agent that was named, even before its daemon makes its folder, or the only one.
+/// The agents that are set up here, whether their daemon runs or not.
+pub fn agents() -> io::Result<Vec<Nickname>> {
+    // Left out in silence, one would leave another agent alone, and chosen.
+    let way_out = |e| io::Error::other(format!("{e}. Say which agent, with --agent"));
+    every()?.into_iter().map(|(name, is)| is.map(|()| name).map_err(way_out)).collect()
+}
+
+/// The agent that was named, even before it is set up, or the only one.
 pub fn agent(named: Option<Nickname>) -> Result<Nickname, String> {
     let Some(agent) = named else { return only_agent() };
     is_here(&agent).map(|_| agent).map_err(|e| e.to_string())
@@ -81,7 +113,7 @@ pub fn agent(named: Option<Nickname>) -> Result<Nickname, String> {
 pub fn only_agent() -> Result<Nickname, String> {
     let mut agents = agents().map_err(|e| e.to_string())?;
     match agents.len() {
-        0 => Err("this account has no agent yet: its daemon makes its folder".into()),
+        0 => Err("this account has no agent yet: `agora desk` adds one".into()),
         1 => Ok(agents.remove(0)),
         _ => Err(format!("say which agent, with --agent: {}", list(&agents))),
     }
@@ -89,6 +121,98 @@ pub fn only_agent() -> Result<Nickname, String> {
 
 pub fn list(agents: &[Nickname]) -> String {
     agents.iter().map(Nickname::as_str).collect::<Vec<_>>().join(", ")
+}
+
+/// Leaves the order to stop in the folder of an agent. It is durable when this returns.
+fn order(folder: &Path) -> io::Result<()> {
+    let mut file = OpenOptions::new();
+    file.create(true).write(true).mode(0o600).open(folder.join(ORDER))?;
+    File::open(folder)?.sync_all()
+}
+/// Whether an order waits there.
+pub(crate) fn is_ordered(folder: &Path) -> io::Result<bool> {
+    match fs::symlink_metadata(folder.join(ORDER)) {
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
+        there => there.map(|_| true),
+    }
+}
+/// Only once the book of the agent says that it is stopped.
+pub(crate) fn forget_order(folder: &Path) -> io::Result<()> {
+    match fs::remove_file(folder.join(ORDER)) {
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
+        gone => gone?,
+    }
+    File::open(folder)?.sync_all()
+}
+
+/// Whether the daemon of an agent heard its owner.
+#[derive(Debug)]
+pub enum Heard {
+    Now,
+    /// It does not run.
+    Off,
+    /// It runs, and gave no answer in time that can be used.
+    Silent(String),
+}
+/// What became of an order to stop.
+#[derive(Debug)]
+pub struct Stopped {
+    pub heard: Heard,
+    /// The order is on the disk: it lasts, whatever ends.
+    pub written: io::Result<()>,
+}
+
+/// Runs this apart, and waits for it that long. What comes later is lost.
+fn within<T: Send + 'static>(
+    wait: Duration,
+    act: impl FnOnce() -> io::Result<T> + Send + 'static,
+) -> io::Result<T> {
+    let (tell, told) = channel();
+    thread::Builder::new().spawn(move || tell.send(act()))?;
+    told.recv_timeout(wait).unwrap_or_else(|_| Err(ErrorKind::TimedOut.into()))
+}
+
+/// Asks the daemon of the agent in this folder. Nothing when it does not run.
+fn ask_owner(
+    folder: &Path,
+    what: &'static str,
+    wait: Duration,
+) -> io::Result<Option<Box<RawValue>>> {
+    let link = Link { path: folder.join(SOCKET), program: None };
+    within(wait, move || {
+        let nothing = to_raw_value(&())?;
+        match link.ask(what, nothing, wait) {
+            Ok(Ok((document, _))) => Ok(Some(document)),
+            Ok(Err(refusal)) => Err(io::Error::other(refusal.hint)),
+            Err(Broken::Unreachable(e))
+                if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::ConnectionRefused) =>
+            {
+                Ok(None)
+            }
+            Err(broken) => Err(io::Error::other(broken.to_string())),
+        }
+    })
+}
+
+/// Stops the agent in this folder, within a second. The order is left on the disk first: when its
+/// daemon does not run, or ends now, the next one finds it.
+pub fn stop(folder: &Path) -> Stopped {
+    let (start, place) = (Instant::now(), folder.to_owned());
+    let written = within(DISK, move || order(&place));
+    let heard = match ask_owner(folder, STOP, SOON.saturating_sub(start.elapsed())) {
+        Ok(Some(_)) => Heard::Now,
+        Ok(None) => Heard::Off,
+        Err(why) => Heard::Silent(why.to_string()),
+    };
+    Stopped { heard, written }
+}
+
+/// Where the agent in this folder stands, within a second and without the relay. Nothing when its
+/// daemon does not run.
+pub fn status(folder: &Path) -> io::Result<Option<Status>> {
+    let Some(document) = ask_owner(folder, STATUS, SOON)? else { return Ok(None) };
+    let read = read(document.get().as_bytes());
+    read.map(Some).map_err(|e| io::Error::new(ErrorKind::InvalidData, e.to_string()))
 }
 
 pub struct Link {

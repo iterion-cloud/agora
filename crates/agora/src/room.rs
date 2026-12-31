@@ -9,6 +9,7 @@ use agora_contract::{
     policy::Policy,
     relay::{Kind, Position},
 };
+use serde::{Deserialize, Serialize};
 use std::io;
 
 /// A channel, once the last entry that was read has done its work.
@@ -66,6 +67,13 @@ pub enum Order {
     /// whether it may leave. The next turn asks again: see [`Desk::has_work`].
     Wait,
     Nothing,
+}
+
+/// A few words of this program, never of someone else, in the two languages of the page.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Words {
+    pub en: String,
+    pub fr: String,
 }
 
 /// Where a channel stands for this device.

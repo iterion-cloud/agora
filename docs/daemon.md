@@ -4,11 +4,12 @@
 account, over a Unix socket. This page is for whoever writes that daemon. What an agent sees is
 in [`agora.harness/0`](harness.md).
 
-The daemon implements `Service`, and serves it:
+The daemon implements `Service` for the programs, `Owner` for [its owner](#stopping-and-looking), and
+serves both:
 
 ```rust
 let server = Server::open(&agora::link::socket(&name)?)?;
-let error = server.run(&service);
+let error = server.run(&service, &owner);
 ```
 
 `Service` has one method for each tool, and `next` for the events. By `got` and `heard`, a program
@@ -20,7 +21,8 @@ says that it has what it was given. `crates/agora/tests/fake` holds a service wi
   `~/.local/state/agora/<name>/`, with `daemon.sock` in it. The name is a `Nickname` of the contract,
   the one its owner calls it by, so it cannot lead to another folder. A program says which one with
   `--agent`. Without it, the only folder there counts, whether its daemon runs or not; between
-  several, `agora` names them and does nothing. A link, a file or a folder that cannot be read, under
+  several, `agora` names them and does nothing. **A folder without `setup.json` is no agent yet**: that
+  file is written last. A link, a file or a folder that cannot be read, under
   a name that an agent could have, is an error and never left out in silence.
 - **That path comes from the home directory alone**: programs hand few variables to the servers they
   start. `open` makes the folder of the agent, closed to other accounts,
@@ -113,8 +115,42 @@ reads another `format` says which one it speaks, and the program has to be start
 {"format":"agora.daemon/0","program":"claude-code","ask":"agora_read","arguments":{"session":"release-7k3q","message":"release-room#128"}}
 ```
 
-`ask` is the name of a tool, or `next` with `session`, `after`, and `rest` when the watch ends once nothing more waits. The answer is one of
+`ask` is the name of a tool, `stop` or `status` for the owner, or `next` with `session`, `after`, and `rest` when the watch ends once nothing more waits. The answer is one of
 `{"done":…}`, `{"refused":…}` with a `Refusal`, `{"failed":"…"}` and `"toolong"`.
+
+## Stopping, and looking
+
+`agora stop` stops every agent of this account, or the one that `--agent` names. `agora status` says
+where they stand. Both ask the daemons by their socket, from any folder, and never the relay. Each agent
+is asked on its own, for a second at most, so one that is silent does not hold the others. The command
+ends with an error when the owner has something left to do. **Neither lets an agent go on**: only a
+decision that the owner signs in the page does.
+
+**The order is a file, `stop`, in the folder of the agent.** The command writes it first, then asks the
+daemon. The daemon takes it away once its book says that the agent is stopped, so a crash at any moment
+leaves the order in one or the other.
+
+`Guard`, in `crates/agora/src/halt.rs`, stands between the keepers and the desk:
+
+- From the moment that the daemon hears the order, **no text is written and no note leaves**, whatever the
+  book or the disk does. A note that a keeper had begun to send still leaves.
+- Meanwhile a thread has the desk write the stop down, by `Halts::halt`. Once it is written, the desk
+  holds the notes by itself, the file goes, and the keepers that were told to wait ask again.
+- When the disk refuses, the stop holds as long as the daemon runs. It is tried again, after 1 second,
+  then more rarely, up to a minute. `agora status` says so.
+- A daemon that starts looks at the file. If it is there, or if nobody can tell, it starts stopped.
+  **It listens on its socket before it looks**, so an order is never between the two.
+
+| `agora stop` says | What is so |
+|---|---|
+| `stopped` | The daemon has it, and the order is on the disk |
+| `agora up` does not run | Nothing leaves. The next start is stopped, unless the disk refused the order: the command then says so |
+| as long as `agora up` runs | The daemon has it, and the disk refused the order |
+| NOT known to be stopped | The daemon runs and gives no answer. End it: its next start is stopped |
+| NOT stopped | The same, and the disk refused the order |
+
+`Owner::stop` and `Owner::status` return at once: they wait for neither the disk, nor the relay, nor a
+lock that a call holds meanwhile.
 
 ## The keeper of a channel
 
@@ -200,8 +236,7 @@ badly. The rest is told at once.
 `up` runs one agent of a machine, that is in the [directory](directory.md) already. **A process calls
 it once for each agent**, with a folder and a `Control` for each: they share nothing, and one that
 stops or fails leaves the others. It takes the way to open the
-[vault](vault.md), where enrolment left three entries: `seed`, `key` and `token`. The vault is named
-`device <identifier>`. The caller gives the fingerprint of the organisation and the log of its
+[vault](vault.md), where enrolment left three entries: `seed`, `key` and `token`. [The next section](#a-device-and-its-folder) names the vault. The caller gives the fingerprint of the organisation and the log of its
 directory, makes the way to the relay from the token, and calls `Control::stop` when the system asks.
 
 | In the folder of the agent | |
@@ -229,6 +264,26 @@ directory, makes the way to the relay from the token, and calls `Control::stop` 
 - The stores of a channel that this device left stay on the disk, with their keys.
 - When the relay was restored, its directory is another log. The daemon does not follow it by itself:
   the owner [compares it with a person](directory.md#after-a-restore) first.
+
+### A device and its folder
+
+An agent and the page of its owner are each a device, with a folder and a vault. `Host`, in
+`crates/agora/src/host.rs`, runs one from there.
+
+- **The vault goes by the name of its folder**: `agent <name>`, or `page`. It is made before the relay
+  has given the device its identifier.
+- **The entry `token` holds the device and its token**: `{"device":…,"token":…}`. `keep_token` writes it.
+  The vault of another device is refused, whatever `setup.json` says.
+- **`setup.json` is written last.** It says the relay, the account, the device, the organisation and its
+  directory, and holds no secret.
+- `Host::open` reads it, tries the vault, and closes it again. `Host::key` gives the key of a store of the
+  host. Ask for it before `Host::run`, which holds the vault until it ends.
+- **A device that falls starts again**, after 5 seconds, then more rarely, up to 5 minutes. `Line` reaches
+  it from one start to the next. Each start has a `Control` of its own, so ask `Line::control` each time,
+  and ask again what was not answered.
+- `approve` begins the approval of the device by its owner, at the iterion that hosts the relay.
+  `Asking::page` is for the owner alone: neither for a journal nor for a command line. A token that
+  another account approved is dropped.
 
 ### What the owner asks of a channel
 

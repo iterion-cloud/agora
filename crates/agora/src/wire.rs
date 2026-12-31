@@ -34,6 +34,10 @@ pub(crate) const GOT: &str = "got";
 /// What a watch asks, beside the names of the six tools.
 pub(crate) const NEXT: &str = "next";
 
+/// What the owner asks: see `status`. Neither takes arguments.
+pub(crate) const STOP: &str = "stop";
+pub(crate) const STATUS: &str = "status";
+
 /// The only field that every version has.
 #[derive(Deserialize)]
 pub(crate) struct Version {
@@ -46,7 +50,7 @@ pub(crate) struct Ask {
     pub format: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub program: Option<Program>,
-    /// A tool, or [`NEXT`].
+    /// A tool, [`NEXT`], [`STOP`] or [`STATUS`].
     pub ask: String,
     /// As the agent wrote them: only the daemon judges them.
     pub arguments: Box<RawValue>,

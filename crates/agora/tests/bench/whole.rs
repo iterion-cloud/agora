@@ -3,13 +3,14 @@ use super::{Book, Death, TestDesk};
 use crate::crowd::Crowd;
 use agora::{
     room::{Came, Desk, Dropped, Order, Room, Standing},
-    up::{Control, KEY, Relay, SEED, Setup, TOKEN, up, vault_name},
+    up::{Control, KEY, Relay, SEED, Setup, keep_token, up},
 };
 use agora_client::{Error, Transport};
 use agora_contract::{
     ids::{DeviceId, LogId, RequestId},
     relay::{Position, Ready, Stock, Wait},
 };
+use agora_transport::Token;
 use agora_vault::{Key, Vault};
 use std::{
     collections::BTreeMap,
@@ -77,17 +78,19 @@ impl Relay for Direct {
 }
 
 pub const GIVEN: [u8; 32] = [7; 32];
+pub const NAME: &str = "agent helper";
 /// What enrolment leaves on the machine of this one.
 pub fn enrol(crowd: &Crowd, who: usize, state: &Path) -> Setup {
     let id = crowd.id(who);
     let vault = state.join("vault");
     DirBuilder::new().recursive(true).mode(0o700).create(&vault).unwrap();
-    let mut vault = Vault::create(&vault, &vault_name(id.device), Key::Given(&GIVEN)).unwrap();
+    let mut vault = Vault::create(&vault, NAME, Key::Given(&GIVEN)).unwrap();
     vault.put(SEED, id.pair.seed.as_bytes()).unwrap();
     vault.put(KEY, id.pair.key.as_bytes()).unwrap();
-    vault.put(TOKEN, b"iag_test").unwrap();
+    keep_token(&mut vault, id.device, &Token::new("iag_test".to_owned()).unwrap()).unwrap();
     Setup {
         state: state.to_owned(),
+        vault: NAME.into(),
         device: id.device.clone(),
         organisation: crowd.g.organisation.0.key.fingerprint(),
         directory: crowd.g.log.clone(),
@@ -166,7 +169,7 @@ impl<D: Told> Machine<D> {
         let control = Arc::new(Control::new());
         thread::scope(|scope| {
             let runs = scope.spawn(|| {
-                let connect = |_: &agora_transport::Token| Ok(self.direct());
+                let connect = |_: &Token| Ok(self.direct());
                 up(&self.setup, Key::Given(&GIVEN), connect, &self.desk, &control)
             });
             let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| test(&control)));

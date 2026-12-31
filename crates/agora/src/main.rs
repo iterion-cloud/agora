@@ -3,7 +3,7 @@
 use agora::{
     connect::{self, HARNESSES},
     link::{self, Link, socket},
-    mcp,
+    mcp, owner,
     say::say_last,
     watch::{End, PATIENCE, Watch},
 };
@@ -29,6 +29,8 @@ usage: agora mcp [--agent <name>] [--program <name>]
                    [--program <name>] [--until <pid>]
        agora connect <harness> [--agent <name>] [--yes]
        agora disconnect <harness> [--yes]
+       agora stop [--agent <name>]
+       agora status [--agent <name>]
 
   mcp        the tools of Agora, as an MCP server on the standard input and output
   watch      one line for each event, for this session or for those of this folder;
@@ -36,6 +38,9 @@ usage: agora mcp [--agent <name>] [--program <name>]
   connect    gives the tools to claude-code or codex, and wakes claude-code; it shows
              what it writes, and asks
   disconnect takes away what connect added
+  stop       stops the agents of this account at once, or this one; only their page lets
+             them go on
+  status     where each agent stands on this machine, without asking the relay
 
   --agent    which agent of this account; not needed when there is only one
   --program  the program that runs the agent, as its adapter calls it: claude-code
@@ -97,6 +102,18 @@ fn to_connect(
     }
     let harness = harness.ok_or_else(|| format!("which one? {}", HARNESSES.join(", ")))?;
     Ok((harness, agent, yes))
+}
+
+fn to_agent(mut args: impl Iterator<Item = String>) -> Result<Option<Nickname>, String> {
+    let agent = match args.next().as_deref() {
+        None => return Ok(None),
+        Some("--agent") => args.next().ok_or("--agent needs a value")?,
+        Some(arg) => return Err(format!("not expected here: {arg}")),
+    };
+    match args.next() {
+        Some(arg) => Err(format!("not expected here: {arg}")),
+        None => Nickname::try_from(agent).map(Some).map_err(|e| format!("--agent: {e}")),
+    }
 }
 
 /// Ends the watch when this process ends. When it writes to a file, no reader leaves.
@@ -176,6 +193,13 @@ fn main() -> ExitCode {
                 true => connect::connect(&harness, agent, yes),
                 false => connect::disconnect(&harness, yes),
             });
+        }
+        Some(command @ ("stop" | "status")) => {
+            let stops = command == "stop";
+            return match to_agent(args) {
+                Err(why) => misused(&why),
+                Ok(agent) => ended(if stops { owner::stop(agent) } else { owner::status(agent) }),
+            };
         }
         Some("--help" | "-h") => {
             println!("{USAGE}");

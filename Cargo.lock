@@ -46,16 +46,20 @@ dependencies = [
  "agora-conformance",
  "agora-contract",
  "agora-core",
+ "agora-setup",
  "agora-transport",
  "agora-vault",
  "log",
  "nix",
  "openmls_traits",
+ "rcgen",
+ "rustls",
  "saphyr-parser",
  "serde",
  "serde_json",
  "sysinfo",
  "tempfile",
+ "zeroize",
 ]
 
 [[package]]

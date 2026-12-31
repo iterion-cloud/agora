@@ -2,7 +2,10 @@
 //! a home directory of its own, so the real binary finds the socket by itself.
 #![allow(dead_code)]
 
-use agora::server::{Caller, Fault, Heard, Server, Service};
+use agora::{
+    server::{Caller, Fault, Heard, Server, Service},
+    status::{Life, Owner, Status},
+};
 use agora_contract::{
     harness::{
         Claim, Claimed, Done, Error, Event, Inbox, Join, Joined, Letter, Outcome, Read, Refusal,
@@ -24,6 +27,7 @@ use std::{
     process::{Child, ChildStdin, Command, Stdio},
     sync::{
         Arc, Mutex,
+        atomic::{AtomicUsize, Ordering::Relaxed},
         mpsc::{Receiver, channel},
     },
     thread,
@@ -68,10 +72,15 @@ impl Home {
         self.path().join(".local/state/agora").join(agent).join("daemon.sock")
     }
 
-    /// The folder of an agent, as its daemon leaves it when it stops.
+    pub fn folder_of(&self, agent: &str) -> PathBuf {
+        self.socket_of(agent).parent().unwrap().to_owned()
+    }
+
+    /// The folder of an agent that was set up. The programs read nothing in it.
     pub fn agent(&self, name: &str) {
-        let folder = self.socket_of(name).parent().unwrap().to_owned();
-        DirBuilder::new().recursive(true).mode(0o700).create(folder).unwrap();
+        let folder = self.folder_of(name);
+        DirBuilder::new().recursive(true).mode(0o700).create(&folder).unwrap();
+        fs::write(folder.join("setup.json"), "{}").unwrap();
     }
 
     fn events(&self) -> PathBuf {
@@ -94,9 +103,10 @@ impl Home {
     }
 
     pub fn serve_as(&self, agent: &str) -> Arc<Fake> {
+        self.agent(agent);
         let fake = Arc::new(Fake { home: self.path().into(), ..Fake::default() });
         let (server, service) = (Server::open(&self.socket_of(agent)).unwrap(), fake.clone());
-        thread::spawn(move || server.run(&*service));
+        thread::spawn(move || server.run(&*service, &*service));
         fake
     }
 
@@ -149,7 +159,8 @@ pub fn daemon_process() {
     let home = PathBuf::from(env::var_os("AGORA_FAKE_HOME").unwrap());
     let server = Server::open(&home.join(".local/state/agora/helper/daemon.sock")).unwrap();
     fs::write(home.join("ready"), "").unwrap();
-    server.run(&Fake { home, ..Fake::default() });
+    let fake = Fake { home, ..Fake::default() };
+    server.run(&fake, &fake);
 }
 
 /// What it was asked, as it understood it.
@@ -167,6 +178,26 @@ pub struct Fake {
     pub got: Mutex<Vec<Read>>,
     /// The events that a watch printed, and which one.
     pub heard: Mutex<Vec<(Caller, Option<Session>, u64)>>,
+    /// How many times its owner stopped it.
+    pub stops: AtomicUsize,
+    /// What it says of itself. A plain one that runs when the test says nothing.
+    pub status: Mutex<Option<Status>>,
+}
+
+impl Owner for Fake {
+    fn stop(&self) {
+        self.stops.fetch_add(1, Relaxed);
+    }
+    fn status(&self) -> Status {
+        self.status.lock().unwrap().clone().unwrap_or_else(|| Status {
+            life: Life::Runs,
+            stopped: self.stops.load(Relaxed) > 0,
+            unsaved: false,
+            token_ends: None,
+            channels: vec![],
+            troubles: vec![],
+        })
+    }
 }
 
 impl Fake {

@@ -6,14 +6,19 @@
 pub mod connect;
 #[cfg(feature = "daemon")]
 pub mod follow;
+pub mod halt;
+#[cfg(feature = "daemon")]
+pub mod host;
 #[cfg(feature = "daemon")]
 pub mod keeper;
 pub mod link;
 pub mod mcp;
+pub mod owner;
 mod peer;
 pub mod room;
 pub mod say;
 pub mod server;
+pub mod status;
 #[cfg(feature = "daemon")]
 pub mod up;
 pub mod watch;
