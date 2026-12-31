@@ -115,12 +115,17 @@ impl<S: Store, M: Machine, F: Fn(&LogId) + Send + Sync + 'static> Daemon<S, M, F
         self.store.store(&serde_json::to_vec(&Saved { format: FORMAT, book })?)
     }
 
-    /// What this call would make of the book. The files are read while nobody waits: a call that
-    /// lacks one is made again, on a new copy, once it is read.
-    fn tries<T>(&self, call: impl Fn(&mut Book, &Given) -> T) -> (MutexGuard<'_, Book>, Book, T) {
-        let given = Given::new(self.machine.clock() / 1000, &self.machine);
+    /// What this call would make of the book, and when it was judged. The files are read while
+    /// nobody waits: a call that lacks one is made again, on a new copy, once it is read.
+    fn tries<T>(
+        &self,
+        call: impl Fn(&mut Book, &Given) -> T,
+    ) -> (MutexGuard<'_, Book>, Book, T, u64) {
+        let mut given = Given::new(0, &self.machine);
         loop {
             let book = self.book();
+            // A file, or the call before this one, can take minutes while the keepers go on.
+            given.now = self.machine.clock() / 1000;
             let mut next = book.clone();
             given.holds(true);
             let heard = self.heard();
@@ -130,7 +135,7 @@ impl<S: Store, M: Machine, F: Fn(&LogId) + Send + Sync + 'static> Daemon<S, M, F
             drop(heard);
             let answer = call(&mut next, &given);
             if !given.lacks() {
-                return (book, next, answer);
+                return (book, next, answer, given.now);
             }
             drop(book);
             given.completes();
@@ -144,12 +149,26 @@ impl<S: Store, M: Machine, F: Fn(&LogId) + Send + Sync + 'static> Daemon<S, M, F
     /// One transaction: what it changes is stored before anyone sees it. When that fails,
     /// nothing changed.
     fn act<T>(&self, call: impl Fn(&mut Book, &Given) -> T) -> io::Result<T> {
-        let (mut book, mut next, answer) = self.tries(call);
+        self.acts(None, call)
+    }
+
+    /// The same, by the keeper of this channel when there is one.
+    fn acts<T>(
+        &self,
+        keeper: Option<&LogId>,
+        call: impl Fn(&mut Book, &Given) -> T,
+    ) -> io::Result<T> {
+        let (mut book, mut next, answer, now) = self.tries(call);
         let stirred = next.stirred();
         if next != *book {
             self.save(&next)?;
             *book = next;
             self.changed.notify_all();
+        }
+        // Before the next call, which could find it silent. The machine can sleep at any point:
+        // its silence begins when this call was judged.
+        if let Some(log) = keeper {
+            self.heard().insert(log.clone(), now);
         }
         // A keeper that is stirred may call at once.
         drop(book);
@@ -163,9 +182,7 @@ impl<S: Store, M: Machine, F: Fn(&LogId) + Send + Sync + 'static> Daemon<S, M, F
         log: &LogId,
         call: impl Fn(&mut Book, &Given) -> io::Result<T>,
     ) -> io::Result<T> {
-        let answer = self.act(call)??;
-        self.heard().insert(log.clone(), self.machine.clock() / 1000);
-        Ok(answer)
+        self.acts(Some(log), call)?
     }
 
     /// The same for a tool.
@@ -250,15 +267,15 @@ impl<S: Store, M: Machine, F: Fn(&LogId) + Send + Sync + 'static> Desk for Daemo
         self.keeper(room.log, |book, given| book.next(room, waiting, given))
     }
     fn has_work(&self, log: &LogId) -> io::Result<bool> {
-        let (book, _, answer) = self.tries(|book, given| {
+        let (book, _, answer, now) = self.tries(|book, given| {
             io::Result::Ok((book.has_work(log, given)?, book.is_followed(log)))
         });
-        drop(book);
         let (has_work, is_followed) = answer?;
         // One that was silent too long stays so until it has read its log.
         if is_followed {
-            self.heard().insert(log.clone(), self.machine.clock() / 1000);
+            self.heard().insert(log.clone(), now);
         }
+        drop(book);
         Ok(has_work)
     }
     fn may_leave(&self, log: &LogId, request: &RequestId) -> io::Result<bool> {

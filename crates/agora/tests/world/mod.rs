@@ -577,7 +577,7 @@ impl World {
     pub fn has_work(&self, c: usize) -> bool {
         let given = Given::new(self.now(), &self.here);
         // One that is over, or that this device never came in, has to be read again.
-        self.book.has_work(&self.logs[c].id, &given).unwrap_or(true)
+        self.book.clone().has_work(&self.logs[c].id, &given).unwrap_or(true)
     }
     pub fn may_leave(&self, c: usize, request: &RequestId) -> bool {
         let given = Given::new(self.now(), &self.here);

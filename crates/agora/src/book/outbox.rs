@@ -392,16 +392,15 @@ impl Book {
     }
 
     /// Whether [`Book::next`] has something new to say. A channel that is not followed has to be
-    /// read first.
-    pub fn has_work(&self, log: &LogId, given: &Given) -> io::Result<bool> {
-        let mut book = self.clone();
-        let channel = book.live(log)?;
+    /// read first. That call is made on this copy of the book, which is worth nothing afterwards.
+    pub fn has_work(&mut self, log: &LogId, given: &Given) -> io::Result<bool> {
+        let channel = self.live(log)?;
         if channel.stands != Stands::Follows {
             return Ok(true);
         }
         let (waits, waiting) = (channel.waits, channel.waiting());
         let (policy, members) = (channel.policy.clone(), channel.members.clone());
-        let order = book.next(Room { log, policy: &policy, members: &members }, &waiting, given)?;
+        let order = self.next(Room { log, policy: &policy, members: &members }, &waiting, given)?;
         Ok(match order {
             Order::Write(_) | Order::Recall(_) => true,
             Order::Wait => false,

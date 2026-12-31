@@ -351,14 +351,39 @@ fn a_folder_that_is_gone_keeps_its_limit() {
     fs::set_permissions(&closed, fs::Permissions::from_mode(0o700)).unwrap();
 }
 
+/// The middle of a call: the clock was just read, a file is, or a keeper is woken.
+#[derive(Clone, Copy, PartialEq)]
+enum At {
+    Clock,
+    File,
+    Stir,
+}
+type Happens = Box<dyn FnOnce() + Send>;
+/// What happens once at that moment.
+#[derive(Clone, Default)]
+struct Meanwhile(Arc<Mutex<Option<(At, Happens)>>>);
+impl Meanwhile {
+    fn is(&self, at: At) {
+        let what = self.0.lock().unwrap().take_if(|what| what.0 == at);
+        if let Some((_, happens)) = what {
+            happens();
+        }
+    }
+    fn is_over(&self) -> bool {
+        self.0.lock().unwrap().is_none()
+    }
+}
+
 /// A folder of `/net` answers when the test lets it.
 struct Far {
     here: Arc<Here>,
     gate: Arc<(Mutex<bool>, Condvar)>,
+    meanwhile: Meanwhile,
 }
 impl Far {
     fn waits(&self, folder: &Path) {
         if folder.starts_with("/net") {
+            self.meanwhile.is(At::File);
             let is_shut = self.gate.0.lock().unwrap();
             drop(self.gate.1.wait_while(is_shut, |is_shut| *is_shut).unwrap());
         }
@@ -366,7 +391,9 @@ impl Far {
 }
 impl Machine for Far {
     fn clock(&self) -> u64 {
-        self.here.clock()
+        let now = self.here.clock();
+        self.meanwhile.is(At::Clock);
+        now
     }
     fn draw(&self) -> [u8; 16] {
         self.here.draw()
@@ -384,13 +411,14 @@ impl Machine for Far {
     }
 }
 
-type Steps = Daemon<Disk, Far, fn(&LogId)>;
+type Steps = Daemon<Disk, Far, Stir>;
 
 /// A daemon whose keepers are called one step at a time.
 struct Bench {
     daemon: Arc<Steps>,
     here: Arc<Here>,
     gate: Arc<(Mutex<bool>, Condvar)>,
+    meanwhile: Meanwhile,
     world: World,
 }
 impl Bench {
@@ -398,12 +426,14 @@ impl Bench {
         let here = Arc::new(Here::default());
         here.now.store(START, SeqCst);
         let gate = Arc::new((Mutex::new(false), Condvar::new()));
-        let far = Far { here: here.clone(), gate: gate.clone() };
-        let stir: fn(&LogId) = |_| ();
+        let meanwhile = Meanwhile::default();
+        let far = Far { here: here.clone(), gate: gate.clone(), meanwhile: meanwhile.clone() };
+        let woken = meanwhile.clone();
+        let stir: Stir = Box::new(move |_| woken.is(At::Stir));
         let daemon = Arc::new(Daemon::open(me(), Disk::default(), far, stir).unwrap());
         let mut world = World::new(1);
         world.configure(free());
-        let mut bench = Self { daemon, here, gate, world };
+        let mut bench = Self { daemon, here, gate, meanwhile, world };
         [HOME, ROOM].iter().for_each(|c| bench.reads(*c));
         bench
     }
@@ -437,6 +467,14 @@ impl Bench {
     }
     fn later(&self, seconds: u64) {
         self.here.now.fetch_add(seconds, SeqCst);
+    }
+    /// The next time that a call comes there.
+    fn during(&self, at: At, happens: impl FnOnce() + Send + 'static) {
+        *self.meanwhile.0.lock().unwrap() = Some((at, Box::new(happens)));
+    }
+    fn stands(&self, c: usize) -> Stands {
+        let mut followed = self.daemon.followed().into_iter();
+        followed.find(|one| one.log == self.log(c)).unwrap().stands
     }
 }
 
@@ -512,20 +550,62 @@ fn a_keeper_that_is_gone_holds_what_waits() {
         bench.later(MINUTE);
         bench.daemon.has_work(&bench.log(ROOM)).unwrap();
     }
-    let stands = |bench: &Bench, c: usize| {
-        let followed = bench.daemon.followed().into_iter().find(|one| one.log == bench.log(c));
-        followed.unwrap().stands
-    };
     bench.reads(ROOM);
-    assert_eq!((stands(&bench, HOME), stands(&bench, ROOM)), (Stands::Away, Stands::Follows));
+    assert_eq!((bench.stands(HOME), bench.stands(ROOM)), (Stands::Away, Stands::Follows));
     // One that asks once a minute has said something.
     bench.reads(HOME);
     for _ in 0..4 {
         bench.later(MINUTE);
         [HOME, ROOM].iter().for_each(|c| _ = bench.daemon.has_work(&bench.log(*c)).unwrap());
     }
-    bench.daemon.join(&caller("/work/a"), of(json!({"role": "tests"}))).unwrap();
-    assert_eq!((stands(&bench, HOME), stands(&bench, ROOM)), (Stands::Follows, Stands::Follows));
+    joins_in(&bench.daemon, "/work/a");
+    assert_eq!((bench.stands(HOME), bench.stands(ROOM)), (Stands::Follows, Stands::Follows));
+}
+
+/// A `.agora.yaml` takes four minutes, and each keeper asks once a minute meanwhile.
+#[test]
+fn a_file_that_is_slow_makes_no_keeper_silent() {
+    let bench = Bench::new();
+    let (keepers, here) = (bench.daemon.clone(), bench.here.clone());
+    let logs = [HOME, ROOM].map(|c| bench.log(c));
+    bench.during(At::File, move || {
+        for _ in 0..4 {
+            here.now.fetch_add(MINUTE, SeqCst);
+            logs.iter().for_each(|log| assert!(!keepers.has_work(log).unwrap()));
+        }
+    });
+    joins_in(&bench.daemon, "/net/project");
+    assert!(bench.meanwhile.is_over(), "no file was read");
+    assert_eq!((bench.stands(HOME), bench.stands(ROOM)), (Stands::Follows, Stands::Follows));
+}
+
+/// The machine falls asleep in the middle of a call. Its owner can have stopped the agent since.
+#[test]
+fn a_night_that_begins_during_a_call_counts() {
+    for is_asking in [true, false] {
+        let bench = Bench::new();
+        let here = bench.here.clone();
+        bench.during(At::Clock, move || _ = here.now.fetch_add(8 * HOUR, SeqCst));
+        if is_asking {
+            assert!(!bench.daemon.has_work(&bench.log(HOME)).unwrap());
+        } else {
+            assert_eq!(bench.next(HOME, &[]), Order::Nothing);
+        }
+        joins_in(&bench.daemon, "/work/a");
+        assert_eq!(bench.stands(HOME), Stands::Away, "{is_asking}");
+    }
+}
+
+/// The machine wakes up. Another call comes as soon as one keeper has read its log.
+#[test]
+fn a_channel_that_was_just_read_stays_read() {
+    let mut bench = Bench::new();
+    bench.later(8 * HOUR);
+    let daemon = bench.daemon.clone();
+    bench.during(At::Stir, move || _ = joins_in(&daemon, "/work/a"));
+    bench.reads(ROOM);
+    assert!(bench.meanwhile.is_over(), "nobody was woken");
+    assert_eq!((bench.stands(HOME), bench.stands(ROOM)), (Stands::Away, Stands::Follows));
 }
 
 #[cfg(target_os = "linux")]
