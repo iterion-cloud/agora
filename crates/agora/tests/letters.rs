@@ -19,6 +19,7 @@ use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::Path,
+    sync::atomic::Ordering::Relaxed,
 };
 use world::*;
 
@@ -867,6 +868,28 @@ fn the_answer_of_the_owner_is_said_however_late() {
         world.later(DAY);
         assert_eq!(world.inbox(&a).drafts, []);
     }
+}
+
+/// The other machine draws the names of its sessions too. The log would take the two for one.
+#[test]
+fn a_new_session_takes_no_name_that_the_other_machine_gave() {
+    let mut world = World::running(free());
+    let drawn = world.here.drawn.load(Relaxed);
+    let name = world.join("a", "/work/a");
+    let mut world = World::running(free());
+    let there = Message {
+        id: world.id(),
+        text: "I work there".into(),
+        session: Some(name.clone()),
+        to: vec![],
+        reply_to: None,
+        hops: 0,
+        content: Content::Note,
+    };
+    world.posts(ROOM, TWIN, &there);
+    world.settle();
+    world.here.drawn.store(drawn, Relaxed);
+    assert_ne!(world.join("a", "/work/a"), name);
 }
 
 // Who has which work.

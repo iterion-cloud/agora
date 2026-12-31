@@ -755,9 +755,16 @@ impl Book {
         let program =
             caller.program.as_ref().filter(|_| self.active.as_ref().is_some_and(is_shown));
         let word = program.map_or("session", Program::as_str);
+        let me = self.myself();
+        // Another machine of this agent draws its own, and only the name tells them apart.
+        let is_taken = |session: &Session| {
+            let mut wrote = self.channels.values().flat_map(|channel| channel.known.values());
+            self.speakers.contains_key(session)
+                || wrote.any(|one| one.session.as_ref() == Some(session) && *one.author() == me)
+        };
         let session = loop {
             let session = named(word, given.machine.draw());
-            if !self.speakers.contains_key(&session) {
+            if !is_taken(&session) {
                 break session;
             }
         };
