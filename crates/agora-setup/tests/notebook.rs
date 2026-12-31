@@ -13,7 +13,7 @@ use agora_contract::{
     },
     message::{Configuration, Content, Identity, MESSAGE_BYTES, Message},
     policy::{Class, InForce, Invited, Policy, Writers},
-    relay::{Append, Entry, Position},
+    relay::{Append, Entry, Kind, Position},
 };
 use agora_core::{
     directory::Ledger,
@@ -66,6 +66,17 @@ impl Power {
     }
 }
 
+/// One more each time that something happens.
+#[derive(Clone, Default)]
+struct Clock(Rc<Cell<u64>>);
+
+impl Clock {
+    fn tick(&self) -> u64 {
+        self.0.set(self.0.get() + 1);
+        self.0.get()
+    }
+}
+
 #[derive(Clone, Default)]
 struct Disk {
     file: Rc<RefCell<Option<Vec<u8>>>>,
@@ -91,7 +102,16 @@ impl Shelf for Disk {
     }
 }
 
+/// A file that took effect in a home, or a stop: that one has none.
+#[derive(Debug, PartialEq)]
+struct Event {
+    at: u64,
+    when: u64,
+    file: Option<String>,
+}
+
 struct Channel {
+    clock: Clock,
     class: Class,
     policy: Option<Policy>,
     home: Option<Home>,
@@ -99,9 +119,10 @@ struct Channel {
     /// How far the page has read it.
     read: u64,
     members: BTreeSet<DeviceId>,
+    /// When each device came in last, also when it was taken out since.
+    came: BTreeMap<DeviceId, u64>,
     followed: Option<Active>,
-    /// The stops, and the configurations that took effect.
-    events: Vec<(u64, &'static str)>,
+    events: Vec<Event>,
 }
 
 struct Town {
@@ -120,15 +141,20 @@ struct Town {
     approved: Cell<bool>,
     /// Agora does not run there.
     away: RefCell<BTreeSet<DeviceId>>,
+    /// They are on their way: nobody has anything to do.
+    waits: RefCell<BTreeSet<DeviceId>>,
     /// The directory has revoked these: nobody lets them in.
     revoked: RefCell<BTreeSet<DeviceId>>,
-    /// Whom each request let in, and how many changes that took.
-    let_in: RefCell<BTreeMap<RequestId, BTreeSet<DeviceId>>>,
+    /// When each request to let someone in came first, and how many changes they took.
+    asked: RefCell<BTreeMap<RequestId, u64>>,
     changes: Cell<u32>,
     /// Which configurations took effect.
     fates: RefCell<BTreeMap<RequestId, bool>>,
-    /// How far the home was read when the text of each file was shown.
-    shown: RefCell<BTreeMap<String, u64>>,
+    /// How far the home was read when the text of each file was shown, and when that was.
+    shown: RefCell<BTreeMap<String, (u64, u64)>>,
+    /// The stops of the page, for an agent or for all of them, and when.
+    stopped: RefCell<Vec<(Option<AgentId>, u64)>>,
+    clock: Clock,
     /// What the directory answers, when it is not the ledger.
     hidden: RefCell<Option<Next<Why>>>,
     /// Someone else comes in the home just before the next configuration.
@@ -166,11 +192,14 @@ impl Town {
             text: RefCell::new("Alice adds scout".into()),
             approved: Cell::default(),
             away: RefCell::default(),
+            waits: RefCell::default(),
             revoked: RefCell::default(),
-            let_in: RefCell::default(),
+            asked: RefCell::default(),
             changes: Cell::default(),
             fates: RefCell::default(),
             shown: RefCell::default(),
+            stopped: RefCell::default(),
+            clock: Clock::default(),
             hidden: RefCell::default(),
             crossed: Cell::default(),
             mute: Cell::default(),
@@ -202,25 +231,38 @@ impl Town {
         Ok(())
     }
 
+    /// Any member can write in the directory. What they write counts for nothing, and stays there.
+    fn junk(&self) {
+        let mut ledger = self.ledger.borrow_mut();
+        let (number, cites) = (at(ledger.position().number.get() + 1), ledger.position());
+        let (time, device, kind) = (Number::default(), machine().id, Kind::Statement);
+        let request = ids::request(&AwsLc).unwrap();
+        let payload = b"{}".to_vec().try_into().unwrap();
+        let entry = Entry { number, time, device, request, kind, cites, payload };
+        assert!(ledger.read(&entry, &AwsLc).is_err());
+    }
+
     fn book(&self) -> Notebook<Disk> {
         Notebook::open(self.disk.clone(), self.alice.id.clone()).unwrap()
     }
 
     /// The program shows the text of this goal, and the person reads it.
-    fn shows(&self, goal: &Goal) -> Digest {
+    fn shows<S: Shelf>(&self, book: &Notebook<S>, goal: &Goal) -> Digest {
         if let Goal::Agent { config, .. } | Goal::Settings { config, .. } = goal {
             let read = self.home_of(goal).map_or(0, |home| self.channels.borrow()[&home].read);
-            self.shown.borrow_mut().insert(key(config), read);
+            self.shown.borrow_mut().insert(key(config), (read, self.clock.tick()));
         }
-        goal.digest(&self.text(goal, &lang("fr")))
+        book.digest(goal, &self.text(goal, &lang("fr")))
     }
 
     fn begin(&self, book: &mut Notebook<Disk>, goal: &Goal, now: u64) -> Result<GestureId, Error> {
-        book.begin(self, goal.clone(), lang("fr"), &self.shows(goal), number(now))
+        let read = self.shows(book, goal);
+        book.begin(self, goal.clone(), lang("fr"), &read, number(now))
     }
 
     fn confirm(&self, book: &mut Notebook<Disk>, id: &GestureId, now: u64) {
-        book.confirm(self, id, &self.shows(&goal(book, id)), number(now)).unwrap();
+        let read = self.shows(book, &goal(book, id));
+        book.confirm(self, id, &read, number(now)).unwrap();
     }
 
     fn go(&self, book: &mut Notebook<Disk>, id: &GestureId, now: u64) -> Next<Why> {
@@ -250,21 +292,73 @@ impl Town {
     }
 
     fn home_of(&self, goal: &Goal) -> Option<String> {
-        let machine = match goal {
-            Goal::Settings { agent, .. } => return self.home(agent),
-            Goal::Agent { name, .. } if name.as_str() == "scout" => self.scout.id.clone(),
-            Goal::Agent { name, .. } => self.others.borrow().get(name)?.id.clone(),
-            _ => return None,
-        };
-        let ledger = self.ledger.borrow();
+        self.home(&self.agent_of(goal)?)
+    }
+
+    fn agent_of(&self, goal: &Goal) -> Option<AgentId> {
+        if let Goal::Settings { agent, .. } = goal {
+            return Some(agent.clone());
+        }
+        let (machine, ledger) = (self.machine_of(goal)?, self.ledger.borrow());
         let last = EntryNumber::try_from(ledger.position().number.get()).ok()?;
         let Owner::Agent(agent, _) = &ledger.enrolled(&machine, last)?.owner else { return None };
-        self.home(agent)
+        Some(agent.clone())
+    }
+
+    fn machine_of(&self, goal: &Goal) -> Option<DeviceId> {
+        let Goal::Agent { name, .. } = goal else { return None };
+        if name.as_str() == "scout" {
+            return Some(self.scout.id.clone());
+        }
+        self.others.borrow().get(name).map(|machine| machine.id.clone())
+    }
+
+    /// The person stops this agent, or all of them. As the page does: the notebook first, then each
+    /// home, unless the power goes.
+    fn stop(&self, book: &mut Notebook<Disk>, agent: Option<&AgentId>) {
+        if book.ask_again(agent).is_err() {
+            return;
+        }
+        self.stopped.borrow_mut().push((agent.cloned(), self.clock.tick()));
+        for channel in self.channels.borrow_mut().values_mut() {
+            let of = channel.policy.as_ref().and_then(|policy| policy.home.as_ref());
+            if of.is_some_and(|of| agent.is_none_or(|agent| agent == of)) {
+                self.disk.power.through(|| channel.stops());
+            }
+        }
+    }
+
+    /// When the page stopped this agent.
+    fn stops_of(&self, agent: &AgentId) -> Vec<u64> {
+        let is = |of: &Option<AgentId>| of.as_ref().is_none_or(|of| of == agent);
+        self.stopped.borrow().iter().filter(|(of, _)| is(of)).map(|(_, at)| *at).collect()
+    }
+
+    /// What `Done` says. The guests came in. Or the file took effect after all that the person had
+    /// read, and after each stop that they had sent, when they confirmed it.
+    fn is_done(&self, goal: &Goal) {
+        let channels = self.channels.borrow();
+        let (Goal::Agent { config, .. } | Goal::Settings { config, .. }) = goal else {
+            let Goal::Channel { name, guests, .. } = goal else { return };
+            let is = |c: &&Channel| c.policy.as_ref().is_some_and(|policy| policy.name == *name);
+            let channel = channels.values().find(is).unwrap();
+            assert!(guests.iter().all(|one| channel.came.contains_key(one)), "a guest is missing");
+            return;
+        };
+        let (read, when) = self.shown.borrow()[&key(config)];
+        let events = &channels[&self.home_of(goal).unwrap()].events;
+        let ran = events.iter().rfind(|event| event.file == Some(key(config))).unwrap();
+        let last = events.last().unwrap();
+        assert!(last == ran || last.at > read, "done, and {last:?} had been read");
+        let stops = self.stops_of(&self.agent_of(goal).unwrap());
+        assert!(stops.iter().all(|at| *at < ran.when || *at > when), "done, and it is stopped");
     }
 
     /// The person confirms this on another device, that has read the home to its end.
-    fn elsewhere(&self, config: Config) {
-        let (agent, mut home) = self.only();
+    fn elsewhere(&self, home: &str, config: Config) {
+        let mut channels = self.channels.borrow_mut();
+        let home = channels.get_mut(home).unwrap();
+        let agent = home.policy.as_ref().unwrap().home.clone().unwrap();
         let (by, after) = (self.alice.id.clone(), home.position());
         let active = Active { agent, config, channels: BTreeMap::new(), by, after };
         let active = serde_json::to_vec(&active).unwrap();
@@ -320,9 +414,11 @@ impl World for Town {
         let channels = self.channels.borrow();
         let last = self.home_of(goal).and_then(|home| {
             let home = &channels[&home];
-            home.events.iter().rev().find(|(at, _)| *at <= home.read)
+            home.events.iter().rev().find(|event| event.at <= home.read)
         });
-        let does = last.map_or(String::new(), |(at, what)| format!(" It {what} since {at}."));
+        let does = last.map_or(String::new(), |Event { at, file, .. }| {
+            format!(" It {} since {at}.", if file.is_some() { "runs" } else { "is stopped" })
+        });
         let text = format!("{}{does}", self.text.borrow());
         if lang.as_str() == "fr" { text } else { format!("{lang}: {text}") }
     }
@@ -363,12 +459,14 @@ impl World for Town {
             let mut logs = self.logs.borrow_mut();
             let log = logs.entry(request.clone()).or_insert_with(|| ids::log(&AwsLc).unwrap());
             let new = || Channel {
+                clock: self.clock.clone(),
                 class,
                 policy: None,
                 home: None,
                 last: 0,
                 read: 0,
                 members: BTreeSet::new(),
+                came: BTreeMap::new(),
                 followed: None,
                 events: vec![],
             };
@@ -415,19 +513,27 @@ impl World for Town {
             assert!(channel.policy.is_some());
             let each: BTreeSet<_> = devices.iter().collect();
             assert_eq!(each.len(), devices.len(), "a device is there twice");
-            let mut let_in = self.let_in.borrow_mut();
-            let let_in = let_in.entry(request.clone()).or_default();
+            let now = self.clock.tick();
+            let asked = *self.asked.borrow_mut().entry(request.clone()).or_insert(now);
             let (mut missing, before) = (vec![], channel.members.len());
-            for one in devices.iter().filter(|one| !let_in.contains(one)) {
+            for one in devices {
+                let came = channel.came.get(one).copied();
+                if channel.members.contains(one) || came.is_some_and(|came| came >= asked) {
+                    continue;
+                }
                 if self.revoked.borrow().contains(one) {
                     missing.push((one.clone(), Next::Refused(Why("revoked".into()))));
+                } else if self.waits.borrow().contains(one) {
+                    missing.push((one.clone(), Next::Later));
                 } else if self.away.borrow().contains(one) {
                     missing.push((one.clone(), Next::Start(one.clone())));
                 } else {
+                    let is_back = channel.home.is_none() && came.is_some();
+                    assert!(!is_back, "a guest who was taken out comes back");
                     channel.members.insert(one.clone());
+                    channel.came.insert(one.clone(), now);
                 }
             }
-            let_in.extend(devices.iter().filter(|one| channel.members.contains(one)).cloned());
             if channel.members.len() > before {
                 self.changes.set(self.changes.get() + 1);
                 channel.lets_in();
@@ -437,7 +543,7 @@ impl World for Town {
     }
 
     fn end(&self, agent: &AgentId) -> Answer<Position> {
-        let home = self.home(agent).expect("its home");
+        let home = self.home(agent).ok_or_else(|| Next::Refused(Why("no home".into())))?;
         let mut channels = self.channels.borrow_mut();
         let home = channels.get_mut(&home).unwrap();
         home.reads();
@@ -461,10 +567,13 @@ impl World for Town {
                 if took_effect {
                     // "One that was confirmed before the stop does not [start the agent again],
                     // since the stop came after what its owner had read." See `docs/home.md`.
-                    let read = self.shown.borrow().get(&key(&file(sealed))).copied().unwrap_or(0);
-                    let since = |(at, _): &&(u64, &str)| *at > read && *at < channel.last;
+                    let shown = self.shown.borrow().get(&key(&file(sealed))).copied();
+                    let (read, when) = shown.unwrap_or_default();
+                    let since = |event: &&Event| event.at > read && event.at < channel.last;
                     let since = channel.events.iter().find(since);
                     assert_eq!(since, None, "its owner had read the home up to {read}");
+                    let stops = self.stops_of(agent);
+                    assert!(stops.iter().all(|at| *at < when), "a stop came after the click");
                 }
                 channel.reads();
                 self.fates.borrow_mut().insert(request.clone(), took_effect);
@@ -494,7 +603,7 @@ impl Channel {
     fn stops(&mut self) {
         self.last += 1;
         self.home.as_mut().unwrap().stop(number(self.last));
-        self.events.push((self.last, "is stopped"));
+        self.events.push(Event { at: self.last, when: self.clock.tick(), file: None });
     }
 
     fn runs(&self) -> bool {
@@ -511,8 +620,9 @@ impl Channel {
         let author = (number(self.last), &town.alice.id);
         match self.home.as_mut().unwrap().follow(author, sealed, known, device, holds) {
             Ok(active) => {
+                let (at, when, file) = (self.last, self.clock.tick(), key(&active.config));
+                self.events.push(Event { at, when, file: Some(file) });
                 self.followed = Some(active);
-                self.events.push((self.last, "runs"));
                 true
             }
             Err(why) => {
@@ -602,7 +712,7 @@ fn until_the_power_goes(town: &Town, wanted: &Goal, now: u64) -> bool {
             Ok(Next::Approve) => town.approved.set(true),
             Ok(Next::Later) => {}
             Ok(Next::Confirm) => {
-                let read = town.shows(&goal(&book, &id));
+                let read = town.shows(&book, &goal(&book, &id));
                 if book.confirm(town, &id, &read, number(now)).is_err() {
                     return false;
                 }
@@ -685,44 +795,185 @@ fn file_of(count: u32) -> Config {
     Config::read(config.as_bytes()).unwrap()
 }
 
-/// `Town::configure` holds the rule of `docs/home.md` each time that a configuration takes effect.
-#[test]
-fn any_history_ends_with_one_agent_and_the_last_word_of_the_person() {
-    for seed in 1..=80 {
-        let mut dice = Dice(0x9e37_79b9_7f4a_7c15_u64.wrapping_mul(seed));
-        let (town, mut now) = (Town::new(), 10_000);
-        for count in 0..16 {
-            let has_home = town.counts()[1] == 1;
-            match dice.roll(11) {
-                0 => now += u64::from(dice.roll(1500)),
-                1 => now -= u64::from(dice.roll(600)),
-                2 => town.crossed.set(true),
-                3 => *town.text.borrow_mut() = format!("scout, {}", dice.roll(3)),
-                4 => {
-                    let mut book = town.book();
-                    if let Some(gesture) = book.gestures().first() {
-                        let id = gesture.id().clone();
-                        book.forget(&id).unwrap();
-                    }
-                }
-                5..=7 if has_home => town.only().1.stops(),
-                8 if has_home => town.elsewhere(file_of(1000 + count)),
-                // The page reads the home on its own too.
-                9 if has_home => town.only().1.reads(),
-                _ => {}
-            }
-            let (config, channels) = (file_of(count), BTreeMap::new());
-            let goal = if has_home && dice.roll(3) > 0 {
-                Goal::Settings { agent: town.only().0, config, channels }
-            } else {
-                Goal::Agent { name: "scout".to_owned().try_into().unwrap(), config, channels }
-            };
-            town.disk.power.0.set(Some(dice.roll(20)));
-            until_the_power_goes(&town, &goal, now);
-            town.disk.power.0.set(None);
+/// Two agents and channels, several gestures at once, other devices that stop an agent, set it or
+/// take a guest out, machines that are away, and a program that stops anywhere.
+struct Story {
+    town: Town,
+    book: Notebook<Disk>,
+    dice: Dice,
+    now: u64,
+    guests: Vec<DeviceId>,
+}
+
+impl Story {
+    /// One of the two agents, and what it has already.
+    fn agent(&mut self) -> (Goal, Option<AgentId>, Option<String>) {
+        let one = agent(["scout", "other"][self.dice.roll(2) as usize]);
+        let (id, home) = (self.town.agent_of(&one), self.town.home_of(&one));
+        (one, id, home)
+    }
+
+    fn goal(&mut self, count: u32) -> Goal {
+        let which = self.dice.roll(4);
+        if which == 0 {
+            let some = 1 + self.dice.roll(7);
+            let guests = self.guests.iter().enumerate().filter(|(i, _)| some & (1 << i) != 0);
+            let guests: Vec<_> = guests.map(|(_, guest)| guest.clone()).collect();
+            return channel_of(&format!("c{count}"), Class::Internal, Writers::Everyone, &guests);
         }
-        whole_at(&town, &agent("scout"), now);
-        assert_eq!((town.counts(), town.channels.borrow().len()), ([1, 1, 1], 1), "seed {seed}");
+        let (Goal::Agent { name, channels, .. }, id, home) = self.agent() else { unreachable!() };
+        let config = file_of(count);
+        match id.filter(|_| which > 1 && home.is_some()) {
+            Some(agent) => Goal::Settings { agent, config, channels },
+            None => Goal::Agent { name, config, channels },
+        }
+    }
+
+    /// The person stops an agent in the page, or all of them.
+    fn stops(&mut self) {
+        let (_, id, _) = self.agent();
+        let id = id.filter(|_| self.dice.roll(2) == 0);
+        self.town.stop(&mut self.book, id.as_ref());
+    }
+
+    /// The person reads the text, then presses the button. A stop may overtake the click.
+    fn clicks(&mut self, goal: Goal, id: Option<&GestureId>) {
+        let before = self.town.shown.borrow().clone();
+        let (read, now) = (self.town.shows(&self.book, &goal), number(self.now));
+        let is_overtaken = self.dice.roll(6) == 0;
+        if is_overtaken {
+            self.stops();
+        }
+        let file = self.town.disk.file.borrow().clone();
+        let clicked = match id {
+            Some(id) => self.book.confirm(&self.town, id, &read, now),
+            None => self.book.begin(&self.town, goal, lang("fr"), &read, now).map(|_| ()),
+        };
+        match &clicked {
+            Ok(()) => assert!(!is_overtaken, "what was shown before the stop counts"),
+            Err(Error::Changed) => assert!(is_overtaken, "nothing changed"),
+            Err(why) => assert!(matches!(why, Error::Vault(_) | Error::UnderWay(_)), "{why}"),
+        }
+        // What was never written was never confirmed.
+        if clicked.is_err() && *self.town.disk.file.borrow() == file {
+            self.town.shown.replace(before);
+        }
+    }
+
+    fn goes(&mut self) {
+        let count = u32::try_from(self.book.gestures().len()).unwrap();
+        if count == 0 {
+            return;
+        }
+        let gesture = &self.book.gestures()[self.dice.roll(count) as usize];
+        let (id, goal) = (gesture.id().clone(), gesture.goal().clone());
+        match self.book.go(&self.town, &id, Some(&self.town.alice), number(self.now)) {
+            Ok(Next::Done) => self.town.is_done(&goal),
+            Ok(Next::Confirm) if self.dice.roll(3) > 0 => self.clicks(goal, Some(&id)),
+            Ok(Next::Approve) => self.town.approved.set(self.dice.roll(2) == 0),
+            Ok(Next::Confirm | Next::Start(_) | Next::Later) => {}
+            Ok(Next::Refused(why)) => assert_eq!(why.0, "stopped"),
+            Err(Error::Vault(_)) => {}
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// Someone who is in a channel lets a guest in, for a while or not, or takes them out.
+    fn friends(&mut self) {
+        let guest = self.guests[self.dice.roll(3) as usize].clone();
+        let mut channels = self.town.channels.borrow_mut();
+        let rooms = channels.values_mut().filter(|c| c.home.is_none() && !c.came.is_empty());
+        let mut rooms: Vec<_> = rooms.collect();
+        rooms.sort_by_key(|room| room.policy.as_ref().unwrap().name.clone());
+        let count = u32::try_from(rooms.len()).unwrap();
+        if count > 0 {
+            let room = &mut rooms[self.dice.roll(count) as usize];
+            if !room.members.remove(&guest) {
+                room.came.insert(guest.clone(), self.town.clock.tick());
+                if self.dice.roll(2) == 0 {
+                    room.members.insert(guest);
+                }
+            }
+        }
+    }
+
+    fn step(&mut self, count: u32) {
+        let left = (self.dice.roll(2) == 0).then(|| self.dice.roll(10));
+        self.town.disk.power.0.set(left);
+        let (one, _, home) = self.agent();
+        let home_of = |home: &String| {
+            RefMut::map(self.town.channels.borrow_mut(), |channels| channels.get_mut(home).unwrap())
+        };
+        match (self.dice.roll(30), &home) {
+            (0, _) => self.now += u64::from(self.dice.roll(900)),
+            (1, _) => self.now -= u64::from(self.dice.roll(200)),
+            (2, _) => self.town.crossed.set(true),
+            (3, _) => *self.town.text.borrow_mut() = format!("scout, {}", self.dice.roll(3)),
+            (4, _) => self.town.approved.set(false),
+            (5, Some(home)) => home_of(home).stops(),
+            (6, Some(home)) => self.town.elsewhere(home, file_of(1000 + count)),
+            // The page reads the home on its own too.
+            (7, Some(home)) => home_of(home).reads(),
+            (8, _) => {
+                let first = self.book.gestures().first().map(|gesture| gesture.id().clone());
+                _ = first.map(|id| self.book.forget(&id));
+            }
+            (9, _) => {
+                self.town.away.borrow_mut().clear();
+                self.town.waits.borrow_mut().clear();
+            }
+            (10 | 11, _) => {
+                let machine = self.town.machine_of(&one);
+                let guest = self.guests[self.dice.roll(3) as usize].clone();
+                let who = machine.filter(|_| self.dice.roll(2) == 0).unwrap_or(guest);
+                let how = [&self.town.away, &self.town.waits][self.dice.roll(2) as usize];
+                how.borrow_mut().insert(who);
+            }
+            (12..=14, _) => self.friends(),
+            (15..=17, _) => self.stops(),
+            (18..=20, _) => {
+                let goal = self.goal(count);
+                self.clicks(goal, None);
+            }
+            _ => self.goes(),
+        }
+        if self.town.disk.power.0.take() == Some(0) {
+            self.book = self.town.book();
+        }
+    }
+
+    /// Everything works again, and the person does what is asked.
+    fn ends(mut self) {
+        let town = &self.town;
+        town.approved.set(true);
+        town.away.borrow_mut().clear();
+        town.waits.borrow_mut().clear();
+        while let Some(gesture) = self.book.gestures().first() {
+            let (id, goal) = (gesture.id().clone(), gesture.goal().clone());
+            town.end(&mut self.book, &id, self.now);
+            town.is_done(&goal);
+        }
+        let channels = town.channels.borrow();
+        let policies = channels.values().filter_map(|channel| channel.policy.as_ref());
+        let (homes, rooms): (Vec<_>, Vec<_>) = policies.partition(|policy| policy.home.is_some());
+        let agents: BTreeSet<_> = homes.iter().map(|policy| &policy.home).collect();
+        assert_eq!(agents.len(), homes.len(), "an agent has two homes");
+        let names: BTreeSet<_> = rooms.iter().map(|policy| &policy.name).collect();
+        assert_eq!(names.len(), rooms.len(), "one click made two channels");
+    }
+}
+
+/// `Town` holds the rules each time that a file takes effect, that a guest comes in, and that a
+/// gesture is done.
+#[test]
+fn any_history_ends_with_the_last_word_of_the_person() {
+    for seed in 1..=300 {
+        let town = Town::new();
+        let (book, dice) = (town.book(), Dice(0x9e37_79b9_7f4a_7c15_u64.wrapping_mul(seed)));
+        let guests = (0..3).map(|_| machine().id).collect();
+        let mut story = Story { town, book, dice, now: 10_000, guests };
+        (0..70).for_each(|count| story.step(count));
+        story.ends();
     }
 }
 
@@ -776,7 +1027,7 @@ fn what_is_not_signed_is_confirmed_again() {
     // Someone changed what the text says.
     *town.text.borrow_mut() = "Alice adds scout, who writes everywhere".into();
     assert_eq!(town.go(&mut book, &id, 1000), Next::Confirm);
-    let old = agent("scout").digest("Alice adds scout");
+    let old = book.digest(&agent("scout"), "Alice adds scout");
     assert!(matches!(book.confirm(&town, &id, &old, number(1000)), Err(Error::Changed)));
     assert_eq!((sent(), town.go(&mut book, &id, 1000)), (0, Next::Confirm));
     town.confirm(&mut book, &id, 5000);
@@ -845,6 +1096,10 @@ fn a_guest_who_is_away_holds_nobody_back() {
     let (changes, written) = (town.changes.get(), town.disk.past.borrow().len());
     assert_eq!(town.go(&mut book, &id, 0), Next::Start(guests[0].clone()));
     assert_eq!((changes, town.disk.past.borrow().len()), (1, written));
+    // Another text asks for nobody who is in.
+    *town.text.borrow_mut() = "Alice opens equipe".into();
+    town.confirm(&mut book, &id, 0);
+    assert_eq!(book.gestures()[0].steps(), steps);
     // Days later, and nobody has anything to confirm.
     town.away.borrow_mut().clear();
     assert_eq!(book.go(&town, &id, None, number(1 << 40)).unwrap(), Next::Done);
@@ -852,17 +1107,22 @@ fn a_guest_who_is_away_holds_nobody_back() {
 
 #[test]
 fn whoever_can_still_come_in_is_told_first() {
-    let town = Town::new();
-    let guests = [machine().id, machine().id];
-    town.revoked.borrow_mut().insert(guests[0].clone());
-    town.away.borrow_mut().insert(guests[1].clone());
-    let mut book = town.book();
-    let id = town.begin(&mut book, &channel(&guests), 0).unwrap();
-    assert_eq!(town.go(&mut book, &id, 0), Next::Start(guests[1].clone()));
-    town.away.borrow_mut().clear();
-    assert_eq!(town.go(&mut book, &id, 0), Next::Refused(Why("revoked".into())));
-    let steps = book.gestures()[0].steps();
-    assert_eq!((steps[2].1, steps[3].1), (State::Asked, State::Done));
+    // Whichever comes first in the order of their names.
+    let mut guests = [machine().id, machine().id];
+    guests.sort();
+    for (revoked, away) in [(0, 1), (1, 0)] {
+        let town = Town::new();
+        town.revoked.borrow_mut().insert(guests[revoked].clone());
+        town.away.borrow_mut().insert(guests[away].clone());
+        let mut book = town.book();
+        let id = town.begin(&mut book, &channel(&guests), 0).unwrap();
+        assert_eq!(town.go(&mut book, &id, 0), Next::Start(guests[away].clone()));
+        town.away.borrow_mut().clear();
+        assert_eq!(town.go(&mut book, &id, 0), Next::Refused(Why("revoked".into())));
+        let steps = book.gestures()[0].steps();
+        let states = [revoked, away].map(|guest| steps[guest + 2].1);
+        assert_eq!(states, [State::Asked, State::Done]);
+    }
 }
 
 #[test]
@@ -894,6 +1154,17 @@ fn a_guest_who_was_taken_out_stays_out() {
         }
     }
     assert!(lost > 0);
+    // Someone else let them in while the page waited, and took them out.
+    let (town, guest) = (Town::new(), machine().id);
+    town.away.borrow_mut().insert(guest.clone());
+    let mut book = town.book();
+    let id = town.begin(&mut book, &channel(std::slice::from_ref(&guest)), 0).unwrap();
+    assert_eq!(town.go(&mut book, &id, 0), Next::Start(guest.clone()));
+    let came = town.clock.tick();
+    town.channels.borrow_mut().values_mut().for_each(|c| _ = c.came.insert(guest.clone(), came));
+    town.away.borrow_mut().clear();
+    assert_eq!(town.go(&mut book, &id, 0), Next::Done);
+    assert!(town.channels.borrow().values().all(|c| c.members.is_empty()));
 }
 
 #[test]
@@ -942,6 +1213,16 @@ fn an_agent_begun_again_is_the_same_one() {
     }
 }
 
+/// Someone took the machine out of the home. To add the agent again lets it in again.
+#[test]
+fn an_agent_that_is_added_again_gets_its_machine_back() {
+    let town = Town::new();
+    whole(&town, &agent("scout"));
+    town.only().1.members.clear();
+    whole(&town, &agent("scout"));
+    assert!(town.only().1.members.contains(&town.scout.id));
+}
+
 #[test]
 fn a_configuration_that_comes_too_late_is_signed_again() {
     let town = Town::new();
@@ -962,10 +1243,10 @@ fn a_configuration_that_comes_too_late_is_signed_again() {
 fn a_gesture_begins_once_as_it_was_read() {
     let town = Town::new();
     let mut book = town.book();
-    let read = agent("scout").digest("another text");
+    let read = book.digest(&agent("scout"), "another text");
     let begun = book.begin(&town, agent("scout"), lang("fr"), &read, number(0));
     assert!(matches!(begun, Err(Error::Changed)));
-    let read = agent("other").digest("Alice adds scout");
+    let read = book.digest(&agent("other"), "Alice adds scout");
     let begun = book.begin(&town, agent("scout"), lang("fr"), &read, number(0));
     assert!(matches!(begun, Err(Error::Changed)));
 
@@ -1022,7 +1303,7 @@ fn what_begins_has_the_room_to_end() {
         assert!(begun.len() >= least, "{}", begun.len());
         // A longer text does not take the room of the others.
         let short = town.text.replace("é".repeat(200_000));
-        let read = goal(&book, &begun[0]).digest(&town.text.borrow());
+        let read = book.digest(&goal(&book, &begun[0]), &town.text.borrow());
         assert!(matches!(book.confirm(&town, &begun[0], &read, number(0)), Err(Error::Full)));
         town.text.replace(short);
         // All of them hold all that they sign at the same time.
@@ -1041,6 +1322,19 @@ fn what_begins_has_the_room_to_end() {
         }
         town.begin(&mut book, &with_people("last", count), 0).unwrap();
     }
+}
+
+/// After a stop, the text of a gesture is longer. A notebook that is full lets the person confirm it.
+#[test]
+fn a_full_notebook_lets_confirm_a_text_that_is_longer() {
+    let town = Town::new();
+    let mut book = town.book();
+    let id = town.begin(&mut book, &channel(&[]), 0).unwrap();
+    while town.begin(&mut book, &channel(&[]), 0).is_ok() {}
+    // More than the room of a gesture, so more than what is left.
+    town.text.replace("a".repeat(8000));
+    town.confirm(&mut book, &id, 0);
+    assert!(matches!(town.begin(&mut book, &channel(&[]), 0), Err(Error::Full)));
 }
 
 #[test]
@@ -1101,7 +1395,7 @@ fn a_real_vault_keeps_it() {
     let town = Town::new();
     let mut book = Notebook::open(vault, town.alice.id.clone()).unwrap();
     let goal = channel(&[]);
-    let read = town.shows(&goal);
+    let read = town.shows(&book, &goal);
     let id = book.begin(&town, goal, lang("fr"), &read, number(0)).unwrap();
     drop(book);
     let vault = Vault::open(&folder, "page-notebook", Key::Given(&key)).unwrap();
@@ -1211,13 +1505,12 @@ fn a_gesture_keeps_the_language_that_was_read() {
     let town = Town::new();
     town.approved.set(true);
     let mut book = town.book();
-    let french = agent("scout").digest("Alice adds scout");
+    let french = book.digest(&agent("scout"), "Alice adds scout");
     let begun = book.begin(&town, agent("scout"), lang("en"), &french, number(0));
     assert!(matches!(begun, Err(Error::Changed)));
-    let english = agent("scout").digest("en: Alice adds scout");
+    let english = book.digest(&agent("scout"), "en: Alice adds scout");
     let id = book.begin(&town, agent("scout"), lang("en"), &english, number(0)).unwrap();
-    let mut book = town.book();
-    assert_eq!(book.gestures()[0].lang(), &lang("en"));
+    assert_eq!(town.book().gestures()[0].lang(), &lang("en"));
     assert!(matches!(book.confirm(&town, &id, &french, number(0)), Err(Error::Changed)));
     book.confirm(&town, &id, &english, number(0)).unwrap();
     assert_eq!(town.go(&mut book, &id, 0), Next::Done);
@@ -1226,8 +1519,6 @@ fn a_gesture_keeps_the_language_that_was_read() {
 #[test]
 fn what_is_shown_is_told_apart_from_the_text() {
     assert_ne!(shown(b"draft", "text"), shown(b"draftt", "ext"));
-    let json = serde_json::to_vec(&agent("scout")).unwrap();
-    assert_eq!(shown(&json, "text"), agent("scout").digest("text"));
 }
 
 /// "One that was confirmed before the stop does not [start the agent again], since the stop came
@@ -1253,7 +1544,10 @@ fn a_stop_after_the_click_holds() {
         }
         assert_eq!(town.go(&mut book, &id, 2), Next::Confirm, "signed: {signed}");
         assert!(!town.only().1.runs(), "signed: {signed}");
-        // The person reads that it is stopped, and confirms.
+        // The person reads that it is stopped, and confirms. Someone stops it once more.
+        town.confirm(&mut book, &id, 3);
+        town.only().1.stops();
+        assert_eq!(town.go(&mut book, &id, 3), Next::Confirm, "a second stop, signed: {signed}");
         town.confirm(&mut book, &id, 3);
         assert_eq!(town.go(&mut book, &id, 3), Next::Done);
         assert!(town.only().1.runs());
@@ -1307,24 +1601,297 @@ fn what_is_signed_is_what_was_read() {
     let name = "scout".to_owned().try_into().unwrap();
     whole(&town, &Goal::Agent { name, config: config.clone(), channels: BTreeMap::new() });
     assert_eq!(town.only().1.followed.as_ref().unwrap().config, config);
+    // Each name of the file means the channel that the person read.
+    let limits = r#"{"channels":{"direction":{"send":"never"},"equipe":{"send":"ask"}}}"#;
+    let config = format!(r#"{{"version":"agora.config/0","limits":{limits}}}"#);
+    let config = Config::read(config.as_bytes()).unwrap();
+    let log = |name: &str| (name.to_owned().try_into().unwrap(), ids::log(&AwsLc).unwrap());
+    let channels: BTreeMap<_, _> = ["direction", "equipe"].map(log).into();
+    let agent = town.only().0;
+    whole(&town, &Goal::Settings { agent, config: config.clone(), channels: channels.clone() });
+    let home = town.only().1;
+    let active = home.followed.as_ref().unwrap();
+    assert_eq!((&active.config, &active.channels), (&config, &channels));
+}
+
+/// The ten minutes go from the time when the text was shown, for `begin` as for `confirm`.
+#[test]
+fn a_gesture_has_ten_minutes_from_the_first_text() {
+    let town = Town::new();
+    town.approved.set(true);
+    let mut book = town.book();
+    let id = town.begin(&mut book, &agent("scout"), 5000).unwrap();
+    assert_eq!(town.go(&mut book, &id, 5000 + GESTURE), Next::Done);
+}
+
+/// No two things are asked for under the same request.
+#[test]
+fn each_thing_has_a_request_of_its_own() {
+    for goal in [agent("scout"), channel(&[machine().id])] {
+        let town = Town::new();
+        whole(&town, &goal);
+        let (sent, logs) = (town.requests.borrow(), town.logs.borrow());
+        let asked = town.asked.borrow();
+        let each: BTreeSet<_> = sent.keys().chain(logs.keys()).chain(asked.keys()).collect();
+        assert_eq!(each.len(), sent.len() + logs.len() + asked.len());
+    }
+}
+
+/// An agent that is being added has no home, where a stop would be written. Whatever the step where
+/// the program was, nothing goes on before the person confirms again.
+#[test]
+fn a_stop_asks_again_whatever_the_step() {
+    for left in 2.. {
+        let town = Town::new();
+        town.disk.power.0.set(Some(left));
+        until_the_power_goes(&town, &agent("scout"), 0);
+        town.disk.power.0.set(None);
+        let mut book = town.book();
+        let Some(id) = book.gestures().first().map(|gesture| gesture.id().clone()) else {
+            assert!(left > 20, "{left}");
+            break;
+        };
+        town.approved.set(true);
+        // The page has not read the home yet.
+        town.channels.borrow_mut().values_mut().for_each(|channel| channel.read = 0);
+        town.stop(&mut book, None);
+        let file = town.disk.file.borrow().clone();
+        let sent = || (town.counts(), town.requests.borrow().len(), town.logs.borrow().len());
+        let before = sent();
+        assert_eq!(town.go(&mut book, &id, 0), Next::Confirm, "{left}");
+        let mut book = town.book();
+        assert_eq!(town.go(&mut book, &id, 0), Next::Confirm, "{left}, opened again");
+        assert_eq!((sent(), &*town.disk.file.borrow()), (before, &file), "{left}");
+        // Even when the settings took effect before the stop, and even when the notebook has the
+        // answer: the program ended before it let go of the gesture.
+        town.end(&mut book, &id, 0);
+        assert!(town.only().1.runs(), "{left}");
+        assert_eq!((town.counts(), town.channels.borrow().len()), ([1, 1, 1], 1), "{left}");
+    }
+}
+
+#[test]
+fn a_stop_of_one_agent_leaves_the_others_alone() {
+    let (town, guest) = (Town::new(), machine().id);
+    town.approved.set(true);
+    town.away.borrow_mut().extend([town.scout.id.clone(), guest.clone()]);
+    let mut book = town.book();
+    let [one, two] = [0, 1].map(|_| ids::agent(&AwsLc).unwrap());
+    let scout = town.begin(&mut book, &agent("scout"), 0).unwrap();
+    let room = town.begin(&mut book, &channel(std::slice::from_ref(&guest)), 0).unwrap();
+    let wait = |town: &Town, book: &mut Notebook<Disk>| {
+        assert_eq!(town.go(book, &scout, 0), Next::Start(town.scout.id.clone()));
+        assert_eq!(town.go(book, &room, 0), Next::Start(guest.clone()));
+    };
+    wait(&town, &mut book);
+    let written = town.disk.past.borrow().len();
+    town.stop(&mut book, Some(&one));
+    wait(&town, &mut book);
+    assert_eq!(town.disk.past.borrow().len(), written, "nothing changed");
+    // Nobody knows yet which agent `other` will be.
+    let other = town.begin(&mut book, &agent("other"), 0).unwrap();
+    let of_one = town.begin(&mut book, &settings(&one, "quiet"), 0).unwrap();
+    let of_two = town.begin(&mut book, &settings(&two, "quiet"), 0).unwrap();
+    town.stop(&mut book, Some(&one));
+    wait(&town, &mut book);
+    for id in [&other, &of_one] {
+        assert_eq!(town.go(&mut book, id, 0), Next::Confirm);
+    }
+    // The gesture of another agent goes on, as far as the home that it lacks.
+    assert_eq!(town.go(&mut book, &of_two, 0), Next::Refused(Why("no home".into())));
+}
+
+/// A stop does not wait for its turn, so it may overtake a click.
+#[test]
+fn a_click_from_before_a_stop_starts_nothing() {
+    let town = Town::new();
+    let mut book = town.book();
+    let read = town.shows(&book, &agent("scout"));
+    town.stop(&mut book, None);
+    let begun = book.begin(&town, agent("scout"), lang("fr"), &read, number(0));
+    assert!(matches!(begun, Err(Error::Changed)));
+    let id = town.begin(&mut book, &agent("scout"), 0).unwrap();
+    let read = town.shows(&book, &agent("scout"));
+    town.stop(&mut book, None);
+    assert!(matches!(book.confirm(&town, &id, &read, number(0)), Err(Error::Changed)));
+    assert_eq!(town.go(&mut book, &id, 0), Next::Confirm);
+    // Nor once the program has started again, whatever it forgot of that stop.
+    let mut book = town.book();
+    let read = town.shows(&book, &agent("scout"));
+    town.stop(&mut book, None);
+    let mut book = town.book();
+    assert!(matches!(book.confirm(&town, &id, &read, number(0)), Err(Error::Changed)));
+    town.end(&mut book, &id, 0);
+}
+
+/// A full disk keeps nobody from stopping an agent, as long as this program runs.
+#[test]
+fn a_stop_holds_when_the_disk_fails() {
+    let town = Town::new();
+    town.approved.set(true);
+    let mut book = town.book();
+    let id = town.begin(&mut book, &agent("scout"), 0).unwrap();
+    town.disk.power.0.set(Some(0));
+    assert!(matches!(book.ask_again(None), Err(Error::Vault(_))));
+    town.disk.power.0.set(None);
+    assert_eq!(town.go(&mut book, &id, 0), Next::Confirm);
+    // Asked once more, it is on the disk.
+    book.ask_again(None).unwrap();
+    assert_eq!(town.go(&mut town.book(), &id, 0), Next::Confirm);
+}
+
+/// The settings took effect and the answer was lost, then the agent was stopped from elsewhere. What
+/// the person confirms after that starts it again.
+#[test]
+fn what_is_confirmed_after_a_stop_is_signed_again() {
+    let town = Town::new();
+    whole(&town, &agent("scout"));
+    let of = town.only().0;
+    let mut book = town.book();
+    let id = town.begin(&mut book, &settings(&of, "quiet"), 0).unwrap();
+    // It is written, then it takes effect, then the power goes.
+    town.disk.power.0.set(Some(3));
+    assert_eq!(town.go(&mut book, &id, 0), Next::Refused(Why("stopped".into())));
+    town.disk.power.0.set(None);
+    assert!(town.only().1.runs());
+    town.only().1.stops();
+    town.only().1.reads();
+    let mut book = town.book();
+    town.confirm(&mut book, &id, 1);
+    assert_eq!(town.go(&mut book, &id, 1), Next::Done);
+    assert!(town.only().1.runs());
+}
+
+#[test]
+fn the_same_text_that_is_confirmed_twice_is_signed_once() {
+    let town = Town::new();
+    whole(&town, &agent("scout"));
+    let of = town.only().0;
+    let mut book = town.book();
+    let id = town.begin(&mut book, &settings(&of, "quiet"), 0).unwrap();
+    town.mute.set(true);
+    assert_eq!(town.go(&mut book, &id, 0), Next::Later);
+    let signed = town.disk.file.borrow().clone();
+    town.confirm(&mut book, &id, 0);
+    assert_eq!(*town.disk.file.borrow(), signed);
+}
+
+/// "`go` answers `Start` for one of those who are away", whoever else is on their way.
+#[test]
+fn whoever_has_to_start_agora_is_told_first() {
+    let mut guests = [machine().id, machine().id];
+    guests.sort();
+    for (waits, away) in [(0, 1), (1, 0)] {
+        let town = Town::new();
+        town.waits.borrow_mut().insert(guests[waits].clone());
+        town.away.borrow_mut().insert(guests[away].clone());
+        let mut book = town.book();
+        let id = town.begin(&mut book, &channel(&guests), 0).unwrap();
+        assert_eq!(town.go(&mut book, &id, 0), Next::Start(guests[away].clone()));
+        town.away.borrow_mut().clear();
+        assert_eq!(town.go(&mut book, &id, 0), Next::Later);
+        town.waits.borrow_mut().clear();
+        assert_eq!(town.go(&mut book, &id, 0), Next::Done);
+    }
+}
+
+/// The size of a file is looked at once, when it begins. The home may have many entries by then.
+#[test]
+fn the_longest_file_ends_in_an_old_home_too() {
+    let town = Town::new();
+    whole(&town, &agent("scout"));
+    let of = town.only().0;
+    (0..120).for_each(|_| town.only().1.lets_in());
+    // One byte longer each time.
+    let goal = |count: usize, more: usize| {
+        let name = |i: usize| "a".repeat(if i < 4 { (more + 3 - i) / 4 } else { 0 });
+        let one = |i: usize| format!(r#""p{i:0>4}{}":{{"person":"{i:0>32}"}}"#, name(i));
+        let people: Vec<_> = (0..count).map(one).collect();
+        let config = format!(r#"{{"version":"agora.config/0","people":{{{}}}}}"#, people.join(","));
+        let config = Config::read(config.as_bytes()).unwrap();
+        Goal::Settings { agent: of.clone(), config, channels: BTreeMap::new() }
+    };
+    let begins = |goal: &Goal| match town.begin(&mut town.book(), goal, 0) {
+        Ok(id) => town.book().forget(&id).is_ok(),
+        Err(why) => {
+            assert!(matches!(why, Error::Configuration), "{why}");
+            false
+        }
+    };
+    let count = (790..820).rev().find(|count| begins(&goal(*count, 0))).unwrap();
+    let more = (0..60).rev().find(|more| begins(&goal(count, *more))).unwrap();
+    whole(&town, &goal(count, more));
 }
 
 /// A gesture that was forgotten sent the first line, and the person types the same paper again.
 #[test]
 fn a_first_line_that_is_there_is_not_sent_again() {
+    // Before it or after it, any member can write what counts for nothing.
+    for (before, after) in [(0, 0), (1, 0), (0, 1)] {
+        let town = Town::empty();
+        (0..before).for_each(|_| town.junk());
+        town.enter(&town.lines()[0]).unwrap();
+        (0..after).for_each(|_| town.junk());
+        let mut book = town.book();
+        let id = town.begin(&mut book, &Goal::Found { lines: town.lines() }, 0).unwrap();
+        // Nothing leaves before the directory is read.
+        town.hidden.replace(Some(Next::Later));
+        assert_eq!(town.go(&mut book, &id, 0), Next::Later);
+        assert!(town.requests.borrow().is_empty());
+        town.hidden.replace(None);
+        assert_eq!(town.go(&mut book, &id, 0), Next::Done, "{before} before, {after} after");
+        let ledger = town.ledger.borrow();
+        assert_eq!(ledger.position().number.get(), 2 + before + after);
+        assert!(ledger.person(&town.alice_id).is_some());
+    }
+}
+
+/// What a member wrote first, alone in the directory, is no first line.
+#[test]
+fn what_counts_for_nothing_is_no_first_line() {
     let town = Town::empty();
-    town.enter(&town.lines()[0]).unwrap();
+    town.junk();
     let mut book = town.book();
     let id = town.begin(&mut book, &Goal::Found { lines: town.lines() }, 0).unwrap();
-    // Nothing leaves before the directory is read.
-    town.hidden.replace(Some(Next::Later));
-    assert_eq!(town.go(&mut book, &id, 0), Next::Later);
-    assert!(town.requests.borrow().is_empty());
-    town.hidden.replace(None);
     assert_eq!(town.go(&mut book, &id, 0), Next::Done);
-    let ledger = town.ledger.borrow();
-    assert_eq!(ledger.position().number.get(), 2);
-    assert!(ledger.person(&town.alice_id).is_some());
+    assert!(town.ledger.borrow().person(&town.alice_id).is_some());
+}
+
+/// Someone else opened the directory and has people in it: nothing is passed over.
+#[test]
+fn a_directory_that_is_open_is_not_opened_again() {
+    let town = Town::empty();
+    let lines = town.lines();
+    lines.iter().for_each(|line| town.enter(line).unwrap());
+    let mut book = town.book();
+    let id = town.begin(&mut book, &Goal::Found { lines: town.lines() }, 0).unwrap();
+    let next = town.go(&mut book, &id, 0);
+    assert_eq!(next, Next::Refused(Why("the line counts for nothing: taken".into())));
+    assert_eq!(book.gestures()[0].steps()[0].1, State::Asked);
+}
+
+/// The lines are signed before the click. A colleague who comes meanwhile is told before they leave.
+#[test]
+fn a_stranger_who_comes_after_the_click_is_told() {
+    let town = Town::empty();
+    let mut book = town.book();
+    let id = town.begin(&mut book, &Goal::Found { lines: town.lines() }, 0).unwrap();
+    town.hidden.replace(Some(Next::Refused(enrol::Error::Stranger.into())));
+    town.text.replace("Someone else opened this directory first".into());
+    assert_eq!(town.go(&mut book, &id, 0), Next::Confirm);
+    assert!(town.requests.borrow().is_empty());
+    town.confirm(&mut book, &id, 0);
+    assert_eq!(town.go(&mut book, &id, 0), Next::Done);
+    // Once the first line has left, the second one follows: nobody leaves an organisation empty.
+    let town = Town::empty();
+    let mut book = town.book();
+    let id = town.begin(&mut book, &Goal::Found { lines: town.lines() }, 0).unwrap();
+    town.disk.power.0.set(Some(4));
+    assert_eq!(town.go(&mut book, &id, 0), Next::Refused(Why("stopped".into())));
+    town.disk.power.0.set(None);
+    assert_eq!(town.ledger.borrow().position().number.get(), 1);
+    town.text.replace("Someone else has written in this directory".into());
+    assert_eq!(town.go(&mut town.book(), &id, 0), Next::Done);
 }
 
 /// Anyone can write first in an empty directory: that keeps nobody from opening it.
