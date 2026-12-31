@@ -18,7 +18,9 @@ use agora_core::{
 use common::{Grown, clock, request};
 use crowd::{AGENT, CAROL, Crowd, LAPTOP, Member};
 use openmls_traits::random::OpenMlsRand;
-use pair::{Host, Link, Pair, now, only_group, pair, revoke, root, turned};
+use pair::{
+    Host, Link, Pair, another_directory, longer, now, only_group, pair, post, revoke, root, turned,
+};
 use std::{fs, path::PathBuf};
 
 /// Alice administers, without the client. Bob has it, and lets others in.
@@ -241,30 +243,71 @@ fn an_interrupted_arrival_goes_on() {
     assert_eq!(bob.read(&link).1, ["in"]);
 }
 
-/// It had read the directory further than the change that lets it in, and starts again with
-/// less of it.
+/// The relay showed it a false directory, that goes on from the right one. The change that lets
+/// it in cites no line of it.
 #[test]
-fn who_comes_in_keeps_how_far_it_had_read_the_directory() {
-    for told_twice in [false, true] {
-        let crowd = Crowd::new();
-        let (_, mut bob) = start(&crowd);
-        let link = Link::new(&crowd.g, &crowd.g.member.id);
-        let mut agent = Guest::new(&crowd, AGENT, &bob.log);
-        let_in(&mut bob, &link, agent.id.device);
-        if told_twice {
-            drop(agent.enter());
-        }
-        let before = agent.ledger.clone();
-        revoke(&crowd.g, &mut agent.ledger, &crowd.g.admin.id);
-        let mut inside = agent.enter();
-        let whole = std::mem::replace(&mut inside.ledger, before);
-        inside.reopen();
-        inside.read(&agent.link);
-        let less = inside.queue(b"no").map_err(only_group);
-        assert_eq!(less, Err(group::Error::OlderDirectory), "{told_twice}");
-        inside.ledger = whole;
-        assert_eq!(inside.queue(b"no").map_err(only_group), Err(group::Error::Revoked));
-    }
+fn who_comes_in_goes_by_the_change_that_lets_it_in() {
+    let crowd = Crowd::new();
+    let (_, mut bob) = start(&crowd);
+    let link = Link::new(&crowd.g, &crowd.g.member.id);
+    let mut agent = Guest::new(&crowd, AGENT, &bob.log);
+    let_in(&mut bob, &link, agent.id.device);
+    let right = agent.ledger.clone();
+    agent.ledger = longer(&crowd.g, &right);
+    // The host may not have seen the first answer.
+    drop(agent.enter());
+    let mut inside = agent.enter();
+    assert_eq!(inside.client().directory().unwrap(), Grown::point(&right));
+    inside.ledger = right;
+    inside.read(&agent.link);
+    inside.queue(b"in").unwrap();
+    inside.flush(&agent.link);
+    assert_eq!(bob.read(&link).1, ["in"]);
+}
+
+/// The relay showed Carol a false directory, and she counted a revocation by it. Alice takes her
+/// device out and lets it in again: it has the same name and the same keys.
+#[test]
+fn a_device_that_went_by_another_directory_comes_back() {
+    let crowd = Crowd::new();
+    let (mut alice, _) = turned(&crowd.g);
+    let link = Link::new(&crowd.g, &crowd.g.admin.id);
+    let mut carol = Guest::new(&crowd, CAROL, &alice.log);
+    let_in(&mut alice, &link, carol.id.device);
+    let mut inside = carol.enter();
+    inside.read(&carol.link);
+    let mut right = alice.ledger.clone();
+    revoke(&crowd.g, &mut right, crowd.id(LAPTOP).device);
+    let statement = Grown::point(&right).number;
+    inside.ledger = another_directory(&crowd.g, &right);
+    // Her own announcement, by another program of hers.
+    let mut chain = Chain::resume(inside.client().position().unwrap());
+    let what = (Detail::Revocation { statement }, vec![]);
+    post(&crowd.g, &inside.ledger, &inside.id, &inside.log, &mut chain, what);
+    assert_eq!(inside.read(&carol.link).1, ["revocation"]);
+    // The others stop at it, and their owners go past it.
+    alice.ledger = right.clone();
+    alice.fetch(&link);
+    let stopped = alice.consume();
+    assert!(matches!(stopped, Err(Error::Stopped(group::Error::Directory(Sight::Another { .. })))));
+    let false_one = alice.client().oldest().unwrap().unwrap().number;
+    alice.client().skip(false_one).unwrap();
+
+    inside.ledger = right.clone();
+    let refused = inside.queue(b"no").map_err(only_group);
+    assert!(matches!(refused, Err(group::Error::Directory(Sight::Another { .. }))), "{refused:?}");
+    drop(inside);
+    alice.remove(carol.id.device).unwrap();
+    alice.flush(&link);
+    alice.read(&link);
+    let_in(&mut alice, &link, carol.id.device);
+    carol.ledger = right;
+    carol.dirs[1] = root();
+    let mut inside = carol.enter();
+    inside.read(&carol.link);
+    inside.queue(b"back").unwrap();
+    inside.flush(&carol.link);
+    assert_eq!(alice.read(&link).1, ["back"]);
 }
 
 /// `enter` ended, and the host stopped before it wrote that down.

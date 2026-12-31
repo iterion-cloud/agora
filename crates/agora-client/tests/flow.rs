@@ -714,11 +714,10 @@ fn a_device_that_cannot_go_on_stops_and_keeps_its_place() {
     bob.ledger = another_directory(&g, &g.ledger);
     alice.say(b"kept");
     bob.fetch(&link);
-    let stopped = bob.consume();
-    assert!(matches!(stopped, Err(Error::Stopped(group::Error::Directory(Sight::Another { .. })))));
     let posts = link.posts.get();
     let mine = bob.ledger.position().digest;
     let another = group::Error::Directory(Sight::Another { mine });
+    assert_eq!(bob.consume().map_err(only_group).as_ref(), Err(&another));
     assert_eq!(bob.flush_one(&link).map_err(only_group), Err(another));
     assert_eq!(link.posts.get(), posts);
     // The directory is mended: nothing was lost.
@@ -735,29 +734,19 @@ fn a_device_that_cannot_go_on_stops_and_keeps_its_place() {
     let cut = bob.consume();
     assert!(matches!(cut, Err(Error::Stopped(group::Error::Mls(_)))));
 }
-/// Its author cited a directory that nobody else has.
+/// The others stopped at it, and went past it.
 #[test]
 fn a_change_of_this_device_that_the_owner_skips_is_let_go() {
     let g = Grown::new();
     let (mut alice, bob) = turned(&g);
     let link = Link::new(&g, &g.admin.id);
-    let mut tip = g.ledger.clone();
-    revoke(&g, &mut tip, &g.machine.id);
-    alice.ledger = another_directory(&g, &tip);
     let policy = changed(&g.admin, &bob.group, |policy| policy.writers = Writers::Admins);
     alice.change_policy(&policy).unwrap();
     alice.flush(&link);
-    alice.ledger = tip;
     alice.fetch(&link);
-    let stopped = alice.consume();
-    assert!(matches!(stopped, Err(Error::Stopped(group::Error::Directory(Sight::Another { .. })))));
     let mine = alice.client().oldest().unwrap().unwrap().number;
     alice.client().skip(mine).unwrap();
     assert_eq!(alice.client().waiting_change().unwrap(), None);
-    // It gave this device another directory before: which one is right is for the owner.
-    let other = alice.queue(b"goes on");
-    assert!(matches!(other, Err(Error::Group(group::Error::Directory(Sight::Another { .. })))));
-    alice.choose_directory().unwrap();
     alice.queue(b"goes on").unwrap();
 }
 
@@ -818,10 +807,8 @@ fn a_queued_note_waits_until_the_revoked_device_is_out() {
     // The removal cites a later directory. An older one no longer tells who may read.
     alice.read(&link);
     alice.queue(b"later").unwrap();
-    // The group knows it by itself.
     let client = alice.client.as_mut().unwrap();
     let old = Snapshot::new(&alice.ledger, old).unwrap();
-    client.change_directory(old).unwrap();
     let removed = client.remove(&alice.id, old, &g.member.id);
     let queued = client.queue(&alice.id, old, b"no");
     let announced = client.announce(&alice.id, old).map(|_| note.clone());
@@ -888,8 +875,6 @@ fn no_note_leaves_for_a_device_that_the_directory_revokes() {
     let mut theirs = other.ledger.clone();
     revoke(&other, &mut theirs, &other.machine.id);
     let another = group::Error::Directory(Sight::Another { mine: theirs.position().digest });
-    let chosen = alice.client().change_directory(now(&theirs)).map_err(only_group);
-    assert_eq!(chosen.as_ref(), Err(&another));
     for _ in 0..2 {
         let elsewhere = alice.client().flush_one(now(&theirs), &link);
         assert_eq!(elsewhere.map_err(only_group).as_ref(), Err(&another));
@@ -930,8 +915,8 @@ fn no_note_leaves_for_a_device_that_the_directory_revokes() {
     let left_behind = alice.flush_one(&link);
     assert!(matches!(left_behind, Err(Error::Stale(_))));
 }
-/// The host reads the directory again from its start, and sends before it is done. Nothing
-/// else says that a member is revoked.
+/// The host reads the directory again from its start, and sends before it is done. This device
+/// signed the announcement, so it knows that a member is revoked.
 #[test]
 fn the_directory_only_goes_forward() {
     let g = Grown::new();
@@ -940,7 +925,7 @@ fn the_directory_only_goes_forward() {
     let before = alice.ledger.clone();
     alice.queue(b"secret plan").unwrap();
     revoke(&g, &mut alice.ledger, &g.member.id);
-    assert_eq!(alice.flush_one(&link).map_err(only_group), Err(group::Error::Revoked));
+    let told = alice.announce().unwrap();
     let whole = std::mem::replace(&mut alice.ledger, before);
     alice.reopen();
     alice.read(&link);
@@ -959,8 +944,8 @@ fn the_directory_only_goes_forward() {
     let another = Err(group::Error::Directory(Sight::Another { mine }));
     assert_eq!(alice.flush_one(&link).map_err(only_group), another);
     alice.ledger = whole;
-    assert_eq!(alice.flush_one(&link).map_err(only_group), Err(group::Error::Revoked));
-    alice.announce().unwrap().unwrap();
+    assert_eq!(alice.queue(b"no").map_err(only_group), Err(group::Error::Revoked));
+    assert_eq!(alice.announce().unwrap(), told);
 }
 /// The log learns of each of them, the oldest line first.
 #[test]

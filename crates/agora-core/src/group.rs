@@ -356,7 +356,8 @@ impl Group {
         ledger: &Ledger,
         entry: &Entry,
     ) -> Result<Option<Vec<u8>>, Error> {
-        self.check_revocations(ledger)?;
+        // First: the entry is not to blame for a directory that is not the one of the group.
+        Snapshot::new(ledger, self.directory())?;
         match entry.kind {
             Kind::Note => self.read(p, ledger, entry).map(Some),
             Kind::Change => self.apply_change(p, ledger, entry).map(|()| None),

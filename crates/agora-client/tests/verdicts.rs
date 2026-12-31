@@ -196,7 +196,7 @@ fn a_channel_keeps_the_directory_that_it_was_made_under() {
     alice.post(&alice.sign(Detail::Checkpoint, vec![]));
     bob.fetch(&link);
     let read = bob.consume();
-    assert!(matches!(read, Err(Error::Stopped(why)) if why == another(&other)));
+    assert!(matches!(read, Err(Error::Group(why)) if why == another(&other)));
     let before = std::mem::replace(&mut alice.ledger, other.clone());
     let refused = alice.try_invite(crowd.id(CAROL)).map(|_| ());
     assert_eq!(refused, Err(another(&other)));
