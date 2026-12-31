@@ -101,11 +101,12 @@ It is written here because a client that does otherwise ends up alone.
 
 **The directory first.** A verdict depends on two logs, the one of the channel and the
 directory **at the position the entry cites**. A client that has not read that far reads on
-before it judges. One whose digest differs at that number was shown another directory: it
-says so, keeps both digests, and stops there. What the directory gained since does not
-count: another client may not have read it. The directories of two keys can share a log, and
-its digests: the group [names the key](#the-group) it was made under, and a client judges it
-with no other.
+before it judges. When that line is not there, its author may have it ready: the client goes
+past the entry only after [a line of its own](client.md#a-line-that-is-not-there). One whose
+digest differs at that number was shown another directory: it says so, keeps both digests, and
+stops there. What the directory gained since does not count: another client may not have read
+it. The directories of two keys can share a log, and its digests: the group
+[names the key](#the-group) it was made under, and a client judges it with no other.
 
 **What counted by a false directory is never let go of**, nor what was written by it. The others
 passed it, and judge what follows without it. So the client that finds out goes on no more in

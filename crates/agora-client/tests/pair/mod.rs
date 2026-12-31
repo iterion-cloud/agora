@@ -9,7 +9,7 @@ use agora_contract::{
     frame::{Detail, Envelope, Header, Point},
     ids::{DeviceId, LogId, RequestId},
     policy::{Class, Policy, Writers},
-    relay::{Appended, Chain, Code, Entry, Kind, Page, Position, Progress, Relay, Slot},
+    relay::{Append, Appended, Chain, Code, Entry, Page, Position, Progress, Relay, Slot},
 };
 use agora_core::{
     directory::{By, Ledger, Sight},
@@ -165,13 +165,18 @@ pub fn another_directory(g: &Grown, tip: &Ledger) -> Ledger {
     }
     ledger
 }
+/// The next line of the directory, at a time that whoever prepared it knew.
+pub fn add(ledger: &mut Ledger, by: &DeviceId, line: &Append) {
+    let (number, device) = (at(ledger.position().number.get() + 1), by.clone());
+    let Append { request, kind, cites, payload } = line.clone();
+    let entry = Entry { number, time: 1_u8.into(), device, request, kind, cites, payload };
+    _ = ledger.read(&entry, &AwsLc);
+}
 /// One more line, that counts for nothing: any account can post one.
 pub fn longer(g: &Grown, ledger: &Ledger) -> Ledger {
-    let (mut ledger, cites) = (ledger.clone(), ledger.position());
-    let (number, device) = (at(cites.number.get() + 1), g.member.id.clone());
-    let (time, request, payload) = (1_u8.into(), request(), vec![1].try_into().unwrap());
-    let line = Entry { number, time, device, request, kind: Kind::Statement, cites, payload };
-    ledger.read(&line, &AwsLc).unwrap_err();
+    let mut ledger = ledger.clone();
+    let line = ledger.blank(&AwsLc).unwrap();
+    add(&mut ledger, &g.member.id, &line);
     ledger
 }
 pub fn only_group(error: Error) -> group::Error {
