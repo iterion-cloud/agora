@@ -136,6 +136,7 @@ dependencies = [
  "agora-conformance",
  "agora-contract",
  "agora-core",
+ "agora-vault",
  "nix",
  "openmls_traits",
  "serde",

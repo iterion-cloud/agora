@@ -1,6 +1,6 @@
 # Setting up a device
 
-`agora-setup` holds what brings a person and their devices in. It is a library for Unix: it shows nothing and asks nothing. Agora is experimental: keep synthetic data only.
+`agora-setup` holds what brings a person and their devices in, and the gestures of the page. It is a library for Unix: it shows nothing and asks nothing. Agora is experimental: keep synthetic data only.
 
 ## A key on paper
 
@@ -162,6 +162,63 @@ The first 20 bytes of the SHA-384 of a list of fields: the text `agora.call/0`, 
 - **The host computes it on the invitation as it was sent**, from the disk of this device. Never on one made again: the relay may have two addresses. Never on one pasted back from the messenger: whoever changed it would not be heard. `Opened::call_code` refuses one that names another organisation than the directory of the host (`OtherInvitation`), and can see nothing else.
 - **Compare the eight groups.** Whoever changes a line chooses a part of it freely, and finds in a few seconds one whose first group is the same.
 
+## The gestures of the page
+
+A gesture of a person takes several steps: something is signed, sent, and answered from elsewhere. The program can stop between any two of them. `notebook::Notebook` keeps the gestures under way, so that nothing is signed or sent in two ways.
+
+| `Goal` | Its steps |
+|---|---|
+| `Found` | The first line of the directory, then the line of its first person |
+| `Agent` | The keys and the token of the machine; its line; the log of the home; its policy; the machine comes in; its configuration |
+| `Channel` | The log; its policy; each device comes in |
+| `Settings` | Another configuration for an agent that has its home |
+
+**For each step, the notebook does the same**: it signs if there is something to sign, writes that on the disk, sends it through `World`, and writes the answer. After a stop, `go` sends the same bytes again, with the same request. Someone else gives `World`: the relay, the daemon and the server that gives the tokens. Its rule is that **each call can come again**, and answers yes when the thing is so already.
+
+### Where it is kept
+
+- **In a vault of its own**, that the page opens and gives to `Notebook::open`. **The host picks one fixed name for it**, writes it down, and picks one folder for each account and relay. The notebook knows neither the name nor the way to open it.
+- **One value holds it all**, replaced whole at each change, and durable before anything is sent. After `Error::Vault`, drop the notebook and open the vault again.
+- **It holds no private key, no token and no code on paper.** It holds public keys, names, the text that was read, and signed lines, policies and configurations. A signed piece can still be sent by whoever reads it.
+- **There is a limit.** A gesture that begins has the room to end. Beyond that, `begin` and `confirm` answer `Full`, and those under way go on.
+- **An older copy**, from a backup, adds nothing for an agent: the directory shows its machine, and the same requests give the same home. The relay refuses a request that comes with another content. A gesture that had ended may show again: let it end, or forget it. For a channel, a device that was taken out since would be let in again: **after a backup is put back, forget the gestures of channels.**
+
+### What the person confirms
+
+1. Make the `Goal` and show its text. `World::text` gives the same text for the same goal and the same language, from the names and the rules as they are now. **A gesture keeps its language**: the text that is shown again is in that one. The language is a short word of the page, such as `fr`, and means nothing here.
+2. Give `Goal::digest`, over the goal and that text, to `begin`. **Compute it when the text is shown**, not when the button is pressed: a text that changed in between is then `Changed`.
+3. Call `go`, and do what it answers.
+
+**What is confirmed outside the notebook has the same digest**: one signature and one sending, such as the approval of a draft. `notebook::shown` takes the bytes that say what it is, and the text. Make these bytes with [`Fields`](relay.md) and a name of their own, so that none is ever taken for a `Goal`.
+
+| `Next` | What to do |
+|---|---|
+| `Done` | All is done. The gesture is no longer in the notebook |
+| `Confirm` | Show the text again, then `confirm` |
+| `Unlock` | Ask to open the session, and give its device to `go` |
+| `Approve` | The owner approves the machine at the server that gives the tokens |
+| `Start(device)` | Start Agora on that device |
+| `Later` | Call `go` again in a moment |
+| `Refused(why)` | Show why. `go` may be called again. When it lasts, `forget` |
+
+**What is not signed after ten minutes is confirmed again**, and so is what comes after a text that changed. What is signed leaves, however late. So do the steps that sign nothing: a guest of a confirmed channel comes in days later.
+
+**The ten minutes are those of the clock of the machine**, that the page gives to each call. They go on while the machine sleeps. A clock that is set forward ends them, and so does one that is set to before the confirmation. **One set back by less gives that much more time**: the notebook cannot see it.
+
+### Each gesture
+
+- **`Found` loses the key of the organisation at once.** `notebook::found` signs both lines together, then the page drops the key. So before `begin`, in this order: **the keys of the device are in the vault of the page, and both codes were typed again from the paper.** Otherwise the lines name keys that nobody has. The notebook cannot check it.
+- **`Agent` asks `World::machine` for the public keys of the machine.** That call stores the keys of the machine first, then asks for the approval, then stores the device that the server gave with its token. After a stop it goes on with these keys and that device: [`Device::Known`](transport.md) asks for the same one again. **The server names a new device in the answer that brings the token.** A stop before that answer is stored leaves a device that nobody holds: the next try makes another one, and the owner revokes the first at the server. It is in no directory and no channel.
+- **The name of an agent on this machine leads to one device**, so to one agent, and to one home: the request for the log of the home comes from the identifier of the agent.
+- **A configuration may come too late**, for `Agent` and for `Settings`: another device came in the home after what the owner had read. The notebook then signs the same file again, as another request. The first one never counts.
+- **A channel is done when every guest is in.** Those who are there come in, and `go` answers `Start` for the first one who is away. This is no error: `Gesture::steps` says "2 of 3", and the channel already serves. The gesture waits, or the person forgets it.
+
+### To forget a gesture
+
+`forget` is always allowed. It gives the gesture back, and each step is `Ahead`, `Asked` or `Done`. **Say what remains**: an agent may be in the directory without a home. **`Asked` may still happen**: what was sent can count later. To undo what is done is another gesture.
+
+An agent that is begun again keeps its machine, its identifier and its home, and goes on from there. **A channel that is begun again is another channel**: when its log was made, say so before the person forgets it.
+
 ## What to do after an error
 
 `Error::may_pass` tells the errors after which the same call may pass later. Wait a little between two calls.
@@ -209,3 +266,4 @@ Four cases more:
 
 - **A device does not agree to the line that names it.** The format of [the directory](directory.md) asks for no signature of its own. So a member who knows its public key before it is in can take it for theirs. `entered` tells the newcomer. `Opened::entered` tells the host, unless the relay hides that line from them: then the newcomer has to tell.
 - A second device of a person is not let in by a deposit.
+- The notebook has no screen, and nothing implements `World` yet: it is proven over a relay, a daemon and a disk in memory.
