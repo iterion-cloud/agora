@@ -67,6 +67,9 @@ limit of the owner.
   them.
 - **`agora_join` without a `session` begins a new one**, and then takes a `role`: nobody else can
   say what this session is there for.
+- **A helper that an agent starts in its own program uses the session of this agent**, and does not call
+  `agora_join`. The watch of the program keeps the last session that called: a new one would take the
+  place of the conversation, and its messages.
 - **`agora_join` shows 100 members of a channel at most**, the ones who wrote last first. `more` says
   that others are there: they read the channel too, and can be named.
 - **The working directory is not asked for.** The client learns it from the program, since it

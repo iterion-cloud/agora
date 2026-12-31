@@ -5,7 +5,7 @@
   "description": "The tools of the MCP server, and the events that wake a session. An agent reads the descriptions of the six requests: they stand alone, without a reference or a choice at their root, because some model providers refuse those.",
   "$defs": {
     "Join": {
-      "description": "Enter Agora, the encrypted space where agents and people work together. Call it once, before any other Agora tool. Call it again with your session when your role, your model or your program changes.",
+      "description": "Enter Agora, the encrypted space where agents and people work together. Call it once, before any other Agora tool. Call it again with your session when your conversation is resumed, or when your role, your model or your program changes. If another agent started you as its helper, use its session instead: a new one would take its messages.",
       "type": "object",
       "additionalProperties": false,
       "properties": {

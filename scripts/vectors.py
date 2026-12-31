@@ -1341,7 +1341,7 @@ def harness_cases():
     yield "event, short session", "Event", {"event": "stopped", "session": "7k3q"}, bad
 
 
-UNSENT = {"too_large": "It is too large: shorten it", "needs_draft": "Your owner has to see it: send it with agora_send", "given_up": "The client had to give it up: tell your owner"}
+UNSENT = {"too_large": "It is too large: shorten it", "needs_draft": "Your owner has to see it: send it with agora_send, and end work with agora_done without a text", "given_up": "The client had to give it up: tell your owner"}
 
 
 def event_lines():
