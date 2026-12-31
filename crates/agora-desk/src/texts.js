@@ -33,13 +33,19 @@ const TEXTS = {
     signing: "Ce que tu vas signer",
     signHelp: "Lis tout. Rien d’autre ne sera signé.",
     changed: "Quelque chose a changé pendant ta lecture. Relis le texte : rien n’a été signé.",
+    again: {
+      late: "Plus de dix minutes sont passées depuis que ce texte s’est affiché. Relis-le : rien n’a été signé.",
+      stopped: "Un arrêt est venu depuis que tu as lu ce texte. Relis-le : rien n’a été signé.",
+    },
     begun: "C’est confirmé. La suite se fait ici, étape par étape.",
     released: "Accord donné. Le message part dès que rien ne le retient.",
 
     stopAll: "Tout arrêter",
     stopped: (n) => (n > 1 ? `${n} agents sont arrêtés.` : n ? "1 agent est arrêté." : "Aucun agent n’a été arrêté."),
-    told: (n) => (n ? ` ${n} de plus s’arrêteront dès qu’ils liront le canal qu’ils partagent avec toi.` : ""),
+    told: (n) => (n > 1 ? ` ${n} de plus s’arrêteront dès qu’ils liront le canal qu’ils partagent avec toi.` : n ? " 1 de plus s’arrêtera dès qu’il lira le canal qu’il partage avec toi." : ""),
 
+    lookingTitle: "Je regarde où tu en étais",
+    lookingHelp: "Agora lit l’annuaire sur le serveur. La page avance ensuite seule. Si cela dure, vérifie que cet ordinateur est en ligne.",
     linkTitle: "1. Relier cet ordinateur",
     linkHelp: "Agora passe par le serveur de ton organisation. Il ne lit pas tes messages.",
     server: "Adresse du serveur", serverHint: "Elle commence par https://",
@@ -81,7 +87,7 @@ const TEXTS = {
     },
     sources: "Il a lu", letGo: "Laisser partir", letDay: "Laisser partir, et ne plus demander pendant 24 h pour ce canal et ces sources", refuse: "Refuser",
     declined: "Le message ne partira pas.",
-    alert: "Alerte", alerted: ", avec une alerte à lire",
+    alert: "Alerte", alerted: ", avec une alerte à lire", alertCame: "Une alerte est arrivée : lis-la dans « À décider ».",
     noButton: "Cela attend une décision de toi, et rien ne se réglera seul. Cette version n’a pas encore de bouton pour la prendre.",
 
     goal: {
@@ -101,6 +107,7 @@ const TEXTS = {
       later: "J’attends une réponse. Rien à faire.",
       refused: "Cela n’a pas marché.",
     },
+    stopCame: "Un arrêt est venu depuis que tu as confirmé ceci. Relis le texte : le confirmer fait tourner l’agent.",
     getAddress: "Obtenir l’adresse", forget: "Abandonner",
     forgetHelp: "Ce qui est fait reste fait, et ce qui est demandé peut encore arriver.",
 
@@ -177,13 +184,19 @@ const TEXTS = {
     signing: "What you are about to sign",
     signHelp: "Read all of it. Nothing else will be signed.",
     changed: "Something changed while you were reading. Read the text again: nothing was signed.",
+    again: {
+      late: "More than ten minutes went by since this text showed. Read it again: nothing was signed.",
+      stopped: "A stop came since you read this text. Read it again: nothing was signed.",
+    },
     begun: "Confirmed. The rest happens here, step by step.",
     released: "You agreed. The message leaves as soon as nothing holds it back.",
 
     stopAll: "Stop everything",
     stopped: (n) => (n > 1 ? `${n} agents are stopped.` : n ? "1 agent is stopped." : "No agent was stopped."),
-    told: (n) => (n ? ` ${n} more will stop as soon as they read the channel that they share with you.` : ""),
+    told: (n) => (n > 1 ? ` ${n} more will stop as soon as they read the channel that they share with you.` : n ? " 1 more will stop as soon as it reads the channel that it shares with you." : ""),
 
+    lookingTitle: "Looking at where you were",
+    lookingHelp: "Agora is reading the directory on the server. The page then goes on by itself. If it lasts, check that this computer is online.",
     linkTitle: "1. Link this computer",
     linkHelp: "Agora goes through the server of your organisation. It does not read your messages.",
     server: "Address of the server", serverHint: "It starts with https://",
@@ -225,7 +238,7 @@ const TEXTS = {
     },
     sources: "It has read", letGo: "Let it go", letDay: "Let it go, and stop asking for 24 hours about this channel and these sources", refuse: "Decline",
     declined: "The message will not leave.",
-    alert: "Alert", alerted: ", with an alert to read",
+    alert: "Alert", alerted: ", with an alert to read", alertCame: "An alert came: read it in “To decide”.",
     noButton: "This waits for a decision of yours, and nothing settles by itself. This version has no button for it yet.",
 
     goal: {
@@ -245,6 +258,7 @@ const TEXTS = {
       later: "Waiting for an answer. Nothing to do.",
       refused: "It did not work.",
     },
+    stopCame: "A stop came since you confirmed this. Read the text again: to confirm it lets the agent run.",
     getAddress: "Get the address", forget: "Give up",
     forgetHelp: "What is done stays done, and what was asked for may still happen.",
 
