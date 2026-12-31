@@ -1,5 +1,7 @@
 //! What leaves in a channel, what comes back, and what never leaves.
 
+#[path = "world/homes.rs"]
+mod homes;
 mod world;
 
 use agora::{
@@ -371,16 +373,20 @@ fn a_day_starts_now_at_the_latest() {
 
 #[test]
 fn a_stop_that_no_home_showed_holds_in_the_next_one() {
-    // Before the home is read, then with none, then with one that is closed before it shows it.
-    for case in 0..3 {
+    // Before the home is read, then with none, then with one that ends before it shows it: just
+    // before this machine comes in the next one, or just after.
+    for case in 0..4 {
         let mut world = if case == 0 { World::new(1) } else { World::running(free()) };
         let mut home = HOME;
-        if case == 2 {
+        if case >= 2 {
             halts(&mut world);
         }
         if case > 0 {
-            over(&mut world, HOME);
             home = world.open("home-again", Class::Restricted, &[OWNER, ME]);
+            if case == 3 {
+                world.turn(home);
+            }
+            over(&mut world, HOME);
         }
         // The owner confirms in the same gesture, and did not read that stop.
         world.confirms(home, free(), 1, OWNER);
@@ -395,6 +401,47 @@ fn a_stop_that_no_home_showed_holds_in_the_next_one() {
         world.confirms(home, free(), after, OWNER);
         world.settle();
         assert!(!world.book.is_stopped(), "{case}");
+    }
+}
+
+/// The relay takes nothing in the first home. The owner answers in the second one, then moves.
+#[test]
+fn a_stop_that_was_answered_does_not_come_back() {
+    let mut world = World::running(free());
+    let second = world.open("home-again", Class::Restricted, &[OWNER, ME]);
+    world.settle();
+    world.keepers[HOME].is_paused = true;
+    halts(&mut world);
+    world.settle();
+    over(&mut world, HOME);
+    let after = world.logs[second].tip();
+    world.confirms(second, free(), after, OWNER);
+    world.settle();
+    assert!(!world.book.is_stopped());
+    over(&mut world, second);
+    let third = world.open("home-third", Class::Restricted, &[OWNER, ME]);
+    world.confirms(third, free(), 1, OWNER);
+    world.settle();
+    assert!(!world.book.is_stopped());
+}
+
+/// The home has this stop already, and this machine was out before it read it there. It can hear
+/// that it was out only as it comes back.
+#[test]
+fn a_stop_that_is_said_again_is_another_one() {
+    for hears in [true, false] {
+        let mut world = World::running(free());
+        halts(&mut world);
+        let (request, bytes) = queues(&mut world, HOME, &[]);
+        world.put(HOME, Put::Mine(request, bytes));
+        if hears {
+            world.out(HOME);
+        }
+        world.back(HOME);
+        world.settle();
+        let stops = all_mine(&world, HOME);
+        assert_eq!(stops.len(), 2);
+        assert_ne!(stops[0].id, stops[1].id, "the others show both");
     }
 }
 

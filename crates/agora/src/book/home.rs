@@ -88,6 +88,12 @@ impl Book {
         is_home.then_some((log, channel, house))
     }
 
+    /// The homes that are open: one, unless the owner opened another.
+    pub(super) fn houses(&self) -> impl Iterator<Item = &House> {
+        let open = self.channels.values().filter(|channel| !channel.is_over());
+        open.filter_map(|channel| channel.house.as_ref())
+    }
+
     pub(super) fn door(&self) -> Option<Door> {
         self.home().map(|(log, channel, _)| Door { log: log.clone(), start: channel.start })
     }
@@ -110,9 +116,7 @@ impl Book {
                 has_home = true;
             }
         }
-        if !has_home {
-            self.halt.get_or_insert_with(|| given.id());
-        }
+        self.halt |= !has_home;
         self.decide(given.now);
     }
 

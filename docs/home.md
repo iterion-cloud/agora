@@ -64,8 +64,10 @@ the same configuration, whatever came to it first.
 - **Only a configuration starts the agent again**, with the same file or another. One that was
   confirmed before the stop does not, since the stop came after what its owner had read. A
   machine that was stopped by hand waits for a configuration that comes after its own stop. When it has no
-  home then, or a home that is closed before it shows this stop, the stop goes to the next home:
-  its owner confirms there once more.
+  home then, or one that ends before it shows this stop, the stop goes to the next home, whether this
+  machine came in there before that end or after it: its owner confirms there once more. With three homes
+  at once, the last one can hear of a stop that another has shown: its owner then confirms once more than
+  they have to, and never once less.
 - **The author of the message is the device that confirmed.** One that was revoked
   [writes nothing any more](frame.md#how-clients-judge). What it had confirmed before stays, for
   a machine that reads it months later too.

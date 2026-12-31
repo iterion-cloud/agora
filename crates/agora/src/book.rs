@@ -32,7 +32,7 @@ use agora_contract::{
     },
     ids::{
         AgentId, ChannelLabel, DeviceId, Digest, EntryNumber, Folder, Harness, Key, LogId,
-        MessageId, MessageName, Model, Number, Party, PersonId, Program, Role, Session,
+        MessageName, Model, Number, Party, PersonId, Program, Role, Session,
     },
     message::{self, Content, DONE, HOPS, Identity, Message, Receipt, Rejected, State},
     policy::Class,
@@ -315,8 +315,9 @@ pub struct Book {
     decided: Decided,
     /// The home where the drafts and the days are.
     door: Option<Door>,
-    /// The agent was stopped on this machine while it had no home: the next one hears of it.
-    halt: Option<MessageId>,
+    /// The agent was stopped on this machine, and no home that is open shows it: the next one
+    /// does.
+    halt: bool,
     /// The channels whose keeper may have something to do.
     #[serde(skip)]
     stirred: BTreeSet<LogId>,
@@ -340,7 +341,7 @@ impl Book {
             last: 0,
             decided: Decided::NOTHING,
             door: None,
-            halt: None,
+            halt: false,
             stirred: BTreeSet::new(),
         }
     }
@@ -458,26 +459,25 @@ impl Book {
         let mut new = Channel::new(room, label, by, at.number);
         if Self::is_house(&self.me, &new) {
             let mut house = House::new(&self.me, at.number, at.digest);
-            // A stop that no home has shown goes with the agent.
-            house.halt = self.halt.take();
+            // A stop that another home has still to show is for this one too, whichever of them
+            // ends first. The log can hold it already: under its own name, it would be a copy.
+            let is_untold = self.houses().any(|other| other.halt.is_some());
+            if std::mem::take(&mut self.halt) || is_untold {
+                house.halt = Some(given.id());
+            }
             new.house = Some(house);
         }
         if self.channels.contains_key(log) {
             // Nobody was there, as far as this device knows.
             self.stay(log, &[]);
             self.abandon(log, given);
-            let channel = self.channel(log)?;
-            if let (Some(new), Some(old)) = (&mut new.house, channel.house.take()) {
-                new.halt = old.halt.or(new.halt.take());
-            }
-            channel.again(new);
+            self.channel(log)?.again(new);
         } else {
             self.make_room(new.house.is_some())?;
             self.channels.insert(log.clone(), new);
         }
         self.reclassify(log, room.policy.class);
-        let homes = self.channels.values().filter(|one| !one.is_over() && one.house.is_some());
-        if homes.count() > 1 {
+        if self.houses().count() > 1 {
             // The owner closes one, then confirms in the other.
             let houses = self.channels.values_mut().filter_map(|one| one.house.as_mut());
             houses.for_each(|house| house.home.stop(house.home.last()));
@@ -691,7 +691,8 @@ impl Book {
         }
         if channel.is_over() {
             let untold = channel.house.as_mut().and_then(|house| house.halt.take());
-            self.halt = self.halt.take().or(untold);
+            // Another home that is open has shown this stop, or has it too.
+            self.halt |= untold.is_some() && self.houses().next().is_none();
             // Texts wait for the channel to come back. Nobody waits for the rest.
             let is_text = |item: &Item| matches!(item.what, What::Said { .. } | What::Done { .. });
             self.items.retain(|_, item| item.place.channel != *log || is_text(item));
