@@ -221,6 +221,15 @@ fn what_cannot_be_shown_is_not_done() {
     let said = String::from_utf8_lossy(&output.stderr);
     assert!(said.contains("cannot be shown"), "{output:?}");
     assert_eq!(tree(home.path()), []);
+
+    done(claude(&home, "connect"));
+    let (reader, writer) = UnixStream::pair().unwrap();
+    reader.shutdown(Shutdown::Both).unwrap();
+    let mut command = claude(&home, "disconnect");
+    command.stdin(Stdio::null()).stdout(OwnedFd::from(writer));
+    let output = command.spawn().unwrap().wait_with_output().unwrap();
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(manifest(&home).exists(), "it was taken away, and nothing said so");
 }
 
 #[test]
@@ -471,8 +480,12 @@ fn a_manifest_that_was_moved_keeps_its_words() {
 fn one_command_at_a_time() {
     let home = with_codex();
     let codex = |verb: &str| codex(&home, verb);
-    let busy = |command: Command| {
-        let said = refused(command);
+    let busy = |mut command: Command| {
+        // Wherever it starts from.
+        let said = refused({
+            command.current_dir("/");
+            command
+        });
         assert!(said.contains("is not over: it may wait for its answer"), "{said}");
     };
     let connect = Asked::start(home.agora(&["connect", "claude-code"]), "");
@@ -486,6 +499,26 @@ fn one_command_at_a_time() {
     busy(codex("disconnect"));
     assert_eq!(disconnect.answer("y\n").0, Some(0));
     done(codex("disconnect"));
+}
+
+/// The yes does not end its turn: Codex can take a while to write.
+#[test]
+fn no_command_comes_before_the_last_look() {
+    let home = with_codex();
+    fs::write(home.path().join("held"), "").unwrap();
+    let asked = || fs::read_to_string(home.path().join("asked")).unwrap_or_default();
+    for (verb, change) in [("connect", "mcp add"), ("disconnect", "mcp remove")] {
+        let mut writes = codex(&home, verb);
+        let writes = writes.stdin(Stdio::null()).spawn().unwrap();
+        until(change, || asked().contains(change));
+        let other = run(claude(&home, "connect"));
+        fs::write(home.path().join("go"), "").unwrap();
+        let output = writes.wait_with_output().unwrap();
+        fs::remove_file(home.path().join("go")).unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let said = String::from_utf8_lossy(&other.stderr);
+        assert!(said.contains("is not over"), "one came during `{change}`: {other:?}");
+    }
 }
 
 /// The words of the first version, which each later one has to know.
@@ -529,6 +562,18 @@ fn the_place_behind_a_link_is_shown() {
     for verb in ["connect", "disconnect"] {
         let shown = done(claude(&home, verb));
         assert!(shown.contains(&format!("\nThat is {real:?}")), "{shown}");
+    }
+
+    // Neither of the two paths draws something else.
+    let (asked, real) = (home.path().join("a\u{202e}b"), home.path().join("c\u{202e}d"));
+    fs::create_dir(&real).unwrap();
+    symlink(&real, &asked).unwrap();
+    for verb in ["connect", "disconnect"] {
+        let mut command = claude(&home, verb);
+        command.env("CLAUDE_CONFIG_DIR", &asked);
+        let shown = done(command);
+        assert!(shown.contains("a\\u{202e}b") && shown.contains("c\\u{202e}d"), "{shown:?}");
+        assert!(!shown.contains('\u{202e}'), "a hidden sign is shown as it is: {shown:?}");
     }
 }
 
@@ -582,6 +627,48 @@ fn the_folder_that_claude_code_was_given() {
             assert!(!shown.contains(name), "a hidden sign is shown as it is: {shown:?}");
         }
     }
+}
+
+/// A path in a language that writes its vowels apart is still one that its owner can read.
+#[test]
+fn a_path_stays_readable() {
+    let home = Home::new();
+    for name in ["L'été", "e\u{301}te\u{301}", "โครงการที่นี่", "परियोजनाओं"]
+    {
+        let mut command = claude(&home, "connect");
+        command.env("CLAUDE_CONFIG_DIR", home.path().join(name));
+        let shown = done(command);
+        assert!(shown.contains(name), "{name}: {shown}");
+    }
+}
+
+/// The yes is for the place that was shown.
+#[test]
+fn a_place_that_moves_during_the_question_is_left() {
+    let home = Home::new();
+    let (skills, away) = (home.path().join(".claude/skills"), home.path().join("away"));
+    fs::create_dir_all(&skills).unwrap();
+    fs::create_dir(&away).unwrap();
+    let moves = |verb: &str| {
+        let asked = Asked::start(home.agora(&[verb, "claude-code"]), "");
+        fs::rename(&skills, home.path().join("before")).unwrap();
+        symlink(&away, &skills).unwrap();
+        let answer = asked.answer("y\n");
+        fs::remove_file(&skills).unwrap();
+        fs::rename(home.path().join("before"), &skills).unwrap();
+        answer
+    };
+    let (code, said) = moves("connect");
+    assert_eq!((code, tree(&away)), (Some(1), vec![]), "{said}");
+
+    // The same plugin is in both places, and one of them was shown.
+    done(claude(&home, "connect"));
+    let there = away.join("agora/.claude-plugin");
+    fs::create_dir_all(&there).unwrap();
+    fs::copy(manifest(&home), there.join("plugin.json")).unwrap();
+    let (code, said) = moves("disconnect");
+    assert_eq!(code, Some(1), "{said}");
+    assert!(there.join("plugin.json").exists() && manifest(&home).exists());
 }
 
 /// The question names a place, and `connect` writes there.
@@ -736,6 +823,7 @@ fn an_agent_that_is_not_here_is_not_written() {
 const CODEX: &str = r#"#!/bin/sh
 printf '%s: %s\n' "$PWD" "$*" >> "$HOME/asked"
 [ ! -e "$HOME/slow" ] || while [ ! -e "$HOME/go" ]; do /bin/sleep 0.01; done
+[ "$2" = get ] || [ ! -e "$HOME/held" ] || while [ ! -e "$HOME/go" ]; do /bin/sleep 0.01; done
 [ ! -e "$HOME/broken" ] || { printf 'Error: config.toml:3: expected \033[2Ka value\n' >&2; exit 1; }
 [ "$2" = get ] || [ ! -e "$HOME/locked" ] || { echo "Error: failed to write MCP servers" >&2; exit 1; }
 case "$*" in

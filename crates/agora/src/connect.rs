@@ -62,11 +62,15 @@ pub fn connect(harness: &str, agent: Option<Nickname>, yes: bool) -> Result<(), 
         }
         Found::Other(what) => return Err(format!("{what}. Nothing was written.")),
     }
-    show(&format!("{}\n\n{WARNING}\n{}", harness.adding(&target)?, harness.asks()))?;
+    let shown = harness.adding(&target)?;
+    show(&format!("{shown}\n\n{WARNING}\n{}", harness.asks()))?;
     agree(yes)?;
     // The person may have taken a while to answer.
     if !matches!(harness.look()?, Found::Nothing) {
         return Err("something else was connected meanwhile. Nothing was written.".into());
+    }
+    if harness.adding(&target)? != shown {
+        return Err("this leads to another place now. Nothing was written.".into());
     }
     let added = harness.add(&target);
     match harness.look()? {
@@ -79,14 +83,18 @@ pub fn disconnect(harness: &str, yes: bool) -> Result<(), String> {
     let harness = Harness::named(harness)?;
     let _lock = alone()?;
     let ours = match harness.look()? {
-        Found::Nothing => return show("Not connected. Nothing changes."),
+        Found::Nothing => {
+            return show(&format!("Not connected in {}. Nothing changes.", harness.place()));
+        }
         Found::Ours(target) => target,
         Found::Other(what) => return Err(format!("{what}. Nothing was taken away.")),
     };
     let Target { agora, agent } = &ours;
-    show(&format!("{}\n\nIt connects {agent:?}, with {agora:?}.", harness.removing()?))?;
+    let shown = harness.removing()?;
+    show(&format!("{shown}\n\nIt connects {agent:?}, with {agora:?}."))?;
     agree(yes)?;
-    if !matches!(harness.look()?, Found::Ours(target) if target == ours) {
+    let same = matches!(harness.look()?, Found::Ours(target) if target == ours);
+    if !same || harness.removing()? != shown {
         return Err("it changed meanwhile. Nothing was taken away.".into());
     }
     let removed = harness.remove();
@@ -105,9 +113,10 @@ fn alone() -> Result<File, String> {
     let lock = File::open(&home).map_err(|e| format!("{home:?} cannot be read: {e}"))?;
     match lock.try_lock() {
         Ok(()) => Ok(lock),
-        Err(TryLockError::WouldBlock) => Err("another `agora connect` or `agora disconnect` is \
-            not over: it may wait for its answer. Nothing changed."
-            .into()),
+        Err(TryLockError::WouldBlock) => Err(format!(
+            "another `agora connect` or `agora disconnect` is not over: it may wait for its \
+             answer. If there is none, another program locks {home:?}. Nothing changed."
+        )),
         Err(TryLockError::Error(e)) => Err(format!("{home:?} cannot be locked: {e}")),
     }
 }
@@ -180,6 +189,16 @@ fn plainly(said: &str) -> String {
     said.trim().chars().map(sign).collect()
 }
 
+/// A path between quotes, where only what a terminal hides is shown by its code.
+fn drawn(path: &Path) -> String {
+    let Some(text) = path.to_str() else { return format!("{path:?}") };
+    let sign = |c: char| match hidden(c) || "\"\\".contains(c) {
+        true => c.escape_debug().to_string(),
+        false => c.to_string(),
+    };
+    format!("\"{}\"", text.chars().map(sign).collect::<String>())
+}
+
 /// This file as a terminal can show it, and where its links and its `..` lead.
 fn place(path: &Path) -> Result<String, String> {
     let (above, rest) = path
@@ -194,8 +213,8 @@ fn place(path: &Path) -> Result<String, String> {
     }
     let real = above.join(rest);
     Ok(match real == path {
-        true => format!("{path:?}"),
-        false => format!("{path:?}\nThat is {real:?}"),
+        true => drawn(path),
+        false => format!("{}\nThat is {}", drawn(path), drawn(&real)),
     })
 }
 
@@ -212,6 +231,14 @@ impl Harness {
         match self {
             Self::ClaudeCode(folder) => look_at_plugin(folder),
             Self::Codex => look_at_codex(),
+        }
+    }
+
+    /// Where it looks: a person can have several places.
+    fn place(&self) -> String {
+        match self {
+            Self::ClaudeCode(folder) => drawn(folder),
+            Self::Codex => "the config.toml of Codex, in CODEX_HOME or ~/.codex".into(),
         }
     }
 
@@ -262,8 +289,8 @@ To be asked each time, put \"mcp__plugin_agora_agora__*\" in `permissions.ask` o
 This agent can then read and send messages without asking you. Codex decides: it does not ask for
 agora_inbox, and for the other tools a model can answer in your place.
 To be asked each time, set approvals_reviewer = \"user\" at the top of its config.toml, before any
-[table], and default_tools_approval_mode = \"prompt\" under [mcp_servers.agora]. An approval_policy
-of \"never\" asks nothing."
+[table]. Once it is connected, set default_tools_approval_mode = \"prompt\" under
+[mcp_servers.agora]. An approval_policy of \"never\" asks nothing."
             }
         }
     }
@@ -499,7 +526,7 @@ fn look_at_codex() -> Result<Found, String> {
     Ok(match ours_in_codex(&entry) {
         Some(target) => Found::Ours(target),
         None => Found::Other(
-            "Codex has an MCP server named agora that is not what this command adds. See it with `codex mcp get agora`"
+            "Codex has an MCP server named agora that is not what this command adds. See it with `codex mcp get agora`, and take it away with `codex mcp remove agora`"
                 .into(),
         ),
     })

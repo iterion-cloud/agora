@@ -23,9 +23,12 @@ in a terminal. Anywhere else it does nothing, unless `--yes` agrees for you.
   it asks. [Codex](#codex) shows less of its file.
 - **A hidden sign in a path is shown by its code**, such as `\u{200c}`. In the path of `agora`, it is
   refused, and so are a quote, `$`, `\` and `` ` ``: that path goes into a line of shell.
-- **One command runs at a time**, for both programs, and the one that waits for its answer counts. A
-  file that you save at the very moment when `disconnect` deletes it goes too: an editor does not wait
-  for this lock.
+- **One command runs at a time** for one home directory, for both programs, and the one that waits for
+  its answer counts. With two values of `HOME` and one `CODEX_HOME`, two commands can run at once: one
+  can then say "Connected" for nothing. A file that you save at the very moment when `disconnect`
+  deletes it goes too: an editor does not wait for this lock.
+- **You can always take it away by hand**, when the home directory cannot be read or another program
+  locks it: delete the folder `skills/agora` of Claude Code, or run `codex mcp remove agora`.
 - **Twice is once.** A second `connect` or `disconnect` changes nothing.
 - **The path of `agora` is kept.** It is the one found in `PATH` when it leads to this program. If you
   move `agora`, disconnect, then connect again.
