@@ -291,6 +291,15 @@ fn unusable(package: Vec<u8>, seed: &Seed, which: usize) -> Vec<u8> {
     })
 }
 
+/// One more device of Alice.
+fn more(g: &mut Grown) -> PersonDevice {
+    let own = person(Level::Separate);
+    let by = (&g.admin.id, &g.admin, &g.admin_person);
+    let line = g.ledger.add_device(&AwsLc, by.0, by.1, by.2, &own, None);
+    kept(line, &g.world, &mut g.ledger, &g.admin.id);
+    own
+}
+
 /// With such a key in the group, nobody could change it any more, not even to take that device
 /// out. Without the extension, the whole list would be refused, and nothing would say for whom.
 #[test]
@@ -337,46 +346,92 @@ fn a_package_whose_key_a_member_shows_is_refused_before_it_is_kept() {
     }
 }
 
-/// Bob, a plain member, lets a laptop in by a client that lies on one of the keys that his
-/// change draws. The tablet is beside him in the tree. Alice and the agent do not find again the
-/// key that is above those two alone.
+/// The same for a key that Alice put above some of the members.
+#[test]
+fn a_package_whose_key_is_above_the_members_is_refused_before_it_is_kept() {
+    let mut g = Grown::new();
+    let laptop = more(&mut g);
+    let (bob, agent, laptop) = (bob(&g), agent(&g), of(&laptop));
+    let mut room = Room::new(&g);
+    let [b, c, d] = [(); 3].map(|()| Provider::default());
+    let to = [(&agent, &c), (&laptop, &d)]
+        .map(|(id, p)| (id.device, id.package(p, clock(), false).unwrap()));
+    room.p.1.drawn.lock().unwrap().clear();
+    room.let_in(&to.each_ref().map(|(device, package)| (*device, &package[..])));
+    let drawn = room.p.1.drawn.lock().unwrap().clone();
+    let his = bob.package(&b, clock(), false).unwrap();
+    let is_refused = |key: &&Vec<u8>| {
+        let copy = altered(his.clone(), &bob.pair.seed, |package| {
+            package[KEYS[1]..][..KEM].copy_from_slice(key);
+        });
+        let (id, at) = (alice(&g), now(&g.ledger));
+        let judged = room.group.check_package(&room.p, &id, at, bob.device, &copy);
+        judged == Err(Error::Mls("validate package"))
+    };
+    // Her own, and the two above it. The last one that she draws is not in the tree.
+    assert_eq!((drawn.len(), drawn.iter().filter(is_refused).count()), (4, 3));
+}
+
+/// How Bob lies when he lets a laptop in: from 1, on which of the keys that he draws, then on
+/// which of those of its package.
+#[derive(Default)]
+struct Lie {
+    his: u64,
+    theirs: u64,
+    /// Which of the keys that Alice drew his key is. Without any, it is not a key.
+    copies: Option<usize>,
+}
+struct Told {
+    /// By Alice.
+    judged: Result<(), Error>,
+    came: Result<(), Error>,
+    /// Whether he draws as many keys.
+    lied: bool,
+}
+/// Alice and the agent, then Bob and the tablet, then the laptop: this is their order in the
+/// tree. Alice and the agent do not find again the key that is above Bob and the tablet alone.
+fn lets_in(g: &Grown, [laptop, tablet]: [&PersonDevice; 2], lie: &Lie) -> Told {
+    let (bob, agent, laptop, tablet) = (bob(g), agent(g), of(laptop), of(tablet));
+    let mut room = Room::new(g);
+    let [a, b, c, d] = [(); 4].map(|()| Provider::default());
+    let there = [(&agent, &a), (&bob, &b), (&tablet, &d)]
+        .map(|(id, p)| (id.device, id.package(p, clock(), false).unwrap()));
+    room.p.1.drawn.lock().unwrap().clear();
+    let way = room.let_in(&there.each_ref().map(|(device, package)| (*device, &package[..])));
+    let mut group = room.join(&bob, &b, &way).unwrap();
+    c.1.pair.store(lie.theirs, Relaxed);
+    let package = laptop.package(&c, clock(), false).unwrap();
+    *b.1.shown.lock().unwrap() =
+        lie.copies.map(|which| room.p.1.drawn.lock().unwrap()[which].clone());
+    b.1.pair.store(lie.his, Relaxed);
+    b.1.seal.store(true, Relaxed);
+    let to = [(laptop.device, &package[..])];
+    let (change, welcome) = group.invite(&b, &bob, now(&g.ledger), &to).unwrap();
+    let (change, at) = room.post_by(&bob, Detail::Change, change);
+    let judged = room.group.apply_change(&room.p, &g.ledger, &change);
+    if judged.is_ok() {
+        // Whatever the lie was, the group can go on.
+        let at = now(&g.ledger);
+        room.group.remove(&room.p, &alice(g), at, agent.device).unwrap();
+    }
+    let point = Point { number: change.number, digest: at.digest };
+    let detail = Detail::Welcome { to: vec![laptop.device.clone()], change: point };
+    let (welcome, _) = room.post_by(&bob, detail, welcome);
+    let came = room.join(&laptop, &c, &Way { change, at, welcome }).map(|_| ());
+    Told { judged, came, lied: b.1.pair.load(Relaxed) == 0 }
+}
+
+/// Bob is a plain member, and his client lies.
 #[test]
 fn a_change_that_brings_a_key_that_is_not_one_counts_for_nobody() {
     let mut g = Grown::new();
-    let (laptop, tablet) = (person(Level::Separate), person(Level::Separate));
-    for own in [&laptop, &tablet] {
-        let by = (&g.admin.id, &g.admin, &g.admin_person);
-        let line = g.ledger.add_device(&AwsLc, by.0, by.1, by.2, own, None);
-        kept(line, &g.world, &mut g.ledger, &g.admin.id);
-    }
-    let (bob, agent, laptop, tablet) = (bob(&g), agent(&g), of(&laptop), of(&tablet));
-    let try_it = |his: u64, theirs: u64| {
-        let mut room = Room::new(&g);
-        let [a, b, c, d] = [(); 4].map(|()| Provider::default());
-        let there = [(&agent, &a), (&bob, &b), (&tablet, &d)]
-            .map(|(id, p)| (id.device, id.package(p, clock(), false).unwrap()));
-        let way = room.let_in(&there.each_ref().map(|(device, package)| (*device, &package[..])));
-        let mut group = room.join(&bob, &b, &way).unwrap();
-        c.1.pair.store(theirs, Relaxed);
-        let package = laptop.package(&c, clock(), false).unwrap();
-        b.1.pair.store(his, Relaxed);
-        b.1.seal.store(true, Relaxed);
-        let to = [(laptop.device, &package[..])];
-        let (change, welcome) = group.invite(&b, &bob, now(&g.ledger), &to).unwrap();
-        let (change, at) = room.post_by(&bob, Detail::Change, change);
-        let judged = room.group.apply_change(&room.p, &g.ledger, &change);
-        if judged.is_ok() {
-            // Whatever the lie was, the group can go on.
-            let at = now(&g.ledger);
-            room.group.remove(&room.p, &alice(&g), at, agent.device).unwrap();
-        }
-        let point = Point { number: change.number, digest: at.digest };
-        let detail = Detail::Welcome { to: vec![laptop.device.clone()], change: point };
-        let (welcome, _) = room.post_by(&bob, detail, welcome);
-        let came = room.join(&laptop, &c, &Way { change, at, welcome });
+    let own = [more(&mut g), more(&mut g)];
+    let try_it = |his, theirs| {
+        let lie = Lie { his, theirs, copies: None };
+        let Told { judged, came, lied } = lets_in(&g, own.each_ref(), &lie);
         // Nobody else would be with it.
-        assert_eq!(came.is_ok(), judged.is_ok(), "{:?}", came.map(|_| ()));
-        (judged, b.1.pair.load(Relaxed) == 0)
+        assert_eq!(came.is_ok(), judged.is_ok(), "{came:?}");
+        (judged, lied)
     };
     assert_eq!(try_it(0, 0).0, Ok(()));
     // The second key of a package is the one of the leaf.
@@ -398,4 +453,28 @@ fn a_change_that_brings_a_key_that_is_not_one_counts_for_nobody() {
         assert!(all.contains(&Err(Error::Identity)), "{all:?}");
     }
     assert_eq!(Error::Identity.verdict(Kind::Change), Verdict::Worthless);
+}
+
+/// He shows a key that Alice put in the tree. The members would go on with it there twice, and
+/// nobody could come in any more: a newcomer refuses such a tree.
+#[test]
+fn a_change_that_repeats_a_key_of_the_tree_counts_for_nobody() {
+    let mut g = Grown::new();
+    let own = [more(&mut g), more(&mut g)];
+    let mut worthless = 0;
+    // Her own, the two above it, and the last one, that is not in the tree.
+    for copies in 0..4 {
+        for his in 1.. {
+            let lie = Lie { his, copies: Some(copies), ..Lie::default() };
+            let Told { judged, came, lied } = lets_in(&g, own.each_ref(), &lie);
+            // A change that counts lets in the one that it names.
+            assert!(judged.is_err() || came.is_ok(), "{copies}, {his}: {came:?}");
+            worthless += usize::from(judged == Err(Error::Identity));
+            if !lied {
+                break;
+            }
+        }
+    }
+    // Alice sees nothing wrong but that.
+    assert!(worthless > 0);
 }

@@ -7,7 +7,7 @@ in [`agora.harness/0`](harness.md).
 The daemon implements `Service`, and serves it:
 
 ```rust
-let server = Server::open(&agora::link::socket()?)?;
+let server = Server::open(&agora::link::socket(&name)?)?;
 let error = server.run(&service);
 ```
 
@@ -16,8 +16,14 @@ says that it has what it was given. `crates/agora/tests/fake` holds a service wi
 
 ## What the library does
 
-- **The socket is `~/.local/state/agora/daemon.sock`**, from the home directory alone: programs
-  hand few variables to the servers they start. `open` makes its folder, closed to other accounts,
+- **An account can have several agents, each with its daemon and its folder**:
+  `~/.local/state/agora/<name>/`, with `daemon.sock` in it. The name is a `Nickname` of the contract,
+  the one its owner calls it by, so it cannot lead to another folder. A program says which one with
+  `--agent`. Without it, the only folder there counts, whether its daemon runs or not; between
+  several, `agora` names them and does nothing. A link, a file or a folder that cannot be read, under
+  a name that an agent could have, is an error and never left out in silence.
+- **That path comes from the home directory alone**: programs hand few variables to the servers they
+  start. `open` makes the folder of the agent, closed to other accounts,
   and refuses one that is open to them. It holds a lock on that folder, so one daemon listens at a
   time, and it replaces the socket of a daemon that ended. **A folder that is moved takes its lock
   along**: the store of the daemon needs a lock of its own.
@@ -132,7 +138,9 @@ a text, and the desk sees no key.
    than one turn takes.
 
 It answers `Again`, `Wait` with the longest time to wait, or `Stop`. Without news, a log is read again
-after 5 minutes, and the desk is asked once a minute: what it holds back passes with time.
+after 5 minutes. Once a minute, `Desk::has_work` tells whether the desk has something for the channel, since
+what it holds back passes with time. **`Desk::next` is asked only once the log is read to its end**: a
+stop could wait there.
 
 **What stops a turn is tried again, more and more rarely, from 1 second up to 5 minutes**, or 1 minute
 when the relay does not answer. What may pass on its own is told once three turns in a row ended
@@ -142,19 +150,35 @@ badly. The rest is told at once.
 |---|---|
 | `Follows` | The log is read to its end |
 | `Away` | No answer, a relay that stops, or a ceiling of its rate |
-| `Paused` | The owner has something to do: the words say what stops this device, and which entry |
+| `Warns` | The same, and its owner has to know something. Notes still leave |
+| `Paused` | Nothing leaves before the owner or the relay does something: the words say what stops this device |
 | `Over` | This device was removed or revoked, or the channel is closed. The keeper ends |
 
 - **`Over` is the last word on a channel**, and only `entered` opens it again. So a keeper says it once
-  it is sure: a relay that says that a log is closed is asked twice more, and a log that this account
-  no longer sees is `Paused`. After a start, a keeper finds out again that it is over before it says
-  anything else. The notes that waited in a closed channel are given back first.
-- **These words are those of the program.** Neither the text of a refusal nor a name goes in them.
+  it is sure. When the relay says that a log is closed, the channel is `Paused`, and over once the relay
+  still says so 5 minutes later. If it opens the log again before that, the channel goes on. A log that this account no
+  longer sees is `Paused`. **What was over is on the disk**: after a start, a keeper says it first,
+  whatever the relay answers. The notes that waited are given back before, but not to a device that was
+  revoked: it reads nothing more, and one of them may have left.
+- **These words are those of the program.** Neither the text of a refusal nor a name goes in them. They
+  say it when a revoked device is still in the channel: no note leaves until it is out.
+- **A relay that says one thing, then another, is left alone too**: after four turns in a row that ask
+  for another one and settle nothing, the next one waits, as after a failure.
+- **A text is encrypted again only when it has to be.** Each time leaves a gap, and beyond
+  [1,000](client.md#limits) the others read nothing more until the group changes. When the relay refuses a
+  note as too large, the desk hears why and does not give the text again. When it says of a note that the
+  log is closed, and of the log that it is open, the same note leaves again.
+- **The relay chooses how long each answer takes.** So right before each note leaves, the keeper looks at
+  the directory that the process holds, and asks `Desk::may_leave`: a revocation that another keeper has
+  read, or a stop, holds all that has not left.
 - **`Keeper::decide` does what only the owner decides**: `Forget` what the relay announced and does not
   show, `Skip` an entry, or go by the `Directory` that they approved. See
-  [the client](client.md#reading).
+  [the client](client.md#reading). **The words say what the entry is, and what is lost by going past it.**
+  It is judged once more first: when what stopped it is mended, it is read and not passed.
 - **When two directories exist, or the relay shows less of it, a channel goes on being read and nothing
-  leaves.** The words give the line and the digest of both. The owner compares them with the holder of
+  leaves.** The words give the line and the digest of both: the one that this device read, and the one that
+  the channel, or the entry that stops it, goes by. When a revocation that counted here goes by the other
+  one, reading stops too, and no entry is to be passed for that. The owner compares them with the holder of
   the organisation's key and gives the right point. The daemon then reads the directory again from its
   first line, unless the one it has goes by that point, and changes nothing when the relay does not show
   it. Every channel shares the new one, and each asks for its own decision. What was written under the
@@ -163,8 +187,9 @@ badly. The rest is told at once.
   read it and this device never will: when the relay put it twice where this device had already read.
   The [message identifier](message.md) tells readers that it is the same one.
 - **When one of those let in is revoked before their welcome leaves, it does not leave.** The keeper
-  takes the others out again, since they can read nothing, or tells the owner when only an
-  administrator may.
+  takes the others out again, since they can read nothing, or warns the owner when only an
+  administrator may. It leaves alone those who came in by another change since. The welcome leaves before
+  the desk is asked: nobody else can make it.
 - **A member whose welcome never came is not taken out by itself**: it may only have asked between the
   change and its welcome. See [letting others in](client.md#letting-others-in).
 - When several members write after a change that this device does not have, it says so and goes on. An
@@ -264,7 +289,7 @@ hear.** These rules come with the daemon, in the change that also runs them.
 ## What this does not do
 
 - **A program of the same account can go around it**: start `agora mcp` in another folder, give
-  another `--program`, or speak on the socket itself. See
+  another `--program` or `--agent`, or speak on the socket itself. See
   [what a configuration does not do](config.md#what-this-does-not-do).
 - A program that changes folder after it started `agora mcp` is still known by the first one.
 - On macOS, the account and the folder come from other calls of the system. That code compiles,

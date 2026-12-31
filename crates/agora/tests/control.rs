@@ -338,6 +338,55 @@ fn a_device_revoked_on_its_way_in_is_not_said_to_be_in() {
     assert!(matches!(&why, Undone::Device(who, _) if who == agent.device()), "{why:?}");
 }
 
+/// The page asks for the whole list, and leaves out whoever is named, until the answer is yes.
+#[test]
+fn the_others_come_in_once_the_one_that_is_named_is_left_out() {
+    for missing in ["it never ran", "it is revoked on its way in"] {
+        let four = Four::new();
+        let [mut alice, _] = four.inside();
+        let mut carol = four.outside(3);
+        let agent = four.homes[2].machine.id.clone();
+        let mut wanted = vec![agent.clone(), carol.device().clone()];
+        if missing == "it is revoked on its way in" {
+            four.outside(2);
+        }
+        let answered = ask(&mut alice, Wish::Invite(wanted.clone()));
+        alice.turn();
+        if missing == "it is revoked on its way in" {
+            assert_eq!(four.new_ones(), [Kind::Change]);
+            revoke(&four.crowd.g, &agent);
+        }
+        (0..6).for_each(|_| _ = alice.later());
+        let (Undone::Unreachable(who) | Undone::Device(who, _)) = refused(&answered) else {
+            panic!("nobody is named, when {missing}")
+        };
+        assert_eq!(who, agent);
+        wanted.retain(|one| *one != who);
+        let answered = ask(&mut alice, Wish::Invite(wanted));
+        alice.settle();
+        granted(&answered);
+        carol.knock();
+        assert!(carol.keeper.is_some(), "when {missing}");
+    }
+}
+
+/// The page does not wait for the first answer before it asks for less.
+#[test]
+fn a_shorter_list_is_not_said_done_before_its_welcome() {
+    let four = Four::new();
+    let [mut alice, _] = four.inside();
+    let [agent, mut carol] = [2, 3].map(|who| four.outside(who));
+    let first = invite(&mut alice, &[&agent, &carol]);
+    alice.turn();
+    revoke(&four.crowd.g, agent.device());
+    let second = invite(&mut alice, &[&carol]);
+    (0..6).for_each(|_| _ = alice.later());
+    assert!(matches!(refused(&first), Undone::Device(who, _) if who == *agent.device()));
+    granted(&second);
+    carol.knock();
+    assert!(carol.keeper.is_some());
+}
+
 /// One of those let in is revoked before the welcome leaves, which is then for nobody.
 #[test]
 fn whoever_would_read_nothing_is_let_in_again_or_named() {

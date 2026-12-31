@@ -3,15 +3,15 @@
 
 use crate::{
     follow::{self, Follow},
-    room::{By, Came, Desk, Order, Room, Standing, What},
+    room::{self, By, Came, Desk, Order, Room, Standing, What},
 };
 use agora_awslc::AwsLc;
-use agora_client::{Client, Error, Read, Transport, logs};
+use agora_client::{Client, Dropped, Error, Read, Transport, logs};
 use agora_contract::{
     frame::Point,
     ids::{DeviceId, EntryNumber, LogId, Number, RequestId},
     policy::{InForce, Rejected},
-    relay::{Chain, Code, Entry, Kind, Position, Progress},
+    relay::{Code, Entry, Kind, Position, Progress},
 };
 use agora_core::{
     directory::{Ledger, Sight},
@@ -40,6 +40,8 @@ const PULLS: usize = 16;
 const ORDERS: usize = 64;
 /// How often the change of one wish is made, when the log does not count it.
 const TRIES: u32 = 8;
+/// How many turns in a row may ask for another one at once and settle nothing.
+const IDLE: u32 = 4;
 
 /// Where the store of a channel is.
 #[derive(Clone)]
@@ -149,8 +151,12 @@ enum Halt {
     Misplaced,
     /// The same of a change that can no longer be sent.
     Astray,
-    /// The log is closed, and read to its end.
+    /// The relay says that the log is closed. It can still be wrong.
+    Closing,
+    /// It has said so for long enough, and the log is read to its end.
     Closed,
+    /// Turn after turn, the relay says something else, and nothing goes on.
+    Idle,
 }
 impl From<Error> for Halt {
     fn from(e: Error) -> Self {
@@ -174,6 +180,17 @@ impl From<follow::Error> for Halt {
     }
 }
 
+/// What may leave.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Leaves {
+    /// The welcome that is owed, and nothing else.
+    Welcome,
+    /// What the group asks: a member is to be taken out, and no note leaves.
+    Group,
+    /// All that the desk has judged.
+    Judged,
+}
+
 /// How the orders of the desk ended.
 enum Obeyed {
     /// All that waits was judged: it may leave.
@@ -182,6 +199,8 @@ enum Obeyed {
     Held,
     /// The ceiling of one turn came first.
     More,
+    /// Nothing more can be encrypted before a note is seen in the log, or the group changes.
+    Spent,
 }
 
 /// What the owner is told of it. The words are of this program, never of someone else.
@@ -233,20 +252,23 @@ pub struct Keeper<'a> {
     told: Option<Standing>,
     /// How many turns failed since one ended well.
     misses: u32,
+    /// The last turn got no answer.
+    away: bool,
+    /// Where the log was settled when the last turn asked for another one, and how many did.
+    at: Option<Number>,
+    idle: u32,
     /// When to announce or remove.
     due: Option<Instant>,
     /// To let go once the log is read.
     refused: Option<(RequestId, Refused)>,
-    /// A change that others may have read where this device never will.
-    misplaced: Option<RequestId>,
     /// The relay said that the log is closed. The next turn makes sure of it.
     doubts: bool,
-    /// The desk had the last turn send nothing.
-    held: bool,
+    /// Since the start, the relay said whether the log is closed.
+    sure: bool,
+    /// Since when it says that it is.
+    closed: Option<Instant>,
     /// It let a device in that will have no welcome, and may not take it out.
     left: bool,
-    /// Who wrote after a change that this device does not have.
-    ahead: BTreeSet<DeviceId>,
     /// What the owner wants, the oldest first.
     asked: Vec<Asked>,
 }
@@ -261,13 +283,15 @@ impl<'a> Keeper<'a> {
             client: None,
             told: None,
             misses: 0,
+            away: false,
+            at: None,
+            idle: 0,
             due: None,
             refused: None,
-            misplaced: None,
             doubts: false,
-            held: false,
+            sure: false,
+            closed: None,
             left: false,
-            ahead: BTreeSet::new(),
             asked: vec![],
         }
     }
@@ -289,10 +313,23 @@ impl<'a> Keeper<'a> {
     /// Read the log to its end, do what the group asks, then what the desk asks. It never
     /// sleeps. `now` only goes forward.
     pub fn turn(&mut self, t: &impl Transport, desk: &dyn Desk, now: Instant) -> Next {
-        let halt = match self.work(t, desk, now) {
+        let mut done = self.work(t, desk, now);
+        if let Ok(Next::Wait(_)) = done {
+            // Once the turn went to its end: what fails is told in its place.
+            let told = self.standing().and_then(|standing| Ok(self.stand(desk, standing)?));
+            if let Err(why) = told {
+                done = Err(why.into());
+            }
+        }
+        if let Ok(Next::Again) = done
+            && self.is_idle()
+        {
+            done = Err(Halt::Idle);
+        }
+        let halt = match done {
             Ok(next) => {
                 if let Next::Wait(_) = next {
-                    self.misses = 0;
+                    (self.misses, self.idle, self.away) = (0, 0, false);
                 }
                 return next;
             }
@@ -301,14 +338,20 @@ impl<'a> Keeper<'a> {
         if let Halt::Client(Error::Reopen) = halt {
             self.client = None;
         }
+        if !matches!(halt, Halt::Idle) {
+            self.idle = 0;
+        }
         self.misses = self.misses.saturating_add(1);
         let Told(say, may_pass) = self.judge(&halt);
         if !matches!(halt, Halt::Client(Error::Reopen)) {
             self.give_up(&halt, &say);
         }
-        let most = if matches!(say, Say::Away) { AWAY } else { REREAD };
-        let wait = Next::Wait(pause(self.misses - 1, most));
-        if may_pass && self.misses < LASTS {
+        // The relay answers again: what it says first is asked once more before it is told.
+        let first = self.away && may_pass && !matches!(say, Say::Away);
+        self.away = matches!(say, Say::Away);
+        let most = if self.away { AWAY } else { REREAD };
+        let wait = Next::Wait(pause(if first { 0 } else { self.misses - 1 }, most));
+        if may_pass && (first || self.misses < LASTS) {
             return wait;
         }
         let over = matches!(say, Say::Over(_));
@@ -317,8 +360,15 @@ impl<'a> Keeper<'a> {
             Say::Paused(why) => Standing::Paused(self.locate(&halt, why)),
             Say::Over(why) => Standing::Over(why.to_owned()),
         };
+        let removed = matches!(
+            halt,
+            Halt::Client(
+                Error::Group(group::Error::Removed) | Error::Stopped(group::Error::Removed)
+            )
+        );
         // What was not stored is told again by the next turn.
-        let told = self.stand(desk, standing).is_ok();
+        let told =
+            (!removed || self.let_all_go(desk).is_ok()) && self.stand(desk, standing).is_ok();
         if over && told { Next::Stop } else { wait }
     }
 
@@ -326,17 +376,8 @@ impl<'a> Keeper<'a> {
     /// holds back passes with time. A turn then asks it again and does it, once it has read what
     /// is new. Not while the last turn left something undone.
     pub fn is_asked(&mut self, desk: &dyn Desk) -> Result<bool, Error> {
-        let quiet = self.misses == 0 && self.due.is_none();
-        let Some(client) = self.client.as_ref().filter(|_| quiet) else { return Ok(false) };
-        let waiting = client.waiting()?;
-        let ledger = self.follow.ledger();
-        let order = in_room(client, &self.place.log, &ledger, |room| desk.next(room, &waiting))?;
-        Ok(match order {
-            Order::Write(_) | Order::Recall(_) => true,
-            Order::Wait => false,
-            // What it held back may leave now.
-            Order::Nothing => self.held,
-        })
+        let quiet = self.misses == 0 && self.due.is_none() && self.client.is_some();
+        Ok(quiet && desk.has_work(&self.place.log)?)
     }
 
     /// The owner has decided. An error means that nothing changed.
@@ -352,25 +393,32 @@ impl<'a> Keeper<'a> {
         match decision {
             Decision::Forget => client.forget(),
             Decision::Directory(to) => {
-                self.follow.change(t, to).map_err(|why| match why {
-                    follow::Error::Relay(why) => why,
-                    follow::Error::Store(why) => why.into(),
-                    // The relay does not show it.
-                    follow::Error::Less | follow::Error::Damaged => {
-                        group::Error::Directory(Sight::Ahead).into()
-                    }
-                })?;
-                client.change_directory(to)
+                let ledger = self.follow.change(t, to).map_err(of_follow)?;
+                client.change_directory(Snapshot::new(&ledger, to)?)
             }
             Decision::Skip(number) => {
-                let entry = client.oldest()?.filter(|entry| entry.number == number);
-                let entry = entry.ok_or(Error::NotWaiting)?;
-                let here = Chain::resume(client.position()?).read(&entry);
-                let here = here.map_err(|_| Error::NotWaiting)?;
+                // A revocation that counted here goes by another directory: no entry is to blame.
+                Snapshot::new(&ledger, client.directory()?)?;
+                // The owner may answer hours later: what stopped it may be mended.
+                let mut ledger = self.follow.read(t).map_err(of_follow)?;
+                match self.consume(t, desk, &mut ledger) {
+                    Ok(()) | Err(Halt::NoSuchLine | Halt::Client(Error::Stopped(_))) => (),
+                    Err(Halt::Client(why)) => return Err(why),
+                    Err(Halt::Directory(why)) => return Err(of_follow(why)),
+                    Err(_) => return Err(Error::NotWaiting),
+                }
+                let client = self.client.as_mut().ok_or(Error::Reopen)?;
+                if client.position()?.number >= number.into() {
+                    return Ok(());
+                }
+                let look = |g: &Group| (g.policy().policy.clone(), g.roster(&ledger));
+                let (policy, members) = client.group(look)?;
+                let members = members?;
+                let room = Room { log: &self.place.log, policy: &policy, members: &members };
                 // The numbers of the desk have no gap.
-                let came = came(&entry, here, What::Nothing);
-                in_room(client, &self.place.log, &ledger, |room| desk.came(room, came))?;
-                client.skip(number)
+                client.skip_in(number, |entry, here| {
+                    Ok(desk.came(room, came(entry, here, What::Nothing))?)
+                })
             }
         }
     }
@@ -517,6 +565,15 @@ impl<'a> Keeper<'a> {
         }
     }
 
+    /// Whether the last turns all asked for another one at once, and settled nothing.
+    fn is_idle(&mut self) -> bool {
+        let here = self.client.as_ref().and_then(|client| client.position().ok());
+        let here = here.map(|position| position.number);
+        self.idle = if self.at == here { self.idle.saturating_add(1) } else { 1 };
+        self.at = here;
+        self.idle > IDLE
+    }
+
     fn open(&mut self) -> Result<(), Error> {
         if self.client.is_none() {
             let Place { log, root, key } = &self.place;
@@ -536,13 +593,24 @@ impl<'a> Keeper<'a> {
     }
 
     fn work(&mut self, t: &impl Transport, desk: &dyn Desk, now: Instant) -> Result<Next, Halt> {
+        // What this disk holds may say already that it is over, whatever the relay answers.
+        if self.follow.ledger().revoked(&self.machine.id).is_some() {
+            return Err(group::Error::Revoked.into());
+        }
+        self.open()?;
+        let client = self.client.as_ref().ok_or(Error::Reopen)?;
+        if client.has_ended()? {
+            return Err(Halt::Closed);
+        }
+        if !client.group(Group::is_in)? {
+            return Err(group::Error::Removed.into());
+        }
         // First, whatever this turn sends: nothing else tells who was revoked since.
         let mut ledger = self.follow.read(t)?;
         if ledger.revoked(&self.machine.id).is_some() {
             // Another member takes it out. What comes meanwhile is not for it.
             return Err(group::Error::Revoked.into());
         }
-        self.open()?;
         let Self { machine, place: Place { log, .. }, .. } = self;
         let client = self.client.as_mut().ok_or(Error::Reopen)?;
         if let Some(by) = client.let_in_by()? {
@@ -551,17 +619,21 @@ impl<'a> Keeper<'a> {
             in_room(client, log, &ledger, |room| desk.entered(room, &by, at))?;
             client.know_who_let_in()?;
         }
-        // Also after a start: the desk may know already that it is over.
-        let mut closed = self.told.is_none() || self.doubts;
-        // Nothing opens the channel again once the desk was told, so the relay says it twice.
+        // Also after a start: it may have been closed meanwhile.
+        let mut closed = !self.sure || self.doubts || self.closed.is_some();
         for _ in 0..2 {
             closed = closed && is_closed(t, &machine.id, log)?;
         }
-        self.doubts = false;
+        (self.doubts, self.sure) = (false, true);
+        self.closed = closed.then(|| self.closed.unwrap_or(now));
         let progress = self.read(t, desk, &mut ledger)?;
         let client = self.client.as_mut().ok_or(Error::Reopen)?;
+        // Also when it shows less than this device has settled: it lost what others read.
+        if progress == Progress::Behind {
+            return Err(Halt::Behind);
+        }
         if !client.is_at_the_end()? {
-            return if progress == Progress::Behind { Err(Halt::Behind) } else { Ok(Next::Again) };
+            return Ok(Next::Again);
         }
 
         let refused = self.let_go();
@@ -575,12 +647,13 @@ impl<'a> Keeper<'a> {
             // It goes out first, then it is let in again.
             *counted = false;
         }
-        if closed {
-            let client = self.client.as_mut().ok_or(Error::Reopen)?;
-            for request in client.waiting()? {
-                client.abandon(&request)?;
+        if let Some(since) = self.closed {
+            // Nothing opens the channel again once the desk was told that it is over.
+            if now.saturating_duration_since(since) < REREAD {
+                return Err(Halt::Closing);
             }
-            self.give_back(desk)?;
+            self.let_all_go(desk)?;
+            self.client.as_mut().ok_or(Error::Reopen)?.end()?;
             return Err(Halt::Closed);
         }
 
@@ -593,10 +666,10 @@ impl<'a> Keeper<'a> {
         let (line, shut_out) = client.group(look)?;
         // A device that is out has nothing else to say.
         let line = line?;
-        self.stand(desk, self.standing())?;
         let client = self.client.as_mut().ok_or(Error::Reopen)?;
         let (mut wait, mut more) = (REREAD, progress == Progress::More);
-        if line.is_none() && shut_out.is_none() {
+        let judged = line.is_none() && shut_out.is_none();
+        if judged {
             self.due = None;
             if client.waiting_change()?.is_none() {
                 self.left = false;
@@ -610,17 +683,28 @@ impl<'a> Keeper<'a> {
                         Err(other) => return Err(other.into()),
                     }
                 }
-                self.stand(desk, self.standing())?;
                 self.grant(t, snapshot)?;
             }
-            self.held = false;
-            match self.obey(desk, &ledger)? {
+            // It is no word of the desk, and nobody else can make it.
+            if self.send(t, desk, Leaves::Welcome)? {
+                return Ok(Next::Again);
+            }
+            match self.obey(desk)? {
                 Obeyed::Done => (),
                 Obeyed::Held => {
-                    self.held = true;
+                    // A change is not for the desk to hold.
+                    more |= self.send(t, desk, Leaves::Group)?;
                     return Ok(if more { Next::Again } else { Next::Wait(wait) });
                 }
-                Obeyed::More => return Ok(Next::Again),
+                // What waits already may still leave, and make room.
+                Obeyed::Spent => {
+                    let moved = self.send(t, desk, Leaves::Judged)?;
+                    return if moved { Ok(Next::Again) } else { Err(Error::Spent.into()) };
+                }
+                Obeyed::More => {
+                    self.idle = 0;
+                    return Ok(Next::Again);
+                }
             }
         } else if client.waiting_change()?.is_none() {
             let due = *self.due.get_or_insert_with(|| now + chance(TOGETHER));
@@ -634,18 +718,19 @@ impl<'a> Keeper<'a> {
                 }
             }
         }
-        more |= self.send(t, snapshot)?;
+        more |= self.send(t, desk, if judged { Leaves::Judged } else { Leaves::Group })?;
         Ok(if more { Next::Again } else { Next::Wait(wait) })
     }
 
-    fn standing(&self) -> Standing {
-        if self.ahead.len() > 1 {
-            Standing::Paused(MISSED.to_owned())
+    fn standing(&self) -> Result<Standing, Error> {
+        let client = self.client.as_ref().ok_or(Error::Reopen)?;
+        Ok(if client.ahead()?.len() > 1 {
+            Standing::Warns(MISSED.to_owned())
         } else if self.left {
-            Standing::Paused(LEFT.to_owned())
+            Standing::Warns(LEFT.to_owned())
         } else {
             Standing::Follows
-        }
+        })
     }
 
     /// Settle what the relay has, up to its end or to the ceiling of one turn.
@@ -672,27 +757,19 @@ impl<'a> Keeper<'a> {
         ledger: &mut Arc<Ledger>,
     ) -> Result<(), Halt> {
         let client = self.client.as_mut().ok_or(Error::Reopen)?;
-        let (log, ahead, asked) = (&self.place.log, &mut self.ahead, &mut self.asked);
-        let me = &self.machine.id;
+        let (log, me, asked) = (&self.place.log, &self.machine.id, &mut self.asked);
         loop {
             let step = client.consume_in(ledger, |group, here, entry, read| {
                 let came = came(entry, here, what(ledger, entry, &read)?);
                 let members = &group.roster(ledger)?;
                 desk.came(Room { log, policy: &group.policy().policy, members }, came)?;
-                match read {
-                    Read::Worthless(group::Error::LaterEpoch) => {
-                        ahead.insert(entry.device.clone());
-                    }
-                    Read::Control if entry.kind == Kind::Change => {
-                        ahead.clear();
-                        if let Some(oldest) = asked.first_mut()
-                            && entry.device == *me
-                            && oldest.request.as_ref() == Some(&entry.request)
-                        {
-                            oldest.counted = true;
-                        }
-                    }
-                    _ => (),
+                if read == Read::Control
+                    && entry.kind == Kind::Change
+                    && entry.device == *me
+                    && let Some(oldest) = asked.first_mut()
+                    && oldest.request.as_ref() == Some(&entry.request)
+                {
+                    oldest.counted = true;
                 }
                 Ok(())
             });
@@ -715,17 +792,23 @@ impl<'a> Keeper<'a> {
     fn let_go(&mut self) -> Result<(), Halt> {
         let client = self.client.as_mut().ok_or(Error::Reopen)?;
         let Some((request, why)) = self.refused.take() else { return Ok(()) };
+        if let Refused::Code(Code::LogClosed) = why {
+            // When it is closed, all that waits goes back to the desk.
+            client.retry(&request);
+            return Ok(());
+        }
         match (client.withdraw(&request), why) {
             (Err(Error::NotWaiting), _) => return Ok(()),
             // The directory was read further since: it may leave after all.
             (Err(Error::NotRefused), Refused::Outdated) => return Ok(()),
             // The others may read it where this device will never see it.
-            (Err(Error::NotRefused), Refused::Misplaced) => match client.abandon(&request) {
-                Ok(()) => (),
-                // A change stays: its author would be cut off if it counted.
-                Err(Error::NotRefused) => self.misplaced = Some(request),
-                Err(other) => return Err(other.into()),
-            },
+            (Err(Error::NotRefused), Refused::Misplaced) => {
+                match client.abandon(&request, Dropped::Behind) {
+                    // A change stays: its author would be cut off if it counted.
+                    Ok(()) | Err(Error::NotRefused) => (),
+                    Err(other) => return Err(other.into()),
+                }
+            }
             (done, _) => done?,
         }
         match why {
@@ -735,20 +818,37 @@ impl<'a> Keeper<'a> {
         }
     }
 
+    /// Nothing that waits here leaves any more.
+    fn let_all_go(&mut self, desk: &dyn Desk) -> Result<(), Halt> {
+        let client = self.client.as_mut().ok_or(Error::Reopen)?;
+        for request in client.waiting()? {
+            client.abandon(&request, Dropped::Behind)?;
+        }
+        self.give_back(desk)
+    }
+
     /// Tell the desk which notes will not leave. A crash in between tells it twice.
     fn give_back(&mut self, desk: &dyn Desk) -> Result<(), Halt> {
         let client = self.client.as_mut().ok_or(Error::Reopen)?;
-        for request in client.dropped()? {
-            desk.dropped(&self.place.log, &request)?;
+        for (request, why) in client.dropped()? {
+            let why = match why {
+                Dropped::Recalled => room::Dropped::Recalled,
+                Dropped::Behind => room::Dropped::Behind,
+                Dropped::Refused => room::Dropped::Refused,
+            };
+            desk.dropped(&self.place.log, &request, why)?;
             client.know_dropped(&request)?;
         }
         Ok(())
     }
 
     /// Follow the orders of the desk.
-    fn obey(&mut self, desk: &dyn Desk, ledger: &Ledger) -> Result<Obeyed, Halt> {
-        let (id, snapshot) = (identity(self.machine), Snapshot::last(ledger)?);
+    fn obey(&mut self, desk: &dyn Desk) -> Result<Obeyed, Halt> {
+        let id = identity(self.machine);
         for _ in 0..ORDERS {
+            // Another keeper may have read further.
+            let ledger = &*self.follow.ledger();
+            let snapshot = Snapshot::last(ledger)?;
             let log = &self.place.log;
             let client = self.client.as_mut().ok_or(Error::Reopen)?;
             let waiting = client.waiting()?;
@@ -756,8 +856,10 @@ impl<'a> Keeper<'a> {
                 Order::Nothing => return Ok(Obeyed::Done),
                 Order::Wait => return Ok(Obeyed::Held),
                 Order::Recall(request) => {
-                    match client.abandon(&request) {
-                        Err(Error::NotWaiting) => desk.dropped(log, &request)?,
+                    match client.abandon(&request, Dropped::Recalled) {
+                        Err(Error::NotWaiting) => {
+                            desk.dropped(log, &request, room::Dropped::Recalled)?;
+                        }
                         done => done?,
                     }
                     self.give_back(desk)?;
@@ -768,6 +870,9 @@ impl<'a> Keeper<'a> {
                     Err(Error::Pending | Error::Group(group::Error::Pending)) => {
                         return Ok(Obeyed::Done);
                     }
+                    // A member was revoked since this turn began: the next one takes it out.
+                    Err(Error::Group(group::Error::Revoked)) => return Ok(Obeyed::More),
+                    Err(Error::Spent) => return Ok(Obeyed::Spent),
                     Err(other) => return Err(other.into()),
                 },
             }
@@ -775,15 +880,31 @@ impl<'a> Keeper<'a> {
         Ok(Obeyed::More)
     }
 
-    /// Send all that waits. It answers whether the log or the desk has to be asked again.
-    fn send(&mut self, t: &impl Transport, snapshot: Snapshot<'_>) -> Result<bool, Halt> {
+    /// Send what may leave. It answers whether the log or the desk has to be asked again.
+    fn send(&mut self, t: &impl Transport, desk: &dyn Desk, what: Leaves) -> Result<bool, Halt> {
         let client = self.client.as_mut().ok_or(Error::Reopen)?;
         let (mut moved, mut asked) = (false, false);
         loop {
-            let refused = match client.flush_one(snapshot, t) {
+            let ledger = self.follow.ledger();
+            let snapshot = Snapshot::last(&ledger)?;
+            let notes = client.waiting()?;
+            // The relay takes its time to answer: meanwhile another keeper may read who is revoked,
+            // and the desk may hear a stop.
+            let may_leave = |request: &RequestId| {
+                let same = self.follow.ledger().position() == ledger.position();
+                let is_note = notes.contains(request);
+                Ok::<_, Error>(same && (!is_note || desk.may_leave(&self.place.log, request)?))
+            };
+            let of = |kind: Kind| match what {
+                Leaves::Welcome => kind == Kind::Welcome,
+                Leaves::Group => kind != Kind::Note,
+                Leaves::Judged => true,
+            };
+            let refused = match client.flush(snapshot, t, of, may_leave) {
                 Ok(None) => return Ok(moved),
                 Ok(Some(_)) => {
-                    (moved, asked) = (true, false);
+                    // The next turn has something to settle.
+                    (moved, asked, self.idle) = (true, false, 0);
                     continue;
                 }
                 // The next turn gives it back, before anything newer is queued.
@@ -793,8 +914,10 @@ impl<'a> Keeper<'a> {
                     continue;
                 }
                 // A member is still to be taken out, and the notes wait for it.
-                Err(Error::Group(group::Error::Revoked)) => return Ok(moved),
-                Err(Error::Pending) => return Ok(true),
+                Err(Error::Group(group::Error::Revoked)) => {
+                    return Ok(moved || what == Leaves::Judged);
+                }
+                Err(Error::Pending | Error::Held) => return Ok(true),
                 Err(Error::Refused(why)) if why.error_code == Code::StaleNote => return Ok(true),
                 Err(Error::Declined(request, code)) => {
                     self.doubts |= code == Code::LogClosed;
@@ -805,9 +928,7 @@ impl<'a> Keeper<'a> {
                     self.refused = Some((request, Refused::Misplaced));
                     return Ok(true);
                 }
-                Err(Error::OtherDirectory(request))
-                    if self.misplaced.as_ref() == Some(&request) =>
-                {
+                Err(Error::OtherDirectory(request)) if client.is_misplaced(&request)? => {
                     return Err(Halt::Astray);
                 }
                 Err(Error::OtherDirectory(request) | Error::Unwelcome(request)) => {
@@ -846,7 +967,11 @@ impl<'a> Keeper<'a> {
             Halt::Astray => now(Paused(
                 "a change of this device may count for the others: it has to come back as a new one",
             )),
+            Halt::Closing => {
+                now(Paused("the relay says that this channel is closed: nothing leaves"))
+            }
             Halt::Closed => now(Over("this channel was closed: nobody can write there any more")),
+            Halt::Idle => later(Paused("turn after turn, nothing goes on here")),
             Halt::Misplaced => {
                 now(Paused("the relay gave an entry a number that had already served"))
             }
@@ -856,25 +981,66 @@ impl<'a> Keeper<'a> {
     /// What the owner has to compare: the entry that stops this device, or the two directories.
     fn locate(&self, halt: &Halt, why: &str) -> String {
         let mut why = why.to_owned();
+        let (ledger, Some(client)) = (self.follow.ledger(), self.client.as_ref()) else {
+            return why;
+        };
+        let stops = matches!(halt, Halt::Client(Error::Stopped(_)) | Halt::NoSuchLine);
+        let entry = if stops { client.oldest().ok().flatten() } else { None };
+        let kept = client.directory().ok();
+        // Then no entry is to blame, and none is to be passed.
+        let elsewhere = kept.filter(|kept| ledger.sight(*kept) != Sight::There);
         if let Halt::Client(Error::Group(e) | Error::Stopped(e)) = halt
             && let group::Error::OlderDirectory | group::Error::Directory(Sight::Another { .. }) = e
-            && let Some(Ok(kept)) = self.client.as_ref().map(Client::directory)
         {
-            let mine = self.follow.ledger().position();
-            let (n, digest, m, other) = (mine.number.get(), mine.digest, kept.number, kept.digest);
-            why = format!(
-                "{why}. This device read line {n}, {digest}. The channel goes by line {}, {other}",
-                m.get()
-            );
-        }
-        let stops = matches!(halt, Halt::Client(Error::Stopped(_)) | Halt::NoSuchLine);
-        let client = self.client.as_ref().filter(|_| stops);
-        match client.and_then(|client| client.oldest().ok().flatten()) {
-            Some(entry) => {
-                let device = &entry.device.as_str()[..8];
-                format!("{why} (entry {}, of the device {device})", entry.number.get())
+            let cited = entry.as_ref().and_then(|entry| client.group(|g| g.cited(entry)).ok()?);
+            let (mine, other) = (ledger.position(), elsewhere.or(cited).or(kept));
+            why = format!("{why}. This device read line {}, {}", mine.number.get(), mine.digest);
+            if let Some(Point { number, digest }) = other {
+                let whose = if elsewhere.is_some() { "The channel goes" } else { "The entry goes" };
+                why = format!("{why}. {whose} by line {}, {digest}", number.get());
             }
-            None => why,
+        }
+        if let Some(entry) = entry.filter(|_| elsewhere.is_none()) {
+            let (n, by) = (entry.number.get(), &entry.device.as_str()[..8]);
+            let (what, risk) = at_risk(entry.kind);
+            why = format!("{why} (entry {n}, {what} of the device {by}). To go past it: {risk}");
+        }
+        let shut_in = |g: &Group| {
+            Snapshot::last(&ledger)
+                .is_ok_and(|at| g.check_members(at) == Err(group::Error::Revoked))
+        };
+        if client.group(shut_in).unwrap_or(false) {
+            why = format!("{why}. A revoked device is still in this channel, and no note leaves");
+        }
+        why
+    }
+}
+
+/// What an entry is, and what its reader loses by going past it.
+fn at_risk(kind: Kind) -> (&'static str, &'static str) {
+    match kind {
+        Kind::Note => ("a note", "this device never reads it"),
+        Kind::Change => {
+            ("a change of the group", "if it counts for the others, this device is cut off")
+        }
+        Kind::Revocation => (
+            "a revocation",
+            "a device that the others shut out may read what this one writes from then on",
+        ),
+        Kind::Welcome => ("a welcome", "nothing is lost here"),
+        Kind::Join => ("a request to come in", "nobody here sees that this device asks"),
+        Kind::Checkpoint => ("a checkpoint", "nothing is lost here"),
+        Kind::Statement => ("a line of the directory", "nothing is lost here"),
+    }
+}
+
+fn of_follow(why: follow::Error) -> Error {
+    match why {
+        follow::Error::Relay(why) => why,
+        follow::Error::Store(why) => why.into(),
+        // The relay does not show it.
+        follow::Error::Less | follow::Error::Damaged => {
+            group::Error::Directory(Sight::Ahead).into()
         }
     }
 }
@@ -920,9 +1086,14 @@ fn of_client(e: &Error) -> Told {
         | Error::Misplaced(_)
         | Error::OtherDirectory(_)
         | Error::Unwelcome(_)
+        | Error::Held
         | Error::Pending
         | Error::NotTaken(_)
         | Error::TooLarge => later(Paused(LOST)),
+        Error::Spent => now(Paused(
+            "the relay refused too many texts in a row: the others could not read the next ones \
+             before the group changes",
+        )),
     }
 }
 

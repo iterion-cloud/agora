@@ -108,6 +108,80 @@
         }
       }
     },
+    "nodejs-slim@26.15.1": {
+      "last_modified": "2026-12-29T14:48:51Z",
+      "resolved": "github:NixOS/nixpkgs/6c59ec34264d197018d9025e28ee7dbfca99c74b#nodejs-slim",
+      "source": "devbox-search",
+      "version": "26.15.1",
+      "systems": {
+        "aarch64-darwin": {
+          "outputs": [
+            {
+              "name": "out",
+              "path": "/nix/store/56n0rwdaf0g81pvzrjz45d7j5hfrx5y8-nodejs-slim-26.15.1",
+              "default": true
+            },
+            {
+              "name": "dev",
+              "path": "/nix/store/zihwn8x6qw37nhclyhr43n0d4vybdir8-nodejs-slim-26.15.1-dev"
+            },
+            {
+              "name": "libv8",
+              "path": "/nix/store/ynn3as1fwr9bbvm45kifrx3h3d0a7zqr-nodejs-slim-26.15.1-libv8"
+            },
+            {
+              "name": "npm",
+              "path": "/nix/store/rnly8ycj1mnldqf6swg0mrakicvqkkjr-nodejs-slim-26.15.1-npm"
+            }
+          ],
+          "store_path": "/nix/store/56n0rwdaf0g81pvzrjz45d7j5hfrx5y8-nodejs-slim-26.15.1"
+        },
+        "aarch64-linux": {
+          "outputs": [
+            {
+              "name": "out",
+              "path": "/nix/store/ayz1zzakw3pjdm22qx0fcwi3c1bxjzk4-nodejs-slim-26.15.1",
+              "default": true
+            },
+            {
+              "name": "dev",
+              "path": "/nix/store/szjc7y4kvx291v6nig20ry6fxq8sl6xv-nodejs-slim-26.15.1-dev"
+            },
+            {
+              "name": "libv8",
+              "path": "/nix/store/5g17h1kq2cd5kirn7fb4hlh605s39kfk-nodejs-slim-26.15.1-libv8"
+            },
+            {
+              "name": "npm",
+              "path": "/nix/store/w8dnblacjj6pby2fw7js1z6hccmh0v2v-nodejs-slim-26.15.1-npm"
+            }
+          ],
+          "store_path": "/nix/store/ayz1zzakw3pjdm22qx0fcwi3c1bxjzk4-nodejs-slim-26.15.1"
+        },
+        "x86_64-linux": {
+          "outputs": [
+            {
+              "name": "out",
+              "path": "/nix/store/q2wgv6lhpi150dfx867gvjcb2fzqrmi5-nodejs-slim-26.15.1",
+              "default": true
+            },
+            {
+              "name": "dev",
+              "path": "/nix/store/x8myifhxl7i78axr1fw66ak8n7iyhlj0-nodejs-slim-26.15.1-dev"
+            },
+            {
+              "name": "libv8",
+              "path": "/nix/store/szj9kvxs9cgswy6gza49wy2a5afzalwv-nodejs-slim-26.15.1-libv8"
+            },
+            {
+              "name": "npm",
+              "path": "/nix/store/hhzhncar634jfmf4fzc7q3p16mkgjlka-nodejs-slim-26.15.1-npm"
+            }
+          ],
+          "store_path": "/nix/store/q2wgv6lhpi150dfx867gvjcb2fzqrmi5-nodejs-slim-26.15.1"
+        }
+      }
+    },
     "python@3.15.2": {
       "last_modified": "2026-12-17T07:46:21Z",
       "resolved": "github:NixOS/nixpkgs/1e69be93f90631933f1b6cb823bc985c152d2575#python315",
