@@ -179,7 +179,7 @@ An error of `consume` changes nothing. The entry stays the oldest one, and nothi
 
 **`skip` goes past an entry without judging it, and `skip_in` lets you write that down in the same transaction. Leave it to the owner, who has to know what the entry is**: it is final, and a change or a revocation that counts for the others cuts this device off. `oldest` gives the entry to show them, with its number, kind and author. The relay must have given it twice: `skip` answers `NotWaiting` otherwise. An entry that the log does not have is for `forget`, never for `skip`. A change of this very device that is skipped is let go.
 
-`pull` can also answer `BadPage`: the page contradicts itself, and nothing of it was kept. Ask again, and tell the owner if it lasts. `Emptied` means that an entry that this device needed has passed its retention. Ask once more. If the answer stays the same, come back as a new device.
+`pull` can also answer `BadPage`: the page contradicts itself, and nothing of it was kept. Ask again, and tell the owner if it lasts. `Emptied` means that an entry that this device needed has passed its retention. Ask once more. If the answer stays the same, a member has to remove this device and invite it again: it then comes in with another store.
 
 ## When the directory is not the same any more
 

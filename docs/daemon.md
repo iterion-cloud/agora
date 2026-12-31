@@ -148,17 +148,20 @@ badly. The rest is told at once.
 | `Standing` | When |
 |---|---|
 | `Follows` | The log is read to its end |
-| `Away` | No answer, a relay that stops, or a ceiling of its rate |
 | `Warns` | The same, and its owner has to know something. Notes still leave |
+| `Away` | No answer, a relay that stops, or a ceiling of its rate |
 | `Paused` | Nothing leaves before the owner or the relay does something: the words say what stops this device |
 | `Over` | This device was removed or revoked, or the channel is closed. The keeper ends |
 
 - **`Over` is the last word on a channel**, and only `entered` opens it again. So a keeper says it once
   it is sure. When the relay says that a log is closed, the channel is `Paused`, and over once the relay
-  still says so 5 minutes later. If it opens the log again before that, the channel goes on. A log that this account no
-  longer sees is `Paused`. **What was over is on the disk**: after a start, a keeper says it first,
-  whatever the relay answers. The notes that waited are given back before, but not to a device that was
-  revoked: it reads nothing more, and one of them may have left.
+  still says so 5 minutes later. If it opens the log again before that, the channel goes on. A log that
+  this account no longer sees is `Paused`. **What was over is on the disk**: after a start, a keeper says
+  it first, whatever the relay answers. The notes that waited are given back before, but not to a device
+  that was revoked: it reads nothing more, and one of them may have left.
+- **A store that serves no more ends its keeper too**, once the owner was told: it does not open, or what
+  it had still to read passed its retention. An administrator takes this device out and invites it again:
+  it comes back in another store.
 - **These words are those of the program.** Neither the text of a refusal nor a name goes in them. They
   say it when a revoked device is still in the channel: no note leaves until it is out.
 - **A relay that says one thing, then another, is left alone too**: after four turns in a row that ask
@@ -169,19 +172,21 @@ badly. The rest is told at once.
   log is closed, and of the log that it is open, the same note leaves again.
 - **The relay chooses how long each answer takes.** So right before each note leaves, the keeper looks at
   the directory that the process holds, and asks `Desk::may_leave`: a revocation that another keeper has
-  read, or a stop, holds all that has not left.
+  read, a line that the relay spoke of and nobody has read yet, or a stop, holds all that has not left.
 - **`Keeper::decide` does what only the owner decides**: `Forget` what the relay announced and does not
   show, `Skip` an entry, or go by the `Directory` that they approved. See
   [the client](client.md#reading). **The words say what the entry is, and what is lost by going past it.**
   It is judged once more first: when what stopped it is mended, it is read and not passed.
 - **When two directories exist, or the relay shows less of it, a channel goes on being read and nothing
-  leaves.** The words give the line and the digest of both: the one that this device read, and the one that
-  the channel, or the entry that stops it, goes by. When a revocation that counted here goes by the other
-  one, reading stops too, and no entry is to be passed for that. The owner compares them with the holder of
-  the organisation's key and gives the right point. The daemon then reads the directory again from its
-  first line, unless the one it has goes by that point, and changes nothing when the relay does not show
-  it. Every channel shares the new one, and each asks for its own decision. What was written under the
-  other one is given back to the desk.
+  leaves.** The words give the line and the digest of both: the one that this device read, and the one
+  that the channel, or the entry that stops it, goes by, or else the one where the pages of the relay end.
+  When a revocation that counted here goes by the other one, reading stops too, and no entry is to be
+  passed for that. The owner compares them with the holder of the organisation's key and gives the right
+  point. The daemon then reads the directory again from its first line, unless the one it has goes by that
+  point and the relay shows all of it, and changes nothing when the relay does not show it. **To approve a
+  shorter directory forgets what only the longer one held**: a device that was revoked there alone can
+  read again. Every channel shares the new one, and each asks for its own decision. What was written under
+  the other one is given back to the desk.
 - A note given back to the desk may still come: the desk then hears `Sent`. Once, a member may have
   read it and this device never will: when the relay put it twice where this device had already read.
   The [message identifier](message.md) tells readers that it is the same one.

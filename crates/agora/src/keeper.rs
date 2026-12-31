@@ -55,7 +55,8 @@ pub enum Next {
     Again,
     /// Another turn when something is new, here or at the relay, and after that long anyway.
     Wait(Duration),
-    /// The channel is over for this device, and the desk knows it. No turn brings it back.
+    /// The channel is over for this device, or its store serves no more, and the desk knows it. No
+    /// turn brings it back: only another invitation does, in another store.
     Stop,
 }
 
@@ -282,7 +283,12 @@ impl<'a> Keeper<'a> {
         if may_pass && (first || self.misses < LASTS) {
             return wait;
         }
-        let over = matches!(say, Say::Over(_));
+        // The second store of a channel takes the place of one that serves no more.
+        let ends = matches!(say, Say::Over(_))
+            || matches!(
+                halt,
+                Halt::Client(Error::Authentication | Error::StorageFormat | Error::Emptied(_))
+            );
         let standing = match say {
             Say::Away => Standing::Away,
             Say::Paused(why) => Standing::Paused(self.locate(&halt, why)),
@@ -297,7 +303,7 @@ impl<'a> Keeper<'a> {
         // What was not stored is told again by the next turn.
         let told =
             (!removed || self.let_all_go(desk).is_ok()) && self.stand(desk, standing).is_ok();
-        if over && told { Next::Stop } else { wait }
+        if ends && told { Next::Stop } else { wait }
     }
 
     /// Once a minute between two turns, whether the desk has something for this channel: what it
@@ -416,8 +422,12 @@ impl<'a> Keeper<'a> {
         if !client.group(Group::is_in)? {
             return Err(group::Error::Removed.into());
         }
-        // First, whatever this turn sends: nothing else tells who was revoked since.
-        let mut ledger = self.follow.read(t)?;
+        // First, whatever this turn sends: nothing else tells who was revoked since. When the
+        // relay shows less of it, the channel is read on by the one that is held, which knows of
+        // more revocations, and nothing leaves.
+        let read = self.follow.read(t);
+        let less = matches!(read, Err(follow::Error::Less));
+        let mut ledger = if less { self.follow.ledger() } else { read? };
         if ledger.revoked(&self.machine.id).is_some() {
             // Another member takes it out. What comes meanwhile is not for it.
             return Err(group::Error::Revoked.into());
@@ -459,6 +469,9 @@ impl<'a> Keeper<'a> {
             self.let_all_go(desk)?;
             self.client.as_mut().ok_or(Error::Reopen)?.end()?;
             return Err(Halt::Closed);
+        }
+        if less {
+            return Err(follow::Error::Less.into());
         }
 
         let (id, snapshot) = (identity(self.machine), Snapshot::last(&ledger)?);
@@ -684,7 +697,8 @@ impl<'a> Keeper<'a> {
             // The relay takes its time to answer: meanwhile another keeper may read who is revoked,
             // and the desk may hear a stop.
             let may_leave = |request: &RequestId| {
-                let same = self.follow.ledger().position() == ledger.position();
+                let same =
+                    self.follow.ledger().position() == ledger.position() && !self.follow.goes_on();
                 let is_note = notes.contains(request);
                 Ok::<_, Error>(same && (!is_note || desk.may_leave(&self.place.log, request)?))
             };
@@ -774,6 +788,9 @@ impl<'a> Keeper<'a> {
     /// What the owner has to compare: the entry that stops this device, or the two directories.
     fn locate(&self, halt: &Halt, why: &str) -> String {
         let mut why = why.to_owned();
+        if let Halt::Directory(follow::Error::Less) = halt {
+            why = format!("{why}. {}", self.follow.ends());
+        }
         let (ledger, Some(client)) = (self.follow.ledger(), self.client.as_ref()) else {
             return why;
         };
@@ -865,7 +882,8 @@ fn of_client(e: &Error) -> Told {
             later(Paused("the relay does not answer as a relay does"))
         }
         Error::Emptied(_) => later(Paused(
-            "the relay dropped an entry that this device needed: it has to come back as a new one",
+            "the relay dropped an entry that this device needed: it has to be removed there, and \
+             invited again",
         )),
         Error::WrongDevice => now(Paused("the token is the one of another device")),
         Error::Version(_) => {

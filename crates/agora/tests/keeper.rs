@@ -19,7 +19,7 @@ use agora_contract::{
     frame::Point,
     ids::{DeviceId, LogId, RequestId},
     policy::Writers,
-    relay::{Kind, Page, Position, Slot},
+    relay::{Entry, Kind, Page, Position, Slot},
 };
 use agora_core::{directory::By, group::Snapshot};
 use bench::{BEHIND, Death, HOSTILE, Heard, Home, Player, State, TestDesk, Way, homes, inside};
@@ -752,6 +752,47 @@ fn a_directory_that_goes_back_stops_the_writing_and_not_the_reading() {
     assert!(follows(&bob) && bob.desk.book().is_done());
 }
 
+/// The relay lied to Bob once, twice alike: it showed one line too many.
+#[test]
+fn a_directory_that_went_too_far_serves_to_read_until_its_owner_decides() {
+    let crowd = Crowd::new();
+    let [a, b] = homes(&crowd);
+    let (mut alice, mut bob) = (inside(&crowd.g, &a), inside(&crowd.g, &b));
+    alice.settle();
+    let right = tip(&bob);
+    let longer = |page: &mut Page| {
+        if let Some(Slot::Entry(entry)) = page.entries.last() {
+            let number = common::at(entry.number.get() + 1);
+            page.entries.push(Slot::Entry(Entry { number, ..entry.clone() }));
+            page.last = number.into();
+        }
+    };
+    *bob.way.pages.borrow_mut() = Some((crowd.g.log.clone(), Box::new(longer)));
+    bob.settle();
+    bob.way.heal();
+    let mine = Grown::point(&bob.home.follow.ledger());
+    assert_eq!(mine.number.get(), right.number.get() + 1);
+    alice.desk.say("yours");
+    alice.settle();
+    bob.desk.say("mine");
+    let posts = bob.way.posts();
+    for _ in 0..4 {
+        assert!(matches!(bob.settle(), Next::Wait(_)));
+    }
+    assert_eq!(bob.desk.book().notes(), ["yours"]);
+    assert_eq!(bob.way.posts(), posts);
+    // The owner compares both ends with the holder of the key.
+    let said = bob.why();
+    for Point { number, digest } in [mine, right] {
+        assert!(said.contains(&format!("line {}, {digest}", number.get())), "{said}");
+    }
+    decide(&mut bob, Decision::Directory(right)).unwrap();
+    bob.settle();
+    assert!(follows(&bob) && bob.desk.book().is_done());
+    alice.settle();
+    assert_eq!(alice.desk.book().notes(), ["mine"]);
+}
+
 /// Its change may have counted for the others, and it can no longer send it again.
 #[test]
 fn a_change_that_nobody_can_place_sends_its_author_back() {
@@ -988,10 +1029,10 @@ fn a_store_that_does_not_open_is_told() {
     let mut place = b.place.clone();
     place.key = [7; 32];
     bob.keeper = Some(Keeper::new(&b.machine, &b.follow, place));
-    bob.settle();
+    assert_eq!(bob.settle(), Next::Stop);
     assert_eq!(bob.why(), "the store of this channel does not open with the key of this device");
     // What the desk does not store is asked again, and nothing is lost.
-    bob.restart();
+    bob.start();
     bob.desk.say("one");
     *bob.desk.dies.lock().unwrap() = Some(Death { calls: 9, done: false });
     for _ in 0..12 {
@@ -1116,10 +1157,12 @@ fn a_stop_holds_the_notes_that_have_not_left() {
     assert!(desk.book().is_done());
 }
 
-/// The keepers of a process share the directory, and another one reads that Bob is revoked.
+/// The keepers of a process share the directory. Another one reads that Bob is revoked, or the
+/// relay says that there is one more line.
 #[test]
 fn a_revocation_read_meanwhile_holds_what_is_not_sent() {
-    for when in ["the log is read", "the second note leaves"] {
+    let second = "the second note leaves";
+    for (when, is_read) in [("the log is read", true), (second, true), (second, false)] {
         let crowd = Crowd::new();
         let [a, b] = homes(&crowd);
         let desk = TestDesk::default();
@@ -1140,7 +1183,12 @@ fn a_revocation_read_meanwhile_holds_what_is_not_sent() {
             };
             if now && !told.replace(true) {
                 revoke(&crowd.g, &b.machine.id);
-                a.follow.read(&other).unwrap();
+                if is_read {
+                    a.follow.read(&other).unwrap();
+                } else {
+                    let last = a.follow.ledger().position().number.get() + 1;
+                    a.follow.told().hear(last.try_into().unwrap());
+                }
             }
             if writes {
                 posts.set(posts.get() + 1);

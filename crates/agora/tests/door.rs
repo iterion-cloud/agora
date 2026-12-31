@@ -391,6 +391,38 @@ fn a_vault_without_the_key_of_the_arrivals_leaves_the_channels() {
     });
 }
 
+/// The retention took what it had still to read, or its store does not open any more.
+#[test]
+fn another_invitation_opens_a_channel_whose_store_serves_no_more() {
+    for damaged in [false, true] {
+        let crowd = Arc::new(Crowd::new());
+        let [a, _b] = homes(&crowd);
+        let (log, mut alice) = (&a.place.log, inside(&crowd.g, &a));
+        let state = tempfile::tempdir().unwrap();
+        let agent = let_in(&crowd, state.path(), &mut alice);
+        let (me, place) = (&agent.setup.device, channel(&agent, log));
+        alice.desk.say("while you were off");
+        alice.settle();
+        if damaged {
+            fs::write(place.join("1/state"), b"damaged").unwrap();
+        } else {
+            let last = last(&crowd, log);
+            emptied(&agent, log, move |number| number <= last);
+        }
+        agent.run(|control| {
+            agent.until("it says so", Book::is_paused);
+            remove(&mut alice, me);
+            invite(&mut alice, me);
+            until("it is in again", || {
+                control.news(log);
+                agent.desk.book().follows()
+            });
+        });
+        assert_eq!(agent.desk.book().entered.len(), 2, "{damaged}");
+        assert!(place.join("2/state").exists());
+    }
+}
+
 /// The door reads the logs one after the other, in the order of the list.
 #[test]
 fn a_log_that_is_never_the_same_does_not_hold_the_others() {
