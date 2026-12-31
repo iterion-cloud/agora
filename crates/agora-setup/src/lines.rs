@@ -138,8 +138,10 @@ fn read<T: DeserializeOwned + Serialize>(name: &str, text: &str) -> Result<T, Mi
     let places = text.split(name).skip(1).filter_map(|after| after.split("agora").next());
     let mut places: Vec<_> =
         places.map(|place| place.trim_end_matches(|c: char| !c.is_alphanumeric())).collect();
-    if places.iter().any(|place| place.starts_with(VERSION)) {
-        places.retain(|place| place.starts_with(VERSION));
+    // A line of any version begins with its number.
+    let numbered = |place: &&str| place.starts_with(|c: char| c.is_ascii_digit());
+    if places.iter().any(numbered) {
+        places.retain(numbered);
         places.dedup();
         // Good or not, one of them may come from someone else, and nobody tells which one is meant.
         if places.len() > 1 {

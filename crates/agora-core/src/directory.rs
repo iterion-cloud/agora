@@ -206,6 +206,11 @@ impl Ledger {
         self.directory.person(id)
     }
 
+    /// The devices of a person and the machines of their agents, revoked or not.
+    pub fn devices(&self, of: &PersonId) -> impl Iterator<Item = (&DeviceId, &Device)> {
+        self.directory.devices(of)
+    }
+
     /// The devices that stopped counting with this line of the directory.
     pub fn revoked_by(&self, line: EntryNumber) -> impl Iterator<Item = &DeviceId> {
         self.directory.revoked_by(line)
@@ -463,5 +468,13 @@ impl Ledger {
     pub fn again<P: OpenMlsRand>(&self, p: &P, line: &Payload) -> Result<Append, Error> {
         let request = ids::request(p).map_err(Error::Drawn)?;
         Ok(Append { request, kind: Kind::Statement, cites: self.position(), payload: line.clone() })
+    }
+
+    /// A line that counts for nothing. Its request is drawn at random, and each digest goes by all
+    /// that came before: once it is there, no line that someone prepared in advance can have the
+    /// digest that they foretold.
+    pub fn blank<P: OpenMlsRand>(&self, p: &P) -> Result<Append, Error> {
+        // Too short for a list of fields, in any version of the format.
+        self.again(p, &vec![0].try_into().expect("one byte is a payload"))
     }
 }

@@ -185,6 +185,8 @@ fn of_vault(why: &agora_vault::Error) -> Words {
                 .to_owned()
         }
         Error::EmptyPassphrase => "la phrase est vide".to_owned(),
+        Error::Key => "une clé est trop longue, ou vient deux fois".to_owned(),
+        Error::Damaged => "le fichier est altéré avant sa fin".to_owned(),
         Error::TooLarge => "le coffre serait trop grand".to_owned(),
         Error::Random => "le générateur aléatoire du système a échoué".to_owned(),
         Error::Encryption => "le chiffrement a échoué".to_owned(),

@@ -142,10 +142,11 @@ counted: rule 5 makes this cover every device shut out before.
    A newcomer has not read those revocations, and would judge without them.
 6. MLS accepts it for the current epoch, and something can be encrypted to each key of the tree
    that it leaves: those of the members, and those above them, which its author draws. A key has
-   1,568 bytes, and each of its coefficients is under 3,329. **None is there twice.** Otherwise nobody could change the group any more, or nobody could come in, and
-   MLS alone does not say so to every member. The lifetime of the key of a device it adds is
-   judged **at the time of the entry**, never at the clock of the reader, and its author judges it
-   too. A member keeps its key past that lifetime.
+   1,568 bytes, and each of its coefficients is under 3,329. **None is there twice.** Otherwise
+   nobody could change the group any more, or nobody could come in, and MLS alone does not say
+   so to every member. The lifetime of the key of a device it adds is judged **at the time of
+   the entry**, never at the clock of the reader, and its author judges it too. A member keeps
+   its key past that lifetime.
 
 **A change that counts and that this device cannot open** has cut it off: its author made it
 so, or the device lost its state. The device stops sending, says so with the author's name,
@@ -183,7 +184,8 @@ in line see who waits, and one of them lets it in if [the policy](policy.md) all
 first entry is a `join` whose payload starts with `{`, where the one of a frame starts with a length.
 A client posts nothing there, neither a `join` nor anything else, and shows no channel for it. Both
 signs are needed: anyone can write first in a log that is open to the organisation. **A log without
-any entry is neither yet**: wait for its first one.
+any entry is neither yet**: wait for its first one. **Whoever opens a channel writes its first entry
+before giving anyone access**: otherwise a member who writes first can make it look like a deposit.
 
 ## Coming in
 

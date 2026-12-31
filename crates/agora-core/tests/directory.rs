@@ -574,6 +574,19 @@ fn a_point_of_the_directory_is_there_ahead_or_another() {
     );
 }
 
+/// The one that a device posts to know where the directory goes: see `docs/client.md`.
+#[test]
+fn a_blank_line_counts_for_nothing_and_nobody_foretells_it() {
+    let mut g = Grown::new();
+    let (lines, end) = (g.ledger.checkpoint(), g.ledger.position().number.get());
+    let [one, other] = [(); 2].map(|()| g.ledger.blank(&AwsLc).expect("an entry"));
+    assert_ne!(one.request, other.request);
+    // Any device may post it, a machine too.
+    let entry = g.world.post(&g.machine.id, &g.log, &one).expect("the relay takes it");
+    assert_eq!(g.ledger.read(&entry, &AwsLc), Err(Error::Line(Rejected::Framing)));
+    assert_eq!((g.ledger.checkpoint(), g.ledger.position().number.get()), (lines, end + 1));
+}
+
 #[test]
 fn an_entry_out_of_order_moves_nothing() {
     let mut g = Grown::new();
