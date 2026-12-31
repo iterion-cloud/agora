@@ -364,12 +364,34 @@ fn every_reason_to_refuse_a_line_is_met_with_real_keys() {
         &admin.id,
     );
     assert!(!after.settled(), "nobody is let in until a checkpoint counts");
-    // The device in charge signs the line, and another device posts it.
-    let signed = after
+    // Nothing new is signed, even for the device in charge.
+    let line = after.enrol(&AwsLc, &admin.id, &organisation, &newcomer_person, &newcomer, &code());
+    assert_eq!(line.err(), Some(Error::Line(Rejected::Early)));
+    let line = after.revoke(
+        &AwsLc,
+        &admin.id,
+        By::Organisation(&organisation),
+        Target::Device(g.member.id.clone()),
+    );
+    assert_eq!(line.err(), Some(Error::Line(Rejected::Early)));
+    // A line of the earlier directory counts from the device in charge, and from no other.
+    let signed = g
+        .ledger
         .enrol(&AwsLc, &admin.id, &organisation, &newcomer_person, &newcomer, &code())
-        .expect("the restorer may post it")
+        .expect("it counts in the earlier directory")
         .payload;
     let again = after.again(&AwsLc, &signed).expect("an entry");
+    let entry = g.world.post(&admin.id, &log, &again).expect("the relay carries it");
+    assert!(after.clone().read(&entry, &AwsLc).is_ok(), "the restorer may post it");
+    let other = g.world.channel(&admin.id, Audience::Members, std::slice::from_ref(&g.member.id));
+    let log = other.expect("a log");
+    let mut after = Ledger::new(g.organisation.0.key.fingerprint(), log.clone());
+    kept(
+        after.start(&AwsLc, &admin.id, &organisation, vec![admin.id.clone()]),
+        &g.world,
+        &mut after,
+        &admin.id,
+    );
     let entry = g.world.post(&g.member.id, &log, &again).expect("the relay carries it");
     refuse(&mut met, "early", after.read(&entry, &AwsLc), Rejected::Early);
 

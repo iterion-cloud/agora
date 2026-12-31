@@ -369,7 +369,7 @@ MUTANTS = [
     (DIRECTORY, "if self.restorers.is_empty() { fresh(&[*key]) } else { Ok(()) }", "fresh(&[*key])", "directory, restored, and the device that posts is lost"),
     (DIRECTORY, "Statement::Checkpoint { .. } => self.restorers.clear(),", "Statement::Checkpoint { .. } => {}", "directory, restored, then closed"),
     (DIRECTORY, "clone_from(restorers);\n                self.keys.insert(*key);", "clone_from(restorers);", "directory, identifiers and keys that served"),
-    (DIRECTORY, "[own.key, own.authority, *recovery]);\n            }", "[own.key, own.authority]);\n            }", "directory, identifiers and keys that served"),
+    (DIRECTORY, "[own.key, own.authority, recovery]);\n            }", "[own.key, own.authority]);\n            }", "directory, identifiers and keys that served"),
     (DIRECTORY, "self.keys.extend([own.key, own.authority]);", "self.keys.extend([own.key]);", "directory, identifiers and keys that served"),
     (DIRECTORY, "self.keys.extend([own.key, own.authority]);", "self.keys.extend([own.authority]);", "directory, identifiers and keys that served"),
     (DIRECTORY, "                    self.keys.insert(*new);\n", "", "directory, identifiers and keys that served"),
