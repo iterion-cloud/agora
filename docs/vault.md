@@ -1,6 +1,6 @@
 # The vault of a machine
 
-`agora-vault` keeps a few small secrets between two runs of a program: the ML-DSA-87 seed of a device, the 32-byte key of its [local stores](client.md), the token of a relay, the key of an organisation at the person who holds it. It is a library for Linux and macOS. It asks no question and prints nothing. Agora is experimental: keep synthetic data only.
+`agora-vault` keeps a few small secrets between two runs of a program: the ML-DSA-87 seed of a device, the 32-byte key of its [local stores](client.md), the token of a relay, the key of an organisation at the person who holds it. It is a library for Linux and macOS. It asks no question and prints nothing. It also keeps [the pieces of a book](#the-pieces-of-a-book), which are larger and change often. Agora is experimental: keep synthetic data only.
 
 ```rust
 let mut vault = Vault::create(dir, "device dev_…", Key::Keyring)?;
@@ -96,6 +96,57 @@ On Linux the label is `Agora vault` and these 8 digits. On macOS the item is nam
 - **A session bus that accepts and stays silent keeps a thread.** The call ends with `TimedOut`, and the thread stays, with the key it carries and five descriptors, until the bus closes or the program ends. Tell the person after such an answer: a program that tries again without end runs out of descriptors.
 - Copies in memory are wiped where the crate makes them, except the names of the entries. The libraries may leave theirs until the memory is used again: the one that talks to the keyring leaves the key, and Argon2id may leave its output. Allow neither core dumps nor unencrypted swap.
 - An administrator who opens the vault of someone else is not told apart from its owner: only the permissions are checked.
+
+## The pieces of a book
+
+The [daemon](daemon.md) of an agent and the page of an owner each keep a book: messages, drafts, channels. `Pieces` stores it by pieces, so that a change writes only what changed.
+
+```rust
+let book = Pieces::create(dir, "book dev_…", &key)?; // Later: Pieces::open
+book.store(&[("letter/7".into(), Some(bytes)), ("letter/2".into(), None)])?; // `None` erases.
+let pieces = book.load()?;
+```
+
+**The changes of one call are all there, or none is, and they are durable when it answers.** A key is a text of at most 128 bytes, once in a call.
+
+The file is named `pieces`, in a directory of its own with the same rules as a vault. The 32-byte key comes from the caller, who keeps it in the vault: one for each book. `name` says which book it is, and is not stored.
+
+| Bytes | Content |
+|---|---|
+| 40 | `agora.pieces/0 AES-256-GCM HKDF-SHA-384`, then a zero byte |
+| 32 | A random salt, new for each file |
+| The rest | Blocks |
+
+| Bytes of a block | Content |
+|---|---|
+| 4 | How many bytes follow the nonce, big-endian |
+| 8 | The number of the block, from 0, big-endian |
+| 12 | A random nonce |
+| The rest | The changes under AES-256-GCM, with its tag of 16 bytes at the end |
+
+- **Each file has its own key**: HKDF-SHA-384 of the key of the caller, with the salt and the name.
+- **Each block authenticates its length, its number and the 16 bytes before it**, which are the tag of the previous block. None can be moved, repeated, or removed when another follows.
+- **Block 0 holds every piece.** A new file is complete before it takes the place of the old one, as for a vault.
+- **A change adds one block.** When the file would pass twice what its pieces take, plus 1 MiB, the call writes a new file instead. Whoever waits for this call waits longer then: about 0.6 s for 60 MB of pieces, on a CI machine. The memory it needs for a moment is several times the size of the pieces.
+- **Opening writes a new file too.** So a piece that was erased or replaced stays, encrypted, until the next opening or the next new file. Opening needs room on the disk, and a disk that can be written.
+
+**The number of the block and the tag before it do not say how old the file is.** An older copy opens, and so does a file whose last blocks were removed. Put a copy back only when no program has the book open.
+
+| Answer | Meaning |
+|---|---|
+| `Authentication` | The first block does not open: a wrong key or name, or an altered file |
+| `Damaged` | A block does not open and others follow it, or the file changed under the program. Nothing is changed or guessed: put a copy back |
+| `Missing` | No book here. **`open` never begins one**, since a lost book would come back empty without a word |
+| `Reopen` | The disk refused to make a change durable, or to undo a half of it. Every later call answers the same. Drop the value and open it again: the change may be there or not |
+| `Key` | A key is too long, or comes twice. Nothing changed |
+| Any other error of `store` | Nothing changed, as on a full disk. The next call may work. Erasing needs room too |
+
+`torn` tells whether the end of the file could not be read when it opened. That end is dropped. Two things give it:
+
+- **The program or the machine stopped during a `store`.** This is ordinary, and loses nothing that was promised: the call had not answered. A line in the log of the program is enough.
+- The last block was altered later, by a failing disk for instance. Then the last change is lost, and nothing tells this case from the other.
+
+What the file shows without its key: the size of each change since the file was made, how many there were, and the size of the whole.
 
 ## Dependencies
 

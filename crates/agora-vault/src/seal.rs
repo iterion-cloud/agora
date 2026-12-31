@@ -74,6 +74,16 @@ impl Header {
     }
 }
 
+pub fn derive(secret: &Secret, salt: &[u8], what: &[u8]) -> Result<Secret, Error> {
+    let mut key = Secret::default();
+    let wide = AwsLc
+        .hkdf_extract(HashType::Sha2_384, salt, &secret[..])
+        .and_then(|prk| AwsLc.hkdf_expand(HashType::Sha2_384, prk.as_slice(), what, 32))
+        .map_err(|_| Error::Encryption)?;
+    key.copy_from_slice(wide.as_slice());
+    Ok(key)
+}
+
 /// A header and the key of the entries under it.
 pub struct Lid {
     pub header: Header,
@@ -81,14 +91,7 @@ pub struct Lid {
 }
 impl Lid {
     pub fn new(header: Header, secret: &Secret) -> Result<Self, Error> {
-        let mut key = Secret::default();
-        let wide = AwsLc
-            .hkdf_extract(HashType::Sha2_384, &header.id, &secret[..])
-            .and_then(|prk| {
-                AwsLc.hkdf_expand(HashType::Sha2_384, prk.as_slice(), b"agora.vault/0 entries", 32)
-            })
-            .map_err(|_| Error::Encryption)?;
-        key.copy_from_slice(wide.as_slice());
+        let key = derive(secret, &header.id, b"agora.vault/0 entries")?;
         Ok(Self { header, key })
     }
     /// Where the key is in memory.
@@ -147,10 +150,10 @@ fn field<'a>(data: &mut &'a [u8]) -> Result<&'a [u8], Error> {
     let len = number(data)?;
     take(data, len as usize)
 }
-fn number(data: &mut &[u8]) -> Result<u32, Error> {
+pub fn number(data: &mut &[u8]) -> Result<u32, Error> {
     take(data, 4)?.try_into().map(u32::from_be_bytes).map_err(|_| Error::Format)
 }
-fn take<'a>(data: &mut &'a [u8], len: usize) -> Result<&'a [u8], Error> {
+pub fn take<'a>(data: &mut &'a [u8], len: usize) -> Result<&'a [u8], Error> {
     let (head, rest) = data.split_at_checked(len).ok_or(Error::Format)?;
     *data = rest;
     Ok(head)

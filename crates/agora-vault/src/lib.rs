@@ -1,5 +1,5 @@
-//! Where a machine keeps a few small secrets between two runs: one encrypted file in a
-//! private directory. See `docs/vault.md`.
+//! Where a machine keeps a few small secrets between two runs, and the pieces of a book: each
+//! in one encrypted file of a private directory. See `docs/vault.md`.
 #![cfg(unix)]
 use agora_awslc::AwsLc;
 use openmls_traits::random::OpenMlsRand;
@@ -7,12 +7,16 @@ use std::{fmt, path::Path};
 use zeroize::Zeroizing;
 mod dir;
 mod keyring;
+mod pieces;
 mod seal;
 #[cfg(test)]
 mod tests;
 use dir::Dir;
 use keyring::{Keyring, System};
-use seal::{Entries, Header, Lid};
+pub use pieces::Pieces;
+use seal::{Entries, Header, Lid, MAX};
+
+const FILE: &str = "vault";
 
 /// How a vault opens. It is written in its header.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -57,7 +61,7 @@ pub enum Error {
     Busy,
     Exists,
     Missing,
-    /// Not a vault that this version reads.
+    /// Not a file that this version reads.
     Format,
     /// A wrong key, passphrase or name, or an altered file: nothing can tell which.
     Authentication,
@@ -65,11 +69,15 @@ pub enum Error {
     OtherWay(Way),
     EmptyPassphrase,
     TooLarge,
+    /// A change of pieces has a key that is too long, or that comes twice.
+    Key,
+    /// Pieces: something is altered, and later changes follow it.
+    Damaged,
     Random,
     Encryption,
     /// Another directory took the place of the locked one.
     Replaced,
-    /// The last change is in place but may not be durable. Drop the vault and open it again.
+    /// The last change may be in place, and may not be durable. Drop the value and open again.
     Reopen,
     /// No keyring answers in this session.
     KeyringAbsent,
@@ -92,23 +100,25 @@ impl From<std::io::Error> for Error {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
-            Self::Io(e) => return write!(f, "the vault cannot be read or written: {e}"),
+            Self::Io(e) => return write!(f, "the file cannot be read or written: {e}"),
             Self::OtherWay(way) => return write!(f, "this vault opens another way: {way:?}"),
             Self::KeyringRefused(why) => return write!(f, "the system keyring refused: {why}"),
-            Self::OpenToOthers => "other accounts have access to the vault",
-            Self::Busy => "another program holds the vault",
-            Self::Exists => "there is a vault here already",
-            Self::Missing => "there is no vault here",
-            Self::Format => "this is not a vault that this version reads",
+            Self::OpenToOthers => "other accounts have access to this directory or to its file",
+            Self::Busy => "another program holds this directory",
+            Self::Exists => "this directory has its file already",
+            Self::Missing => "this directory does not have its file",
+            Self::Format => "this is not a file that this version reads",
             Self::Authentication => {
-                "wrong key, passphrase or name, or altered vault: nothing can tell which"
+                "wrong key, passphrase or name, or altered file: nothing can tell which"
             }
             Self::EmptyPassphrase => "the passphrase is empty",
-            Self::TooLarge => "the vault would be too large",
+            Self::TooLarge => "the file would be too large",
+            Self::Key => "a key is too long, or comes twice",
+            Self::Damaged => "the file is altered before its end",
             Self::Random => "the random generator of the system failed",
             Self::Encryption => "encryption failed",
-            Self::Replaced => "another directory took the place of the vault",
-            Self::Reopen => "the last change may not be durable: open the vault again",
+            Self::Replaced => "another directory took the place of this one",
+            Self::Reopen => "the last change may not be durable: open the file again",
             Self::KeyringAbsent => "no system keyring answers in this session",
             Self::KeyringLocked => "the system keyring is locked",
             Self::KeyringAsks => {
@@ -152,7 +162,7 @@ impl Vault {
     /// Nothing proves it before the vault opens: remember the way you chose, and refuse
     /// another one.
     pub fn way_of(dir: &Path) -> Result<Way, Error> {
-        Ok(Header::parse(&dir::read(dir)?)?.0.way)
+        Ok(Header::parse(&dir::read(dir, FILE, MAX)?)?.0.way)
     }
     /// Make an empty vault in a private directory of its own. `name` says which vault this
     /// is: another one does not open in its place.
@@ -168,7 +178,7 @@ impl Vault {
         key: Key,
         keyring: &'static dyn Keyring,
     ) -> Result<Self, Error> {
-        let mut dir = Dir::lock(dir)?;
+        let mut dir = Dir::lock(dir, FILE)?;
         if dir.exists()? {
             return Err(Error::Exists);
         }
@@ -182,8 +192,8 @@ impl Vault {
         key: Key,
         keyring: &'static dyn Keyring,
     ) -> Result<Self, Error> {
-        let dir = Dir::lock(dir)?;
-        let (header, _) = Header::parse(&dir.read()?)?;
+        let dir = Dir::lock(dir, FILE)?;
+        let (header, _) = Header::parse(&dir.read(MAX)?)?;
         let secret = match key {
             _ if key.way() != header.way => return Err(Error::OtherWay(header.way)),
             Key::Keyring => kept(keyring, &header)?.ok_or(Error::KeyringWithoutKey)?,
@@ -237,7 +247,7 @@ impl Vault {
         Ok(())
     }
     fn read(&self) -> Result<Entries, Error> {
-        self.lid.open(&self.name, &self.dir.read()?)
+        self.lid.open(&self.name, &self.dir.read(MAX)?)
     }
     fn write(&mut self, entries: &Entries) -> Result<(), Error> {
         self.dir.write_next(&self.lid.seal(&self.name, entries)?)?;

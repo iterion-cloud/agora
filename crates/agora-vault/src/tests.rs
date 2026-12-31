@@ -24,7 +24,7 @@ pub fn cut(here: &str) {
     }
 }
 /// Run this until it reaches the point, and drop what it held, as the end of a process does.
-fn stop_at(point: &'static str, run: impl FnOnce()) {
+pub fn stop_at(point: &'static str, run: impl FnOnce()) {
     STOP.set(Some(point));
     assert!(catch_unwind(AssertUnwindSafe(run)).is_err(), "never reached {point}");
 }
@@ -106,7 +106,7 @@ impl Keyring for Fake {
 }
 
 /// A new private directory of the build tree.
-fn root() -> PathBuf {
+pub fn root() -> PathBuf {
     let name = u128::from_be_bytes(random().unwrap());
     let root = std::env::current_exe().unwrap().with_file_name(format!("vault-{name:032x}"));
     DirBuilder::new().mode(0o700).create(&root).unwrap();
@@ -127,7 +127,7 @@ fn open(root: &Path, key: Key, keyring: &'static Fake) -> Result<Vault, Error> {
 fn seed(vault: &Vault) -> Vec<u8> {
     vault.get("seed").unwrap().unwrap().to_vec()
 }
-fn listed(root: &Path) -> Vec<String> {
+pub fn listed(root: &Path) -> Vec<String> {
     let mut names: Vec<_> = fs::read_dir(root)
         .unwrap()
         .map(|f| f.unwrap().file_name().into_string().unwrap())
@@ -709,7 +709,7 @@ fn only_a_file_of_a_bounded_size_is_read() {
         .and_then(|file| file.set_len(1 << 40))
         .unwrap();
     fs::set_permissions(root.join("vault"), Permissions::from_mode(0o600)).unwrap();
-    assert!(matches!(dir::read(&root), Err(Error::Format)));
+    assert!(matches!(dir::read(&root, FILE, MAX), Err(Error::Format)));
 }
 
 #[test]

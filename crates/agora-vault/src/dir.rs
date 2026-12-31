@@ -1,5 +1,5 @@
 //! One file in a private directory on a local Unix filesystem, with a single writer.
-use crate::{Error, cut, seal::MAX};
+use crate::{Error, cut};
 use std::{
     fs::{self, File, Metadata, OpenOptions, TryLockError},
     io::{ErrorKind, Read, Write},
@@ -9,15 +9,18 @@ use std::{
 
 pub struct Dir {
     root: PathBuf,
+    /// The only file that is ever read.
+    name: &'static str,
     pub lock: File,
     /// The device and inode of the locked directory.
     place: (u64, u64),
-    /// No vault is there yet. One that someone puts back meanwhile keeps its place.
+    /// No file is there yet. One that someone puts back meanwhile keeps its place.
     pub empty: bool,
-    uncertain: bool,
+    /// Set while a change may be half done, or not durable.
+    pub uncertain: bool,
 }
 impl Dir {
-    pub fn lock(root: &Path) -> Result<Self, Error> {
+    pub fn lock(root: &Path, name: &'static str) -> Result<Self, Error> {
         let root = root.canonicalize()?;
         let lock = File::open(&root)?;
         let meta = lock.metadata()?;
@@ -28,25 +31,25 @@ impl Dir {
         // The file may come from a rename that was never made durable.
         lock.sync_all()?;
         let place = (meta.dev(), meta.ino());
-        let dir = Self { root, lock, place, empty: false, uncertain: false };
+        let dir = Self { root, name, lock, place, empty: false, uncertain: false };
         dir.discard()?;
         Ok(dir)
     }
     pub fn exists(&self) -> Result<bool, Error> {
         // A link counts even when its target is missing: something was stored there.
-        match self.root.join("vault").symlink_metadata() {
+        match self.root.join(self.name).symlink_metadata() {
             Ok(_) => Ok(true),
             Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
             Err(e) => Err(e.into()),
         }
     }
-    pub fn read(&self) -> Result<Vec<u8>, Error> {
+    pub fn read(&self, most: usize) -> Result<Vec<u8>, Error> {
         self.check()?;
-        read(&self.root)
+        read(&self.root, self.name, most)
     }
     /// Refuse a directory that was put in the place of the locked one, or opened to others
     /// since.
-    fn check(&self) -> Result<(), Error> {
+    pub fn check(&self) -> Result<(), Error> {
         let found = fs::metadata(&self.root)?;
         if (found.dev(), found.ino()) != self.place {
             return Err(Error::Replaced);
@@ -55,7 +58,7 @@ impl Dir {
         if self.uncertain { Err(Error::Reopen) } else { Ok(()) }
     }
     fn next(&self) -> PathBuf {
-        self.root.join("vault.next")
+        self.root.join(format!("{}.next", self.name))
     }
     /// Remove what an interrupted write left. Nothing ever reads it.
     fn discard(&self) -> Result<(), Error> {
@@ -64,7 +67,7 @@ impl Dir {
             _ => Ok(()),
         }
     }
-    pub fn write_next(&self, bytes: &[u8]) -> Result<(), Error> {
+    pub fn write_next(&self, bytes: &[u8]) -> Result<File, Error> {
         self.check()?;
         self.discard()?;
         let mut file =
@@ -74,7 +77,7 @@ impl Dir {
         cut("written");
         file.sync_all()?;
         cut("synced");
-        Ok(())
+        Ok(file)
     }
     /// Whether the new file still waits. A rename can be done, and answer an error.
     pub fn waits(&self) -> bool {
@@ -87,7 +90,7 @@ impl Dir {
         if self.empty && self.exists()? {
             return Err(Error::Exists);
         }
-        fs::rename(self.next(), self.root.join("vault"))?;
+        fs::rename(self.next(), self.root.join(self.name))?;
         self.empty = false;
         cut("renamed");
         self.uncertain = self.lock.sync_all().is_err();
@@ -105,10 +108,10 @@ impl Drop for Dir {
 fn private(meta: &Metadata) -> Result<(), Error> {
     if meta.mode() & 0o077 == 0 { Ok(()) } else { Err(Error::OpenToOthers) }
 }
-/// The vault in this directory, no more than the largest one.
-pub fn read(root: &Path) -> Result<Vec<u8>, Error> {
+/// This file of a directory, of no more than `most` bytes.
+pub fn read(root: &Path, name: &str, most: usize) -> Result<Vec<u8>, Error> {
     private(&fs::metadata(root)?)?;
-    let path = root.join("vault");
+    let path = root.join(name);
     let missing = |e: std::io::Error| match e.kind() {
         ErrorKind::NotFound => Error::Missing,
         _ => e.into(),
@@ -120,6 +123,6 @@ pub fn read(root: &Path) -> Result<Vec<u8>, Error> {
     }
     private(&meta)?;
     let mut bytes = Vec::new();
-    File::open(path)?.take(MAX as u64 + 1).read_to_end(&mut bytes)?;
-    if bytes.len() > MAX { Err(Error::Format) } else { Ok(bytes) }
+    File::open(path)?.take((most as u64).saturating_add(1)).read_to_end(&mut bytes)?;
+    if bytes.len() > most { Err(Error::Format) } else { Ok(bytes) }
 }
