@@ -267,6 +267,22 @@ impl Speaker {
         self.wrote.values().filter(|wrote| wrote.call.is_some()).count() >= KEYS
     }
 
+    /// It is told now what became of this draft. That answer can be lost: the next ones say it for a
+    /// day more, however old it is.
+    fn learns(&mut self, ended: Outcome, now: u64) {
+        let (draft, end) = match ended {
+            Outcome::Sent { message, draft: Some(draft) } => (draft, End::Sent(message)),
+            Outcome::Declined { draft } => (draft, End::Declined),
+            Outcome::Refused { draft, why } => (draft, End::Refused(why)),
+            Outcome::Sent { draft: None, .. } | Outcome::Held { .. } | Outcome::Queued { .. } => {
+                return;
+            }
+        };
+        let gone = Wrote { key: None, call: None, waited: true, held: true, end: None };
+        let wrote = self.wrote.entry(draft.get()).or_insert(gone);
+        (wrote.waited, wrote.end) = (true, Some((end, now)));
+    }
+
     fn tidy(&mut self, now: u64) {
         self.wrote.retain(|_, wrote| {
             wrote.call.is_some() || wrote.end.as_ref().is_none_or(|(_, at)| is_recent(*at, now))
@@ -825,15 +841,14 @@ impl Book {
         let ended = self.mail.ended(&session);
         let shown = self.mail.inbox(&session, may, given.now);
         let (messages, more) = shown.map_err(|_| no(Error::UnknownSession, NO_SESSION))?;
-        let wrote = self.speakers[&session].wrote.iter();
-        let recent = wrote.filter(|(_, wrote)| {
+        let speaker = self.speakers.get_mut(&session).expect("it has a seat");
+        ended.into_iter().for_each(|one| speaker.learns(one, given.now));
+        let drafts = speaker.wrote.iter().filter(|(_, wrote)| {
             let is_recent = |(_, at): &(End, u64)| is_recent(*at, given.now);
             wrote.waited && wrote.end.as_ref().is_none_or(is_recent)
         });
-        let recent: Vec<_> = recent.filter_map(|(n, _)| self.outcome(&session, *n)).collect();
-        let mut drafts = ended;
-        drafts.retain(|one| !recent.contains(one));
-        drafts.extend(recent);
+        let drafts: Vec<_> = drafts.map(|(n, _)| *n).collect();
+        let drafts = drafts.into_iter().filter_map(|n| self.outcome(&session, n)).collect();
         Ok(Waiting { messages, more, drafts })
     }
 

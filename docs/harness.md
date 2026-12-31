@@ -130,8 +130,8 @@ twice, and nothing is forgotten:
   new one. A session that it has forgotten is `unknown_session`.
 - **A letter that was lost on its way still waits**: its message leaves the inbox once the program has
   the letter.
-- A draft that is over stays in `drafts` for a day after the message was sent, declined or refused. One that is in the channel after all becomes
-  `sent`.
+- A draft that is over stays in `drafts` for a day after the message was sent, declined or refused, or after
+  `agora_inbox` was the first to say so. One that is in the channel after all becomes `sent`.
 - **What became of a draft is said at least once**, by an event or in `drafts`, however late the
   session looks.
 - `agora_done` given again with the same content answers the same and writes nothing.

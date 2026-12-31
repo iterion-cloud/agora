@@ -861,9 +861,11 @@ fn the_answer_of_the_owner_is_said_however_late() {
             Outcome::Sent { draft: Some(draft), .. } if !declines => assert_eq!(draft.get(), n),
             other => panic!("{other:?}"),
         }
-        // It stays there for a day.
-        assert_eq!(world.inbox(&a).drafts.len(), usize::from(days == 0));
+        // That answer can be lost. It stays there for a day after it was said.
+        assert_eq!(world.inbox(&a).drafts, said);
         assert_eq!(world.events(&a), [], "it is said once");
+        world.later(DAY);
+        assert_eq!(world.inbox(&a).drafts, []);
     }
 }
 

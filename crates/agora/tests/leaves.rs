@@ -574,8 +574,11 @@ fn a_refusal_is_said_however_late_the_agent_looks() {
     world.later(3 * DAY);
     world.tick();
     let draft = n.try_into().unwrap();
-    let said = Outcome::Refused { draft, why: Unsent::TooLarge };
-    assert_eq!(world.inbox(&a).drafts, [said]);
+    let said = [Outcome::Refused { draft, why: Unsent::TooLarge }];
+    assert_eq!(world.inbox(&a).drafts, said);
+    // That answer can be lost.
+    assert_eq!(world.inbox(&a).drafts, said);
+    world.later(DAY);
     assert_eq!(world.inbox(&a).drafts, []);
 }
 
