@@ -214,8 +214,8 @@ impl Introduction {
 /// The text that a client writes in a claim, which holds no word of its agent.
 pub const CLAIM: &str = "I take it.";
 
-/// The text of a `done` receipt whose author has nothing to say. Any other one is for the
-/// author of the message.
+/// The text of a `done` receipt whose author has nothing to say, and which has no `hops`. Any other
+/// one is for the author of the message.
 pub const DONE: &str = "Done.";
 
 /// "I take it." It holds until `seconds` after the time of its entry.

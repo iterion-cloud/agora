@@ -125,11 +125,11 @@ enum Found {
 /// What the client writes alone in a receipt.
 pub(super) const READ: &str = "Read.";
 
-/// Whether this holds words of an agent, as far as the log shows.
+/// Whether this holds words of an agent, as far as the log shows. The answer of an agent has hops.
 pub(super) fn has_words(message: &Message) -> bool {
     match message.content {
         Content::Note | Content::Question | Content::Action => true,
-        Content::Receipt(_) => message.text != READ && message.text != DONE,
+        Content::Receipt(_) => message.hops > 0 || ![READ, DONE].contains(&&*message.text),
         _ => false,
     }
 }

@@ -70,14 +70,13 @@ pub(super) struct Known {
     pub ours: bool,
 }
 
-/// The message whose work this one ends, when it says what came of it.
+/// The message whose work this one ends, when it says what came of it. An agent can choose the word
+/// of the client, and its answer has hops.
 fn came_of(message: &Message) -> Option<&Reference> {
-    match &message.content {
-        Content::Receipt(Receipt { of, state: State::Done, .. }) if message.text != DONE => {
-            Some(of)
-        }
-        _ => None,
-    }
+    let Content::Receipt(Receipt { of, state: State::Done, .. }) = &message.content else {
+        return None;
+    };
+    (message.text != DONE || message.hops > 0).then_some(of)
 }
 
 impl Known {

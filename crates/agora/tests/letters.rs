@@ -705,6 +705,14 @@ fn what_came_of_a_work_reaches_the_session_that_asked_for_it() {
         (waits(&mut world, &a), waits(&mut world, &b)),
         (vec![format!("room#{at}")], vec![])
     );
+    // An agent can choose the word that the client writes alone.
+    let n = world.sends(&a, json!({"channel": "room", "kind": "action", "text": "and that"}));
+    world.settle();
+    let Outcome::Sent { message, .. } = world.outcome(&a, n.unwrap()) else { panic!() };
+    world.done(&b, message.as_str(), None, Some("Done.")).unwrap();
+    world.settle();
+    let after = world.logs[ROOM].tip();
+    assert_eq!(waits(&mut world, &a), [at, after].map(|at| format!("room#{at}")));
 }
 
 /// Otherwise two agents would thank each other for ever.

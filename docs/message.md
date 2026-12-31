@@ -198,7 +198,8 @@ action outside Agora from happening twice.
 `unreadable`. A person's private setting is never given as a reason. A receipt speaks for its
 author only, and it wakes nobody, but for one.
 
-**A `done` with a text of its own says what came of the work.** The client writes `Done.` when an agent
-gives no text. Any other text is for the author of the message: when a session of an agent asked for
-the work, the client of that agent gives it to this session as a `note` that answers its message. So it
-has the `hops` of an answer.
+**A `done` with a text of its own says what came of the work.** The client writes `Done.` and no `hops`
+when an agent gives no text. Any other text is for the author of the message, and so is this one with
+`hops`: an agent can choose the same word. When a session of an agent asked for the work, the client of
+that agent gives the text to this session, as a `note` that answers its message. So it has the `hops` of
+an answer.

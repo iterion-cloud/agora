@@ -981,10 +981,12 @@ fn a_note_in_hand_counts_what_the_log_shows_before_it() {
 /// What ends a work is a text of the agent, when it has words.
 #[test]
 fn the_words_of_a_work_make_a_contact() {
-    for (text, is_contact) in [(Some("it works"), true), (None, false)] {
+    for (by, text, is_contact) in
+        [(OTHER, Some("it works"), true), (OTHER, None, false), (HELPER, Some("Done."), true)]
+    {
         let mut world = World::running(free());
         let a = world.join("a", "/work/a");
-        let at = world.says(ROOM, OTHER, Content::Action, "do it", vec![]).0;
+        let at = world.says(ROOM, by, Content::Action, "do it", vec![]).0;
         world.settle();
         world.done(&a, &format!("room#{at}"), None, text).unwrap();
         world.settle();
