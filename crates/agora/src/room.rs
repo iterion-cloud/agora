@@ -63,7 +63,7 @@ pub enum Order {
     /// [`Desk::dropped`].
     Recall(RequestId),
     /// Send nothing in this channel for now, not even what is queued: the desk does not know yet
-    /// whether it may leave. Ask again when it stirs this channel, and once a minute.
+    /// whether it may leave. The next turn asks again: see [`Desk::has_work`].
     Wait,
     Nothing,
 }
@@ -73,13 +73,31 @@ pub enum Order {
 pub enum Standing {
     /// It is read to its end, or was a moment ago.
     Follows,
+    /// The same, and its owner has to know this: notes still leave. In a few words of this
+    /// program, and never of someone else.
+    Warns(String),
     /// The relay does not answer.
     Away,
-    /// It cannot go on without the owner. In a few words of this program, and never of
-    /// someone else.
+    /// Nothing leaves before the owner or the relay does something. In the same kind of words. It
+    /// can pass on its own.
     Paused(String),
-    /// This device is no longer in it, or nobody can write there any more.
+    /// This device is no longer in it, or nobody can write there any more. The notes that waited
+    /// were given back before, by [`Desk::dropped`]. Not when this device was revoked: it reads
+    /// nothing more, so a note that waited may have left, and nobody will say.
     Over(String),
+}
+
+/// Why a note comes back to the desk.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Dropped {
+    /// The desk recalled it.
+    Recalled,
+    /// It cannot leave as it was written: the group or the directory changed first, or the channel
+    /// is over. Its text can be judged again, and written again.
+    Behind,
+    /// The relay will never take it, for its size. **Do not give this text again**: each time, the
+    /// others lose one of the notes that they can miss.
+    Refused,
 }
 
 /// Each call is one transaction: when it returns, a crash loses nothing of it. An error means
@@ -100,23 +118,33 @@ pub trait Desk: Send + Sync {
     /// desk does not know is the last [`Order::Write`], whose answer a crash took away. One that
     /// it knows, that is not there and that the log has not shown, was dropped.
     ///
-    /// Ask again when the desk stirs this channel, after each answer, and once a minute: a limit
-    /// for an hour passes with time.
+    /// It is asked only right after such a reading, and again after each answer, until
+    /// [`Order::Wait`] or [`Order::Nothing`].
     ///
     /// Every note of `waiting` was judged before [`Order::Write`] or [`Order::Nothing`]: what may
     /// not leave any more is recalled first. Send only after one of these two.
     fn next(&self, room: Room<'_>, waiting: &[RequestId]) -> io::Result<Order>;
+
+    /// Whether [`Desk::next`] would now give a note to write or to recall, or no longer answer
+    /// [`Order::Wait`] as it did last. It changes nothing. It is asked once a minute, without
+    /// reading the log first: a limit for an hour passes with time. On a yes, the log is read to
+    /// its end, then `next` is asked. A yes for nothing only costs that reading.
+    fn has_work(&self, log: &LogId) -> io::Result<bool>;
+
+    /// Whether this note, that waits, may still leave: asked right before each one is sent, since
+    /// the relay can take long over the one before. It changes nothing. On a no, nothing more is
+    /// sent in this turn, and the next one asks `next`, which recalls it or waits.
+    fn may_leave(&self, log: &LogId, request: &RequestId) -> io::Result<bool>;
 
     /// The last [`Order::Write`] is encrypted and kept under this request. Without this answer,
     /// and without a note that the desk does not know in `waiting`, that text was never queued:
     /// `next` judges it again.
     fn queued(&self, log: &LogId, request: &RequestId) -> io::Result<()>;
 
-    /// This note will not leave: it was recalled, a change left it behind, or the relay refused
-    /// it for good. The log has not shown it. It can still come, and [`What::Sent`] then says so.
-    /// The desk judges its text again. It can come without a [`Order::Recall`], and again after a
-    /// crash.
-    fn dropped(&self, log: &LogId, request: &RequestId) -> io::Result<()>;
+    /// This note will not leave, for this reason. The log has not shown it. It can still come, and
+    /// [`What::Sent`] then says so. It can come without a [`Order::Recall`], and again after a
+    /// crash, for the same reason.
+    fn dropped(&self, log: &LogId, request: &RequestId, why: Dropped) -> io::Result<()>;
 
     fn stands(&self, log: &LogId, standing: Standing) -> io::Result<()>;
 }

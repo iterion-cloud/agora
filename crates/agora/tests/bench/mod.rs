@@ -10,7 +10,7 @@ use crate::{
 use agora::{
     follow::Follow,
     keeper::{Keeper, Next, Place},
-    room::{Came, Desk, Order, Room, Standing, What},
+    room::{Came, Desk, Dropped, Order, Room, Standing, What},
 };
 use agora_awslc::AwsLc;
 use agora_client::{Arrival, Arrivals, Client, Error, Transport};
@@ -42,6 +42,8 @@ pub enum State {
     Queued(RequestId),
     Sent,
     Cancelled,
+    /// The relay will never take it, and its author knows.
+    Refused,
 }
 #[derive(Clone, Debug)]
 pub struct Draft {
@@ -78,6 +80,10 @@ pub struct Book {
     pub trace: Vec<String>,
     /// What was said of a channel that is over.
     pub refused: Vec<String>,
+    /// Whether the last answer was to wait.
+    waits: bool,
+    /// Why each note came back.
+    pub dropped: Vec<Dropped>,
 }
 impl Book {
     pub fn standing(&self) -> Option<&Standing> {
@@ -99,7 +105,9 @@ impl Book {
     }
     /// Those that wait neither for the relay nor for the keeper.
     pub fn is_done(&self) -> bool {
-        self.drafts.iter().all(|d| matches!(d.state, State::Sent | State::Cancelled))
+        self.drafts
+            .iter()
+            .all(|d| matches!(d.state, State::Sent | State::Cancelled | State::Refused))
     }
     fn place(&mut self, room: Room<'_>) {
         self.members = room.members.iter().map(|(device, _)| device.clone()).collect();
@@ -122,6 +130,8 @@ pub struct TestDesk {
     pub panics: AtomicBool,
     /// It does not know yet whether what is queued may leave.
     pub holds: AtomicBool,
+    /// It lets nothing leave, and `next` does not say so.
+    pub sulks: AtomicBool,
 }
 impl TestDesk {
     pub fn book(&self) -> MutexGuard<'_, Book> {
@@ -229,6 +239,7 @@ impl Desk for TestDesk {
     fn next(&self, _: Room<'_>, waiting: &[RequestId]) -> io::Result<Order> {
         let holds = self.holds.load(Relaxed);
         self.live(format!("next, {} wait", waiting.len()), |book| {
+            book.waits = false;
             let unknown = |r: &&RequestId| !book.drafts.iter().any(|d| d.requests.contains(r));
             let unknown: Vec<_> = waiting.iter().filter(unknown).cloned().collect();
             assert!(unknown.len() <= 1, "two notes that the desk does not know");
@@ -252,6 +263,7 @@ impl Desk for TestDesk {
                 }
             }
             if holds && !waiting.is_empty() {
+                book.waits = true;
                 return Order::Wait;
             }
             let ready = |d: &&mut Draft| d.state == State::Ready;
@@ -262,6 +274,22 @@ impl Desk for TestDesk {
             Order::Write(draft.text.clone().into_bytes())
         })
     }
+    // The next two change nothing, and are not in the trace.
+    fn has_work(&self, _: &LogId) -> io::Result<bool> {
+        let (book, holds) = (self.book(), self.holds.load(Relaxed));
+        let work = |d: &Draft| match d.state {
+            State::Ready | State::Given => true,
+            State::Queued(_) => d.cancelled,
+            State::Sent | State::Cancelled | State::Refused => false,
+        };
+        Ok(if book.waits { !holds } else { book.drafts.iter().any(work) })
+    }
+    fn may_leave(&self, _: &LogId, request: &RequestId) -> io::Result<bool> {
+        let held = self.holds.load(Relaxed) || self.sulks.load(Relaxed);
+        let book = self.book();
+        let known = |d: &Draft| d.state == State::Queued(request.clone()) && !d.cancelled;
+        Ok(!held && book.drafts.iter().any(known))
+    }
     fn queued(&self, _: &LogId, request: &RequestId) -> io::Result<()> {
         self.call("queued".to_owned(), |book| {
             let given = book.drafts.iter_mut().find(|d| d.state == State::Given);
@@ -270,11 +298,16 @@ impl Desk for TestDesk {
             draft.state = State::Queued(request.clone());
         })
     }
-    fn dropped(&self, _: &LogId, request: &RequestId) -> io::Result<()> {
-        self.call("dropped".to_owned(), |book| {
+    fn dropped(&self, _: &LogId, request: &RequestId, why: Dropped) -> io::Result<()> {
+        self.call(format!("dropped, {why:?}"), |book| {
+            book.dropped.push(why);
             let of = |d: &&mut Draft| d.state == State::Queued(request.clone());
             if let Some(draft) = book.drafts.iter_mut().find(of) {
-                draft.state = if draft.cancelled { State::Cancelled } else { State::Ready };
+                draft.state = match why {
+                    _ if draft.cancelled => State::Cancelled,
+                    Dropped::Refused => State::Refused,
+                    Dropped::Recalled | Dropped::Behind => State::Ready,
+                };
             }
         })
     }
@@ -600,7 +633,7 @@ impl<'a> Player<'a> {
     /// The reason why it is paused or over.
     pub fn why(&self) -> String {
         match self.standing() {
-            Some(Standing::Paused(why) | Standing::Over(why)) => why,
+            Some(Standing::Warns(why) | Standing::Paused(why) | Standing::Over(why)) => why,
             other => panic!("expected a reason, got {other:?}"),
         }
     }

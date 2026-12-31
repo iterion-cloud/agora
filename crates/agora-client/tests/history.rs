@@ -5,7 +5,7 @@
 #[path = "../../agora-core/tests/common/mod.rs"]
 mod common;
 mod pair;
-use agora_client::{Error, Read};
+use agora_client::{Dropped, Error, Read};
 use agora_contract::{frame::Detail, ids::RequestId, relay::Progress};
 use agora_core::{directory::Sight, group};
 use common::Grown;
@@ -67,7 +67,12 @@ impl Run<'_> {
         }
         for m in &self.mine {
             if m.fate == Fate::Cancelled && m.id.as_ref().is_some_and(|id| waiting.contains(id)) {
-                self.host.client.as_mut().unwrap().abandon(m.id.as_ref().unwrap()).unwrap();
+                self.host
+                    .client
+                    .as_mut()
+                    .unwrap()
+                    .abandon(m.id.as_ref().unwrap(), Dropped::Recalled)
+                    .unwrap();
             }
         }
     }
@@ -216,7 +221,7 @@ impl Run<'_> {
             return self.die();
         }
         if let Some(id) = id {
-            match self.host.client().abandon(&id) {
+            match self.host.client().abandon(&id, Dropped::Recalled) {
                 Ok(()) | Err(Error::NotWaiting) => (),
                 Err(other) => panic!("{other:?}"),
             }

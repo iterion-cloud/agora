@@ -6,7 +6,7 @@ use crate::{
 };
 use agora::{
     keeper::Keeper,
-    room::{Came, Desk, Order, Room, Standing},
+    room::{Came, Desk, Dropped, Order, Room, Standing},
     up::{Control, KEY, Relay, SEED, Setup, TOKEN, up, vault_name},
 };
 use agora_client::{Client, Error, Transport};
@@ -219,11 +219,17 @@ impl Desk for Desks {
     fn next(&self, room: Room<'_>, waiting: &[RequestId]) -> io::Result<Order> {
         self.of(room.log).next(room, waiting)
     }
+    fn has_work(&self, log: &LogId) -> io::Result<bool> {
+        self.of(log).has_work(log)
+    }
+    fn may_leave(&self, log: &LogId, request: &RequestId) -> io::Result<bool> {
+        self.of(log).may_leave(log, request)
+    }
     fn queued(&self, log: &LogId, request: &RequestId) -> io::Result<()> {
         self.of(log).queued(log, request)
     }
-    fn dropped(&self, log: &LogId, request: &RequestId) -> io::Result<()> {
-        self.of(log).dropped(log, request)
+    fn dropped(&self, log: &LogId, request: &RequestId, why: Dropped) -> io::Result<()> {
+        self.of(log).dropped(log, request, why)
     }
     fn stands(&self, log: &LogId, standing: Standing) -> io::Result<()> {
         self.of(log).stands(log, standing)

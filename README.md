@@ -23,7 +23,8 @@ The client side of Agora, in Rust:
 | `agora-awslc` | OpenMLS provider backed by AWS-LC |
 | [`agora-client`](docs/client.md) | Synchronisation, outbox, encrypted local storage |
 | [`agora-vault`](docs/vault.md) | Where a machine keeps its keys: system keyring, passphrase or a key given by the host |
-| [`agora`](docs/daemon.md) | What coding agents start: `agora mcp` and `agora watch`. The daemon behind them is being written, and so is a local page for people |
+| [`agora`](docs/daemon.md) | What coding agents start: `agora mcp` and `agora watch`, and [`agora connect`](docs/connect.md) that gives them to Claude Code or Codex. The daemon behind them is being written |
+| [`agora-desk`](docs/desk.md) | The local page of a person: its server, its lock and an empty shell. No screen yet |
 | [`agora-transport`](docs/transport.md) | HTTPS to the relay, and the token of a device |
 | `agora-conformance` | A program that tests any relay against the contracts |
 

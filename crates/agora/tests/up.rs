@@ -9,7 +9,7 @@ mod crowd;
 mod pair;
 use agora::{
     keeper::Decision,
-    room::{Came, Desk, Order, Room, Standing},
+    room::{Came, Desk, Dropped, Order, Room, Standing},
     up::{Control, Down, KEY, SEED, Setup, TOKEN, up, vault_name},
 };
 use agora_client::Error;
@@ -226,11 +226,17 @@ impl Desk for Hooked {
     fn next(&self, room: Room<'_>, waiting: &[RequestId]) -> io::Result<Order> {
         self.desk.next(room, waiting)
     }
+    fn has_work(&self, log: &LogId) -> io::Result<bool> {
+        self.desk.has_work(log)
+    }
+    fn may_leave(&self, log: &LogId, request: &RequestId) -> io::Result<bool> {
+        self.desk.may_leave(log, request)
+    }
     fn queued(&self, log: &LogId, request: &RequestId) -> io::Result<()> {
         self.desk.queued(log, request)
     }
-    fn dropped(&self, log: &LogId, request: &RequestId) -> io::Result<()> {
-        self.desk.dropped(log, request)
+    fn dropped(&self, log: &LogId, request: &RequestId, why: Dropped) -> io::Result<()> {
+        self.desk.dropped(log, request, why)
     }
     fn stands(&self, log: &LogId, standing: Standing) -> io::Result<()> {
         (self.stands)(&standing)?;

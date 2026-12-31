@@ -7,7 +7,7 @@ use crate::{
 };
 use agora_contract::{
     directory::{Device, Owner},
-    frame::{Envelope, Point},
+    frame::{Envelope, Frame, Point},
     ids::{DeviceId, EntryNumber, LogId, Payload},
     policy::{InForce, Invited, Rejected},
     relay::{Append, Entry, Kind, Position},
@@ -370,6 +370,17 @@ impl Group {
                 self.signed(p, ledger, entry).map(|_| None)
             }
         }
+    }
+    /// How far its author had read the directory, as an entry says it in the clear. Nothing here is
+    /// proved: it is for a person to compare.
+    pub fn cited(&self, entry: &Entry) -> Option<Point> {
+        let log = &self.rules.policy.channel;
+        if entry.kind != Kind::Note {
+            return Some(Frame::read(log, entry).ok()?.header.directory);
+        }
+        let msg = MlsMessageIn::tls_deserialize_exact_bytes(entry.payload.as_bytes()).ok()?;
+        let MlsMessageBodyIn::PrivateMessage(msg) = msg.extract() else { return None };
+        Some(frame::bound(log, entry, msg.aad()).ok()?.directory)
     }
     /// Refuse a note that nobody can open, for a reason that its envelope tells.
     pub fn check_note(&self, entry: &Entry) -> Result<(), Error> {

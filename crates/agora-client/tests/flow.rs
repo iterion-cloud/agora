@@ -3,7 +3,7 @@
 #[path = "../../agora-core/tests/common/mod.rs"]
 mod common;
 mod pair;
-use agora_client::{Error, Transport};
+use agora_client::{Dropped, Error, Transport};
 use agora_contract::{
     Fields,
     frame::{Detail, Frame},
@@ -30,6 +30,9 @@ fn number(n: u64) -> Number {
 fn entry_of(page: &mut Page) -> &mut Entry {
     let Slot::Entry(entry) = &mut page.entries[0] else { unreachable!() };
     entry
+}
+fn gone(host: &mut Host) -> Vec<agora_contract::ids::RequestId> {
+    host.client().dropped().unwrap().into_iter().map(|(request, _)| request).collect()
 }
 fn junk() -> Payload {
     vec![1].try_into().unwrap()
@@ -186,8 +189,8 @@ fn a_note_given_up_is_not_sent_again_and_is_known_when_it_comes_back() {
     link.answer(403, "<html>blocked on the way</html>");
     assert!(matches!(bob.flush_one(&link), Err(Error::Protocol)));
     for request in [&taken, &stuck] {
-        bob.client().abandon(request).unwrap();
-        assert!(matches!(bob.client().abandon(request), Err(Error::NotWaiting)));
+        bob.client().abandon(request, Dropped::Recalled).unwrap();
+        assert!(matches!(bob.client().abandon(request, Dropped::Recalled), Err(Error::NotWaiting)));
     }
     bob.reopen();
     assert_eq!(bob.client().waiting().unwrap(), [next]);
@@ -201,11 +204,11 @@ fn a_note_given_up_is_not_sent_again_and_is_known_when_it_comes_back() {
     assert_eq!(alice.heard, ["taken", "next"]);
     // Nor does it hold back what is written after a change, whichever comes first.
     let last = bob.queue(b"last").unwrap();
-    bob.client().abandon(&last).unwrap();
+    bob.client().abandon(&last, Dropped::Recalled).unwrap();
     let left = bob.queue(b"left behind").unwrap();
     alice.rename();
     bob.read(&link);
-    bob.client().abandon(&left).unwrap();
+    bob.client().abandon(&left, Dropped::Recalled).unwrap();
     let after = bob.queue(b"after");
     assert!(after.is_ok());
     bob.flush(&link);
@@ -222,15 +225,15 @@ fn a_note_let_go_is_told_until_the_host_knows() {
     let given_up = bob.queue(b"given up").unwrap();
     let left = bob.queue(b"left behind").unwrap();
     assert!(bob.client().dropped().unwrap().is_empty());
-    bob.client().abandon(&given_up).unwrap();
+    bob.client().abandon(&given_up, Dropped::Recalled).unwrap();
     alice.rename();
     bob.read(&link);
     bob.client().withdraw(&left).unwrap();
     bob.reopen();
-    assert_eq!(bob.client().dropped().unwrap(), [given_up.clone(), left.clone()]);
+    assert_eq!(gone(&mut bob), [given_up.clone(), left.clone()]);
     bob.client().know_dropped(&given_up).unwrap();
     bob.reopen();
-    assert_eq!(bob.client().dropped().unwrap(), std::slice::from_ref(&left));
+    assert_eq!(gone(&mut bob), std::slice::from_ref(&left));
     bob.client().know_dropped(&left).unwrap();
     bob.read(&link);
     // The log has this one where nobody can open it.
@@ -240,7 +243,7 @@ fn a_note_let_go_is_told_until_the_host_knows() {
     bob.flush(&link);
     assert!(bob.client().dropped().unwrap().is_empty());
     assert_eq!(bob.read(&link).1, ["change", "PastEpoch"]);
-    assert_eq!(bob.client().dropped().unwrap(), std::slice::from_ref(&late));
+    assert_eq!(gone(&mut bob), std::slice::from_ref(&late));
     assert!(bob.client().waiting().unwrap().is_empty());
     // The relay shows junk in the place of this one, which still waits.
     bob.client().know_dropped(&late).unwrap();
@@ -253,6 +256,48 @@ fn a_note_let_go_is_told_until_the_host_knows() {
     assert_eq!(bob.consume().unwrap().unwrap(), "Encoding");
     assert_eq!(bob.client().waiting().unwrap(), [waits]);
     assert!(bob.client().dropped().unwrap().is_empty());
+}
+
+/// Each one is a key that the readers skip, and they skip 1,000 at most.
+#[test]
+fn a_device_stops_before_the_others_can_no_longer_read_it() {
+    let g = Grown::new();
+    let (mut alice, mut bob) = both(&g);
+    let link = Link::new(&g, &g.member.id);
+    let give_up = |bob: &mut Host, count: usize| {
+        for _ in 0..count {
+            let note = bob.queue(b"never sent").unwrap();
+            bob.client().abandon(&note, Dropped::Refused).unwrap();
+            bob.client().know_dropped(&note).unwrap();
+        }
+    };
+    give_up(&mut bob, 499);
+    // One that the log shows makes room: the readers go on from there.
+    let sent = bob.queue(b"one").unwrap();
+    bob.flush(&link);
+    assert_eq!(bob.read(&link).1, ["sent"]);
+    give_up(&mut bob, 499);
+    let waits = bob.queue(b"two").unwrap();
+    give_up(&mut bob, 1);
+    assert!(matches!(bob.queue(b"three"), Err(Error::Spent)));
+    bob.reopen();
+    bob.read(&link);
+    assert!(matches!(bob.queue(b"three"), Err(Error::Spent)));
+    // What was encrypted before can still leave, and all but the last gap are behind it.
+    assert_ne!(sent, waits);
+    bob.flush(&link);
+    bob.read(&link);
+    bob.queue(b"three").unwrap();
+    bob.flush(&link);
+    bob.read(&link);
+    give_up(&mut bob, 500);
+    assert!(matches!(bob.queue(b"four"), Err(Error::Spent)));
+    alice.rename();
+    bob.read(&link);
+    bob.queue(b"four").unwrap();
+    bob.flush(&link);
+    alice.catch_up();
+    assert_eq!(alice.heard, ["one", "two", "three", "four"]);
 }
 
 /// A member can post changes that count for nothing, one after the other.
@@ -307,7 +352,7 @@ fn an_altered_note_of_this_device_is_not_taken_for_its_own() {
         let mine = bob.queue(b"mine").unwrap();
         bob.flush(&link);
         if given_up {
-            bob.client().abandon(&mine).unwrap();
+            bob.client().abandon(&mine, Dropped::Recalled).unwrap();
         }
         for _ in 0..2 {
             link.twist(|page| {
@@ -338,7 +383,7 @@ fn a_note_of_this_device_from_before_a_change_counts_for_nobody() {
     bob.flush_one(&link).unwrap().unwrap();
     link.lose.set(true);
     assert!(matches!(bob.flush_one(&link), Err(Error::Transport)));
-    bob.client().abandon(&two).unwrap();
+    bob.client().abandon(&two, Dropped::Recalled).unwrap();
     // Two pages from before both.
     for _ in 0..2 {
         link.twist(|page| {
@@ -840,7 +885,7 @@ fn a_queued_note_waits_until_the_revoked_device_is_out() {
     assert_eq!(alice.client().waiting_change().unwrap().as_ref(), Some(&removal));
     alice.read(&link);
     assert!(matches!(alice.remove(&g.member.id), Err(Error::Group(group::Error::Pending))));
-    assert!(matches!(alice.client().abandon(&removal), Err(Error::NotRefused)));
+    assert!(matches!(alice.client().abandon(&removal, Dropped::Recalled), Err(Error::NotRefused)));
     link.lose.set(true);
     assert!(matches!(alice.flush_one(&link), Err(Error::Transport)));
     alice.flush_one(&link).unwrap().unwrap();
@@ -888,7 +933,7 @@ fn a_member_that_the_directory_revokes_reads_nothing_more() {
     alice.read(&link);
     assert_eq!(alice.announce().unwrap().as_ref(), Some(&told));
     // Whatever went wrong with one, another one can take its place.
-    alice.client().abandon(&told).unwrap();
+    alice.client().abandon(&told, Dropped::Recalled).unwrap();
     assert_ne!(alice.announce().unwrap().unwrap(), told);
     // It goes ahead of the note, which waits for it and for the removal.
     alice.flush_one(&link).unwrap().unwrap();
