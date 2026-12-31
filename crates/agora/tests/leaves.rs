@@ -881,6 +881,34 @@ fn a_text_that_is_refused_counts_in_its_hour() {
     assert!(world.send(&a, ROOM, "short").is_ok());
 }
 
+/// The relay takes nothing for two hours, or the home is not read. What the keeper has in hand leaves as
+/// soon as it can, however long it waited, there or here.
+#[test]
+fn what_is_in_hand_counts_in_an_hour_however_old_it_is() {
+    for (is_claim, is_given) in [(false, false), (false, true), (true, false), (true, true)] {
+        let mut world = World::running(so_many_an_hour(1));
+        let a = world.join("a", "/work/a");
+        let at = world.says(ROOM, OTHER, Content::Action, "do it", vec![]).0;
+        world.settle();
+        if is_claim {
+            world.claim(&a, &format!("room#{at}")).unwrap();
+        } else {
+            world.send(&a, ROOM, "one").unwrap();
+        }
+        if is_given {
+            holds(&mut world, ROOM);
+        }
+        world.later(2 * HOUR);
+        // What is older than an hour is forgotten.
+        world.inbox(&a);
+        if !is_given {
+            holds(&mut world, ROOM);
+        }
+        let two = hint(world.send(&a, ROOM, "two"));
+        assert!(two.contains("in an hour"), "{is_claim}, {is_given}: {two}");
+    }
+}
+
 /// The home was paused, so this text came back. The relay had it, and shows it hours later.
 #[test]
 fn a_text_that_comes_late_counts_in_the_hour_in_which_it_comes() {
