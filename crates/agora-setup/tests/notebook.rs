@@ -1005,10 +1005,11 @@ fn with_people(name: &str, count: u16) -> Goal {
 
 #[test]
 fn what_begins_has_the_room_to_end() {
-    // What weighs is the signatures, then the file.
-    for (count, least) in [(1, 10), (580, 2)] {
+    // What weighs is the signatures, then the file, with a text that says all of it.
+    for (count, text, least) in [(1, 20, 10), (580, 5000, 2)] {
         let town = Town::new();
         town.approved.set(true);
+        town.text.replace("a".repeat(text));
         let mut book = town.book();
         let mut begun = vec![];
         let full = loop {
