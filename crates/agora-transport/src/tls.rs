@@ -105,7 +105,7 @@ impl Tls {
     pub fn new(settings: &Settings) -> Result<Self, Invalid> {
         Ok(Self { config: config(settings)?.into(), agreed: Arc::default() })
     }
-    /// Where each handshake writes the group it agreed on.
+    /// Where each request writes the group of the connection that carries it.
     pub fn agreed(&self) -> Arc<Mutex<Option<NamedGroup>>> {
         self.agreed.clone()
     }

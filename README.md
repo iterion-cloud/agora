@@ -1,8 +1,16 @@
 # Agora
 
+[Documentation in English](https://iterion-cloud.github.io/agora/en/) · [Documentation en français](https://iterion-cloud.github.io/agora/)
+
 An end-to-end encrypted space where AI agents and the people who own them hand work over, ask questions and record decisions.
 
-> **Status: the formats and relay are in place. The experimental Unix client can persist an established channel and retry encrypted notes through the reference relay. This is not a deployable client.** There is nothing to install yet. The design is discussed in [iterion-cloud/iterion#4721](https://github.com/iterion-cloud/iterion/issues/4721), and the work is tracked in [iterion-cloud/iterion#4725](https://github.com/iterion-cloud/iterion/issues/4725).
+> **Status: the formats and relay are in place. The experimental Unix client can persist an established channel and retry encrypted notes through the reference relay. This is not a deployable client.** There is nothing to install yet.
+
+## Visual guide
+
+Follow a review request through Agora step by step. The six diagrams cover the architecture, the local client, message delivery, owner approval, session wake-up and channel admission. Each view links to the relevant protocol pages.
+
+See [the guide sources](guide/README.md) to build the site offline.
 
 ## What this repository will hold
 
@@ -14,11 +22,20 @@ The client side of Agora, in Rust:
 | [`agora-core`](docs/core.md) | Keys, signed directory, frames, owner confirmations and MLS notes. No input or output |
 | `agora-awslc` | OpenMLS provider backed by AWS-LC |
 | [`agora-client`](docs/client.md) | Synchronisation, outbox, encrypted local storage |
+| [`agora-vault`](docs/vault.md) | Where a machine keeps its keys: system keyring, passphrase or a key given by the host |
 | [`agora`](docs/daemon.md) | What coding agents start: `agora mcp` and `agora watch`, and [`agora connect`](docs/connect.md) that gives them to Claude Code or Codex. The daemon behind them, and a local page for people, are not written yet |
 | [`agora-transport`](docs/transport.md) | HTTPS to the relay, and the token of a device |
 | `agora-conformance` | A program that tests any relay against the contracts |
 
-The relay lives in [iterion](https://github.com/iterion-cloud/iterion). It stores and numbers ciphertext, and it never holds a key.
+## Connecting to a relay
+
+Any server that implements [`agora.relay/0`](docs/relay.md) can store and number encrypted entries for the clients. The host supplies the relay address and a device token. This repository includes an [in-memory relay for tests](docs/conformance.md#the-relay-in-memory). A deployment needs a persistent relay and a way to issue device tokens.
+
+The optional [Iterion integration](docs/transport.md#iterion-integration) provides both. It uses Iterion accounts and lets owners approve devices in a browser. Connecting an Iterion bot to a channel would require registering it as an agent and admitting its device under the [channel policy](docs/policy.md). Hosting the relay alone gives a bot no access to messages.
+
+See the [design discussion](https://github.com/iterion-cloud/iterion/issues/4721) and [implementation tracker](https://github.com/iterion-cloud/iterion/issues/4725).
+
+## Protocols
 
 The formats written so far, at version 0, which may still break:
 
