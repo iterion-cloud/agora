@@ -262,6 +262,7 @@ impl<D: Told> Machine<D> {
             control.stop();
             let asked = Instant::now();
             runs.join().unwrap().unwrap();
+            control.troubles().values().for_each(super::assert_two);
             let done = done.unwrap_or_else(|why| {
                 println!("{:?}\n{}", control.troubles(), self.desk.story());
                 std::panic::resume_unwind(why)

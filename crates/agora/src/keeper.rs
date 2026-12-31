@@ -3,7 +3,7 @@
 
 use crate::{
     follow::{self, Follow},
-    room::{self, By, Came, Desk, Order, Room, Standing, What},
+    room::{self, By, Came, Desk, Order, Room, Standing, What, Words},
 };
 use agora_awslc::AwsLc;
 use agora_client::{Client, Dropped, Error, Read, Transport, logs};
@@ -140,12 +140,20 @@ enum Obeyed {
     Spent,
 }
 
+/// The same words in English, then in French.
+pub(crate) type Two = (&'static str, &'static str);
+impl From<Two> for Words {
+    fn from((en, fr): Two) -> Self {
+        Self::new(en, fr)
+    }
+}
+
 /// What the owner is told of it. The words are of this program, never of someone else.
 enum Say {
     Away,
-    Paused(&'static str),
+    Paused(Two),
     /// For good: the desk hears nothing more of this channel until this device comes in again.
-    Over(&'static str),
+    Over(Two),
 }
 /// It may pass on its own: only what lasts is told.
 struct Told(Say, bool);
@@ -156,16 +164,34 @@ fn later(say: Say) -> Told {
     Told(say, true)
 }
 
-const LEFT: &str = "a device that this one let in reads nothing: an administrator has to take it out, \
-                    then it can be invited again";
-const LESS: &str = "the relay shows less of the directory than this device has read";
-const LOST: &str = "this program lost its way in this channel";
-const MISSED: &str =
-    "several members write after a change that this device does not have: it may be cut off";
-const REMOVED: &str = "this device was removed from this channel";
-const REVOKED: &str = "this device was revoked";
-const STORE: &str = "this device cannot read or write what it keeps on its disk";
-const TWO: &str = "two directories of the organisation exist, or a member lies";
+const LEFT: Two = (
+    "a device that this one let in reads nothing: an administrator has to take it out, \
+                    then it can be invited again",
+    "un appareil que celui-ci a fait entrer ne lit rien : un administrateur doit le retirer, puis on pourra le réinviter",
+);
+const LESS: Two = (
+    "the relay shows less of the directory than this device has read",
+    "le relais montre moins de l'annuaire que ce que cet appareil a lu",
+);
+const LOST: Two = (
+    "this program lost its way in this channel",
+    "ce programme ne s'y retrouve plus dans ce canal",
+);
+const MISSED: Two = (
+    "several members write after a change that this device does not have: it may be cut off",
+    "plusieurs membres écrivent après un changement que cet appareil n'a pas : il est peut-être coupé du groupe",
+);
+const REMOVED: Two =
+    ("this device was removed from this channel", "cet appareil a été retiré de ce canal");
+const REVOKED: Two = ("this device was revoked", "cet appareil a été révoqué");
+const STORE: Two = (
+    "this device cannot read or write what it keeps on its disk",
+    "cet appareil ne peut pas lire ou écrire ce qu'il garde sur son disque",
+);
+const TWO: Two = (
+    "two directories of the organisation exist, or a member lies",
+    "il existe deux annuaires de l'organisation, ou un membre ment",
+);
 
 /// Why a request leaves no more, as `flush_one` says it.
 #[derive(Clone, Copy)]
@@ -294,7 +320,7 @@ impl<'a> Keeper<'a> {
         let standing = match say {
             Say::Away => Standing::Away,
             Say::Paused(why) => Standing::Paused(self.locate(&halt, why)),
-            Say::Over(why) => Standing::Over(why.to_owned()),
+            Say::Over(why) => Standing::Over(why.into()),
         };
         let removed = matches!(
             halt,
@@ -542,9 +568,9 @@ impl<'a> Keeper<'a> {
     fn standing(&self) -> Result<Standing, Error> {
         let client = self.client.as_ref().ok_or(Error::Reopen)?;
         Ok(if client.ahead()?.len() > 1 {
-            Standing::Warns(MISSED.to_owned())
+            Standing::Warns(MISSED.into())
         } else if self.left {
-            Standing::Warns(LEFT.to_owned())
+            Standing::Warns(LEFT.into())
         } else {
             Standing::Follows
         })
@@ -760,38 +786,59 @@ impl<'a> Keeper<'a> {
             Halt::Directory(follow::Error::Relay(Error::Refused(why)))
                 if why.error_code == Code::UnknownLog =>
             {
-                later(Paused("the relay does not have the directory of this organisation"))
+                later(Paused((
+                    "the relay does not have the directory of this organisation",
+                    "le relais n'a pas l'annuaire de cette organisation",
+                )))
             }
             Halt::Directory(follow::Error::Relay(e)) | Halt::Client(e) => of_client(e),
             Halt::Directory(follow::Error::Less) => later(Paused(LESS)),
             Halt::Directory(follow::Error::Store(_)) => later(Paused(STORE)),
-            Halt::Directory(follow::Error::Damaged) => {
-                now(Paused("the folder of the directory is damaged"))
-            }
-            Halt::NoSuchLine => {
-                later(Paused("an entry names a line that the directory does not have"))
-            }
-            Halt::Behind => later(Paused("the relay shows less of this channel than it did")),
-            Halt::TooLarge => now(Paused("the relay does not take an entry of that size")),
-            Halt::Astray => now(Paused(
+            Halt::Directory(follow::Error::Damaged) => now(Paused((
+                "the folder of the directory is damaged",
+                "le dossier de l'annuaire est abîmé",
+            ))),
+            Halt::NoSuchLine => later(Paused((
+                "an entry names a line that the directory does not have",
+                "une entrée cite une ligne que l'annuaire n'a pas",
+            ))),
+            Halt::Behind => later(Paused((
+                "the relay shows less of this channel than it did",
+                "le relais montre moins de ce canal qu'avant",
+            ))),
+            Halt::TooLarge => now(Paused((
+                "the relay does not take an entry of that size",
+                "le relais ne prend pas une entrée de cette taille",
+            ))),
+            Halt::Astray => now(Paused((
                 "a change of this device may count for the others: it has to come back as a new one",
-            )),
-            Halt::Closing => {
-                now(Paused("the relay says that this channel is closed: nothing leaves"))
-            }
-            Halt::Closed => now(Over("this channel was closed: nobody can write there any more")),
-            Halt::Idle => later(Paused("turn after turn, nothing goes on here")),
-            Halt::Misplaced => {
-                now(Paused("the relay gave an entry a number that had already served"))
-            }
+                "un changement de cet appareil compte peut-être pour les autres : il doit revenir comme un nouvel appareil",
+            ))),
+            Halt::Closing => now(Paused((
+                "the relay says that this channel is closed: nothing leaves",
+                "le relais dit que ce canal est fermé : rien ne part",
+            ))),
+            Halt::Closed => now(Over((
+                "this channel was closed: nobody can write there any more",
+                "ce canal a été fermé : plus personne ne peut y écrire",
+            ))),
+            Halt::Idle => later(Paused((
+                "turn after turn, nothing goes on here",
+                "essai après essai, rien n'avance ici",
+            ))),
+            Halt::Misplaced => now(Paused((
+                "the relay gave an entry a number that had already served",
+                "le relais a donné à une entrée un numéro qui avait déjà servi",
+            ))),
         }
     }
 
     /// What the owner has to compare: the entry that stops this device, or the two directories.
-    fn locate(&self, halt: &Halt, why: &str) -> String {
-        let mut why = why.to_owned();
+    fn locate(&self, halt: &Halt, why: Two) -> Words {
+        let mut why = Words::from(why);
         if let Halt::Directory(follow::Error::Less) = halt {
-            why = format!("{why}. {}", self.follow.ends());
+            let ends = self.follow.ends().words();
+            why = why.and(". ", ". ").and(&ends.en, &ends.fr);
         }
         let (ledger, Some(client)) = (self.follow.ledger(), self.client.as_ref()) else {
             return why;
@@ -806,43 +853,78 @@ impl<'a> Keeper<'a> {
         {
             let cited = entry.as_ref().and_then(|entry| client.group(|g| g.cited(entry)).ok()?);
             let (mine, other) = (ledger.position(), elsewhere.or(cited).or(kept));
-            why = format!("{why}. This device read line {}, {}", mine.number.get(), mine.digest);
+            let (n, digest) = (mine.number.get(), mine.digest);
+            why = why.and(
+                &format!(". This device read line {n}, {digest}"),
+                &format!(". Cet appareil a lu la ligne {n}, {digest}"),
+            );
             if let Some(Point { number, digest }) = other {
-                let whose = if elsewhere.is_some() { "The channel goes" } else { "The entry goes" };
-                why = format!("{why}. {whose} by line {}, {digest}", number.get());
+                let n = number.get();
+                let (en, fr) = if elsewhere.is_some() {
+                    ("The channel goes", "Le canal suit")
+                } else {
+                    ("The entry goes", "L'entrée suit")
+                };
+                why = why.and(
+                    &format!(". {en} by line {n}, {digest}"),
+                    &format!(". {fr} la ligne {n}, {digest}"),
+                );
             }
         }
         if let Some(entry) = entry.filter(|_| elsewhere.is_none()) {
             let (n, by) = (entry.number.get(), &entry.device.as_str()[..8]);
             let (what, risk) = at_risk(entry.kind);
-            why = format!("{why} (entry {n}, {what} of the device {by}). To go past it: {risk}");
+            why = why.and(
+                &format!(" (entry {n}, {} of the device {by}). To go past it: {}", what.0, risk.0),
+                &format!(" (entrée {n}, {} de l'appareil {by}). La passer : {}", what.1, risk.1),
+            );
         }
         let shut_in = |g: &Group| {
             Snapshot::last(&ledger)
                 .is_ok_and(|at| g.check_members(at) == Err(group::Error::Revoked))
         };
         if client.group(shut_in).unwrap_or(false) {
-            why = format!("{why}. A revoked device is still in this channel, and no note leaves");
+            why = why.and(
+                ". A revoked device is still in this channel, and no note leaves",
+                ". Un appareil révoqué est encore dans ce canal, et aucune note ne part",
+            );
         }
         why
     }
 }
 
 /// What an entry is, and what its reader loses by going past it.
-fn at_risk(kind: Kind) -> (&'static str, &'static str) {
+fn at_risk(kind: Kind) -> (Two, Two) {
+    let nothing = ("nothing is lost here", "rien n'est perdu ici");
     match kind {
-        Kind::Note => ("a note", "this device never reads it"),
-        Kind::Change => {
-            ("a change of the group", "if it counts for the others, this device is cut off")
-        }
-        Kind::Revocation => (
-            "a revocation",
-            "a device that the others shut out may read what this one writes from then on",
+        Kind::Note => (
+            ("a note", "une note"),
+            ("this device never reads it", "cet appareil ne la lira jamais"),
         ),
-        Kind::Welcome => ("a welcome", "nothing is lost here"),
-        Kind::Join => ("a request to come in", "nobody here sees that this device asks"),
-        Kind::Checkpoint => ("a checkpoint", "nothing is lost here"),
-        Kind::Statement => ("a line of the directory", "nothing is lost here"),
+        Kind::Change => (
+            ("a change of the group", "un changement du groupe"),
+            (
+                "if it counts for the others, this device is cut off",
+                "s'il compte pour les autres, cet appareil est coupé du groupe",
+            ),
+        ),
+        Kind::Revocation => (
+            ("a revocation", "une révocation"),
+            (
+                "a device that the others shut out may read what this one writes from then on",
+                "un appareil que les autres ont exclu pourra lire ce que celui-ci écrira ensuite",
+            ),
+        ),
+        Kind::Welcome => (("a welcome", "une bienvenue"), nothing),
+        Kind::Join => (
+            ("a request to come in", "une demande d'entrée"),
+            (
+                "nobody here sees that this device asks",
+                "personne ici ne verra que cet appareil demande à entrer",
+            ),
+        ),
+        Kind::Checkpoint => (("a checkpoint", "un point de contrôle"), nothing),
+        Kind::Statement => (("a line of the directory", "une ligne de l'annuaire"), nothing),
     }
 }
 
@@ -858,9 +940,9 @@ fn of_follow(why: follow::Error) -> Error {
 }
 
 /// The same words, where no channel stands behind them.
-pub(crate) fn words(e: &Error) -> &'static str {
+pub(crate) fn words(e: &Error) -> Two {
     match of_client(e).0 {
-        Say::Away => "the relay does not answer",
+        Say::Away => ("the relay does not answer", "le relais ne répond pas"),
         Say::Paused(why) | Say::Over(why) => why,
     }
 }
@@ -875,22 +957,35 @@ fn of_client(e: &Error) -> Told {
         Error::Group(why) => of_group(why),
         Error::Stopped(why) => stopped(why),
         Error::Io(_) | Error::Reopen => later(Paused(STORE)),
-        Error::Authentication | Error::StorageFormat => {
-            now(Paused("the store of this channel does not open with the key of this device"))
-        }
-        Error::Replaced => now(Paused("another folder took the place of the store")),
-        Error::Random | Error::Encryption => later(Paused("the cryptography of this device fails")),
-        Error::BadPage(_) | Error::Protocol => {
-            later(Paused("the relay does not answer as a relay does"))
-        }
-        Error::Emptied(_) => later(Paused(
+        Error::Authentication | Error::StorageFormat => now(Paused((
+            "the store of this channel does not open with the key of this device",
+            "le magasin de ce canal ne s'ouvre pas avec la clé de cet appareil",
+        ))),
+        Error::Replaced => now(Paused((
+            "another folder took the place of the store",
+            "un autre dossier a pris la place du magasin",
+        ))),
+        Error::Random | Error::Encryption => later(Paused((
+            "the cryptography of this device fails",
+            "la cryptographie de cet appareil échoue",
+        ))),
+        Error::BadPage(_) | Error::Protocol => later(Paused((
+            "the relay does not answer as a relay does",
+            "le relais ne répond pas comme un relais",
+        ))),
+        Error::Emptied(_) => later(Paused((
             "the relay dropped an entry that this device needed: it has to be removed there, and \
              invited again",
-        )),
-        Error::WrongDevice => now(Paused("the token is the one of another device")),
-        Error::Version(_) => {
-            now(Paused("the relay speaks no version that this program knows: update it"))
-        }
+            "le relais a effacé une entrée dont cet appareil avait besoin : il faut l'y retirer, puis le réinviter",
+        ))),
+        Error::WrongDevice => now(Paused((
+            "the token is the one of another device",
+            "le jeton est celui d'un autre appareil",
+        ))),
+        Error::Version(_) => now(Paused((
+            "the relay speaks no version that this program knows: update it",
+            "le relais ne parle aucune version que ce programme connaît : mets-le à jour",
+        ))),
         Error::Exists
         | Error::NotRefused
         | Error::NotWaiting
@@ -903,10 +998,11 @@ fn of_client(e: &Error) -> Told {
         | Error::Pending
         | Error::NotTaken(_)
         | Error::TooLarge => later(Paused(LOST)),
-        Error::Spent => now(Paused(
+        Error::Spent => now(Paused((
             "the relay refused too many texts in a row: the others could not read the next ones \
              before the group changes",
-        )),
+            "le relais a refusé trop de textes de suite : les autres ne pourraient pas lire les prochains avant un changement du groupe",
+        ))),
     }
 }
 
@@ -914,10 +1010,22 @@ fn refused(code: Code) -> Told {
     use Say::{Away, Paused};
     match code {
         Code::RateExceeded | Code::Draining => later(Away),
-        Code::TokenRefused => now(Paused("the relay refuses the token of this device")),
-        Code::NotEnabled => now(Paused("Agora is off for this organisation")),
-        Code::VolumeExceeded => now(Paused("the relay takes nothing more from this account")),
-        Code::UnknownLog => later(Paused("the relay no longer shows this channel to this account")),
+        Code::TokenRefused => now(Paused((
+            "the relay refuses the token of this device",
+            "le relais refuse le jeton de cet appareil",
+        ))),
+        Code::NotEnabled => now(Paused((
+            "Agora is off for this organisation",
+            "Agora est désactivé pour cette organisation",
+        ))),
+        Code::VolumeExceeded => now(Paused((
+            "the relay takes nothing more from this account",
+            "le relais ne prend plus rien de ce compte",
+        ))),
+        Code::UnknownLog => later(Paused((
+            "the relay no longer shows this channel to this account",
+            "le relais ne montre plus ce canal à ce compte",
+        ))),
         Code::LogClosed
         | Code::EntryTooLarge
         | Code::NotAllowed
@@ -925,7 +1033,10 @@ fn refused(code: Code) -> Told {
         | Code::UnknownDevice
         | Code::NoKeyPackage
         | Code::RequestReused
-        | Code::StaleNote => later(Paused("the relay refuses what this program sends")),
+        | Code::StaleNote => later(Paused((
+            "the relay refuses what this program sends",
+            "le relais refuse ce que ce programme envoie",
+        ))),
     }
 }
 
@@ -934,13 +1045,20 @@ fn of_group(why: &group::Error) -> Told {
     match why {
         group::Error::Removed => now(Over(REMOVED)),
         group::Error::Revoked => now(Over(REVOKED)),
-        group::Error::Identity => now(Paused("the directory does not have this device")),
-        group::Error::Policy => now(Paused("this account may not write in this channel")),
+        group::Error::Identity => now(Paused((
+            "the directory does not have this device",
+            "l'annuaire n'a pas cet appareil",
+        ))),
+        group::Error::Policy => now(Paused((
+            "this account may not write in this channel",
+            "ce compte n'a pas le droit d'écrire dans ce canal",
+        ))),
         group::Error::OlderDirectory => later(Paused(LESS)),
         group::Error::Directory(Sight::Another { .. }) => now(Paused(TWO)),
-        group::Error::Directory(Sight::Ahead | Sight::There) => {
-            later(Paused("the directory of the organisation does not count yet"))
-        }
+        group::Error::Directory(Sight::Ahead | Sight::There) => later(Paused((
+            "the directory of the organisation does not count yet",
+            "l'annuaire de l'organisation ne compte pas encore",
+        ))),
         _ => later(Paused(LOST)),
     }
 }
@@ -951,10 +1069,14 @@ fn stopped(why: &group::Error) -> Told {
     now(match why {
         group::Error::Removed => Over(REMOVED),
         group::Error::Directory(_) => Paused(TWO),
-        group::Error::Rejected(_) => {
-            Paused("a change needs a newer version of this program: update it")
-        }
-        _ => Paused("this device cannot follow the group: it has to come back as a new one"),
+        group::Error::Rejected(_) => Paused((
+            "a change needs a newer version of this program: update it",
+            "un changement demande une version plus récente de ce programme : mets-le à jour",
+        )),
+        _ => Paused((
+            "this device cannot follow the group: it has to come back as a new one",
+            "cet appareil ne peut plus suivre le groupe : il doit revenir comme un nouvel appareil",
+        )),
     })
 }
 

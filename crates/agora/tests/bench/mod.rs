@@ -10,7 +10,7 @@ use crate::{
 use agora::{
     follow::Follow,
     keeper::{Keeper, Next, Place},
-    room::{Came, Desk, Dropped, Order, Room, Standing, What},
+    room::{Came, Desk, Dropped, Order, Room, Standing, What, Words},
 };
 use agora_awslc::AwsLc;
 use agora_client::{Arrival, Arrivals, Client, Error, Transport};
@@ -191,6 +191,12 @@ impl TestDesk {
         Ok(how(&mut book))
     }
 }
+/// Both languages say it, with the same numbers and digests.
+pub fn assert_two(why: &Words) {
+    let digits = |text: &str| text.chars().filter(char::is_ascii_digit).collect::<String>();
+    assert!(!why.fr.is_empty() && why.fr != why.en, "{why:?}");
+    assert_eq!(digits(&why.en), digits(&why.fr), "{why:?}");
+}
 impl Desk for TestDesk {
     fn entered(&self, room: Room<'_>, by: &DeviceId, at: Position) -> io::Result<()> {
         self.call("entered".to_owned(), |book| {
@@ -312,6 +318,9 @@ impl Desk for TestDesk {
         })
     }
     fn stands(&self, _: &LogId, standing: Standing) -> io::Result<()> {
+        if let Standing::Warns(why) | Standing::Paused(why) | Standing::Over(why) = &standing {
+            assert_two(why);
+        }
         let what = format!("stands {standing:?}");
         let how = |book: &mut Book| book.stands.push(standing.clone());
         if matches!(standing, Standing::Over(_)) {
@@ -633,7 +642,7 @@ impl<'a> Player<'a> {
     /// The reason why it is paused or over.
     pub fn why(&self) -> String {
         match self.standing() {
-            Some(Standing::Warns(why) | Standing::Paused(why) | Standing::Over(why)) => why,
+            Some(Standing::Warns(why) | Standing::Paused(why) | Standing::Over(why)) => why.en,
             other => panic!("expected a reason, got {other:?}"),
         }
     }

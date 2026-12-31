@@ -57,7 +57,7 @@ fn emptied(agent: &Machine, log: &LogId, gone: impl Fn(u64) -> bool + Send + 'st
 /// The owner hears that this device has to be invited again there.
 fn is_told(control: &Control, log: &LogId) -> bool {
     let troubles = control.troubles();
-    troubles.get(&Some(log.clone())).is_some_and(|why| why.contains("does not serve"))
+    troubles.get(&Some(log.clone())).is_some_and(|why| why.en.contains("does not serve"))
 }
 fn write_first(crowd: &Crowd, by: &DeviceId, log: &LogId, payload: &[u8]) {
     let (cites, world) = (Chain::start(log).position(), &crowd.g.world);
@@ -385,7 +385,7 @@ fn a_vault_without_the_key_of_the_arrivals_leaves_the_channels() {
         agent.until("the note", |book| book.notes() == ["hello"]);
         let said = "the key in the vault does not open the folder `arrivals`";
         let is_told = |control: &Control| {
-            control.troubles().get(&None).is_some_and(|why| why.starts_with(said))
+            control.troubles().get(&None).is_some_and(|why| why.en.starts_with(said))
         };
         until("a trouble", || is_told(control));
     });
@@ -484,7 +484,7 @@ fn a_machine_that_was_revoked_says_so_and_offers_nothing() {
     pair::revoke(&crowd.g, &mut crowd.g.ledger.clone(), &agent.setup.device);
     let said = "this device was revoked: enrol the machine again";
     agent.run(|control| {
-        until("a trouble", || control.troubles().values().any(|why| why == said));
+        until("a trouble", || control.troubles().values().any(|why| why.en == said));
     });
     assert_eq!(stock(&agent).available.get(), 0);
 }

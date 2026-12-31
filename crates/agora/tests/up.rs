@@ -245,7 +245,7 @@ impl Desk for Hooked {
 }
 
 fn is_failure(standing: &Standing) -> bool {
-    matches!(standing, Standing::Paused(why) if why.contains("failed"))
+    matches!(standing, Standing::Paused(why) if why.en.contains("failed"))
 }
 
 /// Its owner answers as soon as the desk hears of the failure, before another keeper is there.

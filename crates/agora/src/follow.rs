@@ -1,6 +1,7 @@
 //! The directory of the organisation, followed on disk. Every keeper reads it before it
 //! writes, and they share what one of them read. See `docs/daemon.md`.
 
+use crate::{keeper::Two, room::Words};
 use agora_awslc::AwsLc;
 use agora_client::{Transport, twice};
 use agora_contract::{
@@ -48,31 +49,54 @@ impl From<io::Error> for Error {
         Self::Store(e)
     }
 }
-impl fmt::Display for Error {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl Error {
+    pub fn words(&self) -> Words {
         match self {
             Self::Relay(why) => {
-                write!(f, "the relay does not give the directory: {}", words(why))
+                let (en, fr) = words(why);
+                Words::new(
+                    format!("the relay does not give the directory: {en}"),
+                    format!("le relais ne donne pas l'annuaire : {fr}"),
+                )
             }
-            Self::Less => f.write_str("the relay shows less of the directory than before"),
-            Self::Store(why) => write!(f, "the directory cannot be kept: {why}"),
-            Self::Damaged => f.write_str("the folder of the directory is damaged"),
+            Self::Less => Words::new(
+                "the relay shows less of the directory than before",
+                "le relais montre moins de l'annuaire qu'avant",
+            ),
+            Self::Store(why) => Words::new(
+                format!("the directory cannot be kept: {why}"),
+                format!("l'annuaire ne peut pas être gardé : {why}"),
+            ),
+            Self::Damaged => Words::new(
+                "the folder of the directory is damaged",
+                "le dossier de l'annuaire est abîmé",
+            ),
         }
+    }
+}
+/// In English, for a terminal.
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.words().en)
     }
 }
 impl std::error::Error for Error {}
 /// Never what the relay writes: a person reads these ones before they decide.
-fn words(why: &agora_client::Error) -> &'static str {
+fn words(why: &agora_client::Error) -> Two {
     use agora_client::Error;
     match why {
-        Error::Transport => "it does not answer",
+        Error::Transport => ("it does not answer", "il ne répond pas"),
         Error::Refused(refusal) => match refusal.error_code {
-            Code::UnknownLog => "it has none for this account",
-            Code::TokenRefused | Code::UnknownDevice => "it does not know this device",
-            Code::Draining | Code::RateExceeded => "it asks to come back later",
-            _ => "it refuses",
+            Code::UnknownLog => ("it has none for this account", "il n'en a pas pour ce compte"),
+            Code::TokenRefused | Code::UnknownDevice => {
+                ("it does not know this device", "il ne connaît pas cet appareil")
+            }
+            Code::Draining | Code::RateExceeded => {
+                ("it asks to come back later", "il demande de revenir plus tard")
+            }
+            _ => ("it refuses", "il refuse"),
         },
-        _ => "its answer makes no sense",
+        _ => ("its answer makes no sense", "sa réponse n'a pas de sens"),
     }
 }
 
@@ -119,17 +143,34 @@ pub struct Ends {
     /// The last line that the relay spoke of.
     told: Number,
 }
-impl fmt::Display for Ends {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl Ends {
+    pub fn words(&self) -> Words {
         let (Position { number, digest }, (shown, there)) = (self.held, self.shown);
-        write!(f, "This device read line {}, {digest}. The relay ", number.get())?;
+        let n = number.get();
+        let why = Words::new(
+            format!("This device read line {n}, {digest}. The relay "),
+            format!("Cet appareil a lu la ligne {n}, {digest}. Le relais "),
+        );
         match there {
             _ if self.told > number && shown >= number => {
-                write!(f, "spoke of line {}, and does not show it", self.told.get())
+                let n = self.told.get();
+                why.and(
+                    &format!("spoke of line {n}, and does not show it"),
+                    &format!("a parlé de la ligne {n}, et ne la montre pas"),
+                )
             }
-            Some(digest) if shown < number => write!(f, "ends at line {}, {digest}", shown.get()),
-            None => f.write_str("shows none"),
-            _ => f.write_str("was restored, and lacks a line that counted before"),
+            Some(digest) if shown < number => {
+                let n = shown.get();
+                why.and(
+                    &format!("ends at line {n}, {digest}"),
+                    &format!("s'arrête à la ligne {n}, {digest}"),
+                )
+            }
+            None => why.and("shows none", "n'en montre aucune"),
+            _ => why.and(
+                "was restored, and lacks a line that counted before",
+                "a été restauré, et il lui manque une ligne qui comptait avant",
+            ),
         }
     }
 }

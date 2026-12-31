@@ -54,7 +54,7 @@ fn nothing_leaves_before_a_line_that_was_announced_is_shown() {
         control.news(log);
         agent.until("it says so", |book| {
             let less = "the relay shows less of the directory";
-            matches!(book.standing(), Some(Standing::Paused(why)) if why.starts_with(less))
+            matches!(book.standing(), Some(Standing::Paused(why)) if why.en.starts_with(less))
         });
         assert!(short.load(Relaxed) > 0);
         let all = crowd.g.world.page(&crowd.g.admin.id, log, 0).unwrap();

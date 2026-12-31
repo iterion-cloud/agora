@@ -184,7 +184,7 @@ fn a_restored_directory_has_every_line_of_the_one_before() {
     }
     assert!(matches!(follow.read(&way), Err(Error::Less)));
     let said = "The relay was restored, and lacks a line that counted before";
-    assert_eq!(follow.ends().to_string(), format!("{}{said}", read_up_to(&after)));
+    assert_eq!(follow.ends().words().en, format!("{}{said}", read_up_to(&after)));
     // The owner may say that it is right as it is, for good.
     let chosen = pair::root();
     let copy = |name: &str| {
@@ -264,7 +264,7 @@ fn a_line_that_was_announced_has_to_be_shown() {
     assert!(follow.goes_on());
     assert!(matches!(follow.read(&way), Err(Error::Less)));
     let said = format!("The relay spoke of line {}, and does not show it", next.get());
-    assert_eq!(follow.ends().to_string(), format!("{}{said}", read_up_to(&g.ledger)));
+    assert_eq!(follow.ends().words().en, format!("{}{said}", read_up_to(&g.ledger)));
     let mut ledger = g.ledger.clone();
     revoke(&g, &mut ledger, &g.machine.id);
     assert_eq!(follow.read(&way).unwrap().position(), ledger.position());
@@ -306,7 +306,7 @@ fn the_owner_can_say_that_the_directory_ends_before() {
     assert!(matches!(follow.read(&way), Err(Error::Less)));
     // Both sides, to compare with the holder of the key.
     let said = format!("The relay ends at line {}, {}", last.number.get(), last.digest);
-    assert_eq!(follow.ends().to_string(), format!("{}{said}", read_up_to(&follow.ledger())));
+    assert_eq!(follow.ends().words().en, format!("{}{said}", read_up_to(&follow.ledger())));
     assert_eq!(follow.change(&way, Grown::point(&g.ledger)).unwrap().position(), last);
     drop(follow);
     let follow = open(&g, &root).unwrap();

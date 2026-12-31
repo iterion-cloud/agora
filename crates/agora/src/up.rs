@@ -3,8 +3,8 @@
 
 use crate::{
     follow::{self, Ends, Follow, Told, folder},
-    keeper::{Decision, Keeper, Next, Place, REREAD, identity, words},
-    room::{Desk, Standing},
+    keeper::{Decision, Keeper, Next, Place, REREAD, Two, identity, words},
+    room::{Desk, Standing, Words},
 };
 use agora_awslc::AwsLc;
 use agora_client::{Arrival, Arrivals, Error, Look, Transport, logs};
@@ -56,8 +56,12 @@ const ASK: Duration = Duration::from_secs(60);
 /// too, one is read again that does not show yet all that the relay spoke of.
 const UNHEARD: Duration = Duration::from_secs(5);
 /// The members have this device in their group, and it cannot read there.
-const REFUSED: &str = "a member let this device in by a welcome that does not serve: it has to be \
-                       removed there, and invited again";
+const REFUSED: Two = (
+    "a member let this device in by a welcome that does not serve: it has to be removed there, and \
+     invited again",
+    "un membre a fait entrer cet appareil par une bienvenue qui ne sert pas : il faut l'y retirer, \
+     puis le réinviter",
+);
 /// How often the clocks are compared: one of them stops while the machine sleeps.
 const TICK: Duration = Duration::from_secs(10);
 const SLEPT: Duration = Duration::from_secs(30);
@@ -108,27 +112,100 @@ pub enum Down {
     /// What this device keeps in front of the channels where it is not.
     Arrivals(Error),
     /// What could not be done, and why.
-    Client(&'static str, Error),
+    Client(Two, Error),
     Io(io::Error),
 }
-impl fmt::Display for Down {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl Down {
+    pub fn words(&self) -> Words {
         match self {
-            Self::Vault(why) => why.fmt(f),
-            Self::Entry(name) => write!(f, "the vault does not hold a good `{name}`"),
-            Self::Relay(why) => write!(f, "the relay cannot be used: {why}"),
-            Self::Directory(why) => why.fmt(f),
-            Self::Less(ends) => write!(f, "{}. {ends}", follow::Error::Less),
-            Self::Revoked => f.write_str("this device was revoked: enrol the machine again"),
-            Self::Arrivals(Error::Authentication | Error::StorageFormat) => f.write_str(
+            Self::Vault(why) => of_vault(why),
+            Self::Entry(name) => Words::new(
+                format!("the vault does not hold a good `{name}`"),
+                format!("le coffre ne contient pas de bon `{name}`"),
+            ),
+            Self::Relay(why) => Words::new(
+                format!("the relay cannot be used: {why}"),
+                format!("le relais ne peut pas servir : {why}"),
+            ),
+            Self::Directory(why) => why.words(),
+            Self::Less(ends) => {
+                let ends = ends.words();
+                follow::Error::Less.words().and(". ", ". ").and(&ends.en, &ends.fr)
+            }
+            Self::Revoked => Words::new(
+                "this device was revoked: enrol the machine again",
+                "cet appareil a été révoqué : inscris la machine à nouveau",
+            ),
+            Self::Arrivals(Error::Authentication | Error::StorageFormat) => Words::new(
                 "the key in the vault does not open the folder `arrivals`: this device comes in \
                  no new channel",
+                "la clé du coffre n'ouvre pas le dossier `arrivals` : cet appareil n'entre dans \
+                 aucun nouveau canal",
             ),
-            Self::Arrivals(why) => write!(f, "the folder `arrivals`: {}", words(why)),
-            Self::Client(what, why) => write!(f, "{what}: {}", words(why)),
-            Self::Io(why) => write!(f, "a folder or a thread that the daemon needs: {why}"),
+            Self::Arrivals(why) => {
+                let (en, fr) = words(why);
+                Words::new(
+                    format!("the folder `arrivals`: {en}"),
+                    format!("le dossier `arrivals` : {fr}"),
+                )
+            }
+            Self::Client(what, why) => {
+                let (en, fr) = words(why);
+                Words::new(format!("{}: {en}", what.0), format!("{} : {fr}", what.1))
+            }
+            Self::Io(why) => Words::new(
+                format!("a folder or a thread that the daemon needs: {why}"),
+                format!("un dossier ou un fil dont le démon a besoin : {why}"),
+            ),
         }
     }
+}
+/// In English, for a terminal.
+impl fmt::Display for Down {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.words().en)
+    }
+}
+/// The vault has its own words in English.
+fn of_vault(why: &agora_vault::Error) -> Words {
+    use agora_vault::Error;
+    let fr = match why {
+        Error::Io(why) => format!("le coffre ne peut pas être lu ou écrit : {why}"),
+        Error::OtherWay(way) => format!("ce coffre s'ouvre autrement : {way:?}"),
+        Error::KeyringRefused(why) => format!("le trousseau du système a refusé : {why}"),
+        Error::OpenToOthers => "d'autres comptes ont accès au coffre".to_owned(),
+        Error::Busy => "un autre programme tient le coffre".to_owned(),
+        Error::Exists => "il y a déjà un coffre ici".to_owned(),
+        Error::Missing => "il n'y a pas de coffre ici".to_owned(),
+        Error::Format => "ce n'est pas un coffre que cette version sait lire".to_owned(),
+        Error::Authentication => {
+            "la clé, la phrase ou le nom est faux, ou le coffre a été modifié : \
+                                  rien ne peut dire lequel"
+                .to_owned()
+        }
+        Error::EmptyPassphrase => "la phrase est vide".to_owned(),
+        Error::TooLarge => "le coffre serait trop grand".to_owned(),
+        Error::Random => "le générateur aléatoire du système a échoué".to_owned(),
+        Error::Encryption => "le chiffrement a échoué".to_owned(),
+        Error::Replaced => "un autre dossier a pris la place du coffre".to_owned(),
+        Error::Reopen => {
+            "le dernier changement n'est peut-être pas durable : rouvre le coffre".to_owned()
+        }
+        Error::KeyringAbsent => {
+            "aucun trousseau du système ne répond dans cette session".to_owned()
+        }
+        Error::KeyringLocked => "le trousseau du système est verrouillé".to_owned(),
+        Error::KeyringAsks => "le trousseau du système pose une question avant un changement, et \
+                               rien ici ne peut la montrer"
+            .to_owned(),
+        Error::KeyringWithoutKey => {
+            "le trousseau du système n'a pas de clé pour ce coffre".to_owned()
+        }
+        Error::OldKeyKept => {
+            "le coffre a changé de clé, et le trousseau du système a gardé l'ancienne".to_owned()
+        }
+    };
+    Words::new(why.to_string(), fr)
 }
 impl std::error::Error for Down {}
 impl From<agora_vault::Error> for Down {
@@ -142,7 +219,7 @@ impl From<follow::Error> for Down {
     }
 }
 fn of_welcome(why: Error) -> Down {
-    Down::Client("no welcome can be read there", why)
+    Down::Client(("no welcome can be read there", "aucune bienvenue ne peut y être lue"), why)
 }
 impl From<io::Error> for Down {
     fn from(e: io::Error) -> Self {
@@ -199,7 +276,7 @@ struct Shared {
     heard: BTreeSet<LogId>,
     /// When a wait was answered last.
     answered: Option<Instant>,
-    troubles: BTreeMap<Option<LogId>, String>,
+    troubles: BTreeMap<Option<LogId>, Words>,
 }
 /// What the relay says of a log.
 #[derive(Default)]
@@ -274,18 +351,20 @@ impl Control {
             bell.ring(|rung| rung.asked.push(asked));
         }
     }
-    /// What keeps this machine from coming in a channel, or in any when none is named. In a
-    /// few words of this program.
-    pub fn troubles(&self) -> BTreeMap<Option<LogId>, String> {
+    /// What keeps this machine from coming in a channel, or in any when none is named.
+    pub fn troubles(&self) -> BTreeMap<Option<LogId>, Words> {
         let shared = lock(&self.shared);
         let mut troubles = shared.troubles.clone();
         if shared.is_deaf(Instant::now()) {
-            let slow = "the relay does not say what is new: it is asked once a minute";
-            troubles.entry(None).or_insert_with(|| slow.to_owned());
+            let slow = (
+                "the relay does not say what is new: it is asked once a minute",
+                "le relais ne dit pas ce qui est nouveau : il est interrogé une fois par minute",
+            );
+            troubles.entry(None).or_insert_with(|| slow.into());
         }
         troubles
     }
-    fn trouble(&self, log: Option<&LogId>, why: Option<String>) {
+    fn trouble(&self, log: Option<&LogId>, why: Option<Words>) {
         let mut shared = lock(&self.shared);
         match why {
             Some(why) => _ = shared.troubles.insert(log.cloned(), why),
@@ -678,7 +757,7 @@ impl<'s, T: Relay> Door<'s, '_, T> {
             }
             if Instant::now() >= next {
                 let done = self.round();
-                control.trouble(None, done.err().map(|why| why.to_string()));
+                control.trouble(None, done.err().map(|why| why.words()));
                 last = Instant::now();
                 next = last + if self.late.times == 0 { ROUND } else { again(self.late.times) };
             }
@@ -759,7 +838,15 @@ impl<'s, T: Relay> Door<'s, '_, T> {
         }
         let (last, daily) = (self.done, self.daily());
         let logs = logs(relay, &machine.id);
-        let logs = logs.map_err(|why| Down::Client("the relay does not list its channels", why));
+        let logs = logs.map_err(|why| {
+            Down::Client(
+                (
+                    "the relay does not list its channels",
+                    "le relais ne donne pas la liste de ses canaux",
+                ),
+                why,
+            )
+        });
         let mut looked = logs.and_then(|logs| self.look(logs));
         if self.done != last {
             // A crash leaves the next start one day to look at again, at most.
@@ -780,7 +867,13 @@ impl<'s, T: Relay> Door<'s, '_, T> {
             return Ok(());
         }
         let done = self.arrivals()?.publish(relay, &identity(machine), now);
-        let refused = |why| Down::Client("others cannot take a key package of this device", why);
+        let refused = |why| {
+            let what = (
+                "others cannot take a key package of this device",
+                "les autres ne peuvent pas prendre une clé d'accueil de cet appareil",
+            );
+            Down::Client(what, why)
+        };
         self.settle(done).map_err(refused)?;
         self.done = Some(now);
         Ok(())
@@ -805,13 +898,13 @@ impl<'s, T: Relay> Door<'s, '_, T> {
             let (waits, mut why) = (self.stores.waits(&one.log, self.nth(&one.log)), None);
             if waits || self.arrivals()?.looked(&one.log) < one.last {
                 let found = self.knock(&one.log);
-                why = found.unwrap_or_else(|why| Some(why.to_string()));
+                why = found.unwrap_or_else(|why| Some(why.words()));
             }
             // The relay may have dropped the welcome of an arrival that a crash cut.
             let waits = self.stores.waits(&one.log, self.nth(&one.log));
             let arrivals = self.arrivals()?;
             if waits || arrivals.refused(&one.log) {
-                why.get_or_insert_with(|| REFUSED.to_owned());
+                why.get_or_insert_with(|| REFUSED.into());
             }
             let looked = arrivals.looked(&one.log);
             control.trouble(Some(&one.log), why);
@@ -837,7 +930,7 @@ impl<'s, T: Relay> Door<'s, '_, T> {
     }
 
     /// Look for a welcome in this log, to its end. It answers what keeps this device out.
-    fn knock(&mut self, log: &LogId) -> Result<Option<String>, Down> {
+    fn knock(&mut self, log: &LogId) -> Result<Option<Words>, Down> {
         let Ways { relay, follow, control, .. } = self.ways;
         while !control.stopped() {
             let before = self.arrivals()?.looked(log);
@@ -858,8 +951,10 @@ impl<'s, T: Relay> Door<'s, '_, T> {
                     Some(Arrival::Refused { .. }) => continue,
                     Some(Arrival::Unjudged { number, .. }) => {
                         let n = number.get();
-                        let text = format!("this device cannot judge the welcome of the entry {n}");
-                        return Ok(Some(text));
+                        return Ok(Some(Words::new(
+                            format!("this device cannot judge the welcome of the entry {n}"),
+                            format!("cet appareil ne peut pas juger la bienvenue de l'entrée {n}"),
+                        )));
                     }
                 },
             };
@@ -904,7 +999,7 @@ impl<'s, T: Relay> Door<'s, '_, T> {
 
     /// Start the keeper of this channel, with its last store. When that fails, it says why, and
     /// the next round tries again. The one before `failed`: this one rests, or wakes with news.
-    fn start(&mut self, log: &LogId, failed: bool) -> Result<(), String> {
+    fn start(&mut self, log: &LogId, failed: bool) -> Result<(), Words> {
         self.owed.insert(log.clone(), failed);
         // First: from here on, what is new is for this one.
         let bell = self.ways.control.keeper(log);
@@ -925,21 +1020,40 @@ impl<'s, T: Relay> Door<'s, '_, T> {
         log: &LogId,
         failed: bool,
         bell: Arc<Bell>,
-    ) -> Result<ScopedJoinHandle<'s, ()>, String> {
+    ) -> Result<ScopedJoinHandle<'s, ()>, Words> {
         let ways = self.ways;
         if failed {
             // First, so that the last word is the one of the new keeper. What the last
             // transaction left in the store is whole.
-            let why = "the keeper of this channel failed, and starts again".to_owned();
+            let why = Words::new(
+                "the keeper of this channel failed, and starts again",
+                "le gardien de ce canal a échoué, et redémarre",
+            );
             let told = ways.desk.stands(log, Standing::Paused(why));
-            told.map_err(|why| format!("its owner cannot be told that its keeper failed: {why}"))?;
+            told.map_err(|why| {
+                Words::new(
+                    format!("its owner cannot be told that its keeper failed: {why}"),
+                    format!(
+                        "on ne peut pas dire à son propriétaire que son gardien a échoué : {why}"
+                    ),
+                )
+            })?;
         }
-        let place = self.last_place(log).map_err(|why| format!("no keeper starts there: {why}"))?;
+        let place = self.last_place(log).map_err(|why| {
+            let why = why.words();
+            Words::new("no keeper starts there: ", "aucun gardien n'y démarre : ")
+                .and(&why.en, &why.fr)
+        })?;
         let rest = if failed { ROUND } else { Duration::ZERO };
         let keeper = Keeper::new(ways.machine, ways.follow, place);
         let run = move || keep(ways, &bell, keeper, rest);
         let spawned = thread::Builder::new().spawn_scoped(self.scope, run);
-        spawned.map_err(|why| format!("the system gives no thread to its keeper: {why}"))
+        spawned.map_err(|why| {
+            Words::new(
+                format!("the system gives no thread to its keeper: {why}"),
+                format!("le système ne donne pas de fil à son gardien : {why}"),
+            )
+        })
     }
     fn last_place(&mut self, log: &LogId) -> Result<Place, Down> {
         let (nth, channel) = (self.nth(log) - 1, self.stores.channel(log));
@@ -1100,7 +1214,7 @@ mod tests {
         assert_eq!(control.names(), at(&[(0, 0), (1, 4), (2, 5), (3, 4)]));
         // One that is closed, or no longer there, keeps nobody out, but for a channel that this
         // device is in.
-        let trouble = |n| control.trouble(Some(&log(n)), Some("trouble".to_owned()));
+        let trouble = |n| control.trouble(Some(&log(n)), Some(REFUSED.into()));
         (1..=4).for_each(trouble);
         let list = [list[0].clone(), Log { closed: true, ..list[1].clone() }];
         control.listed(&list, &BTreeMap::from([(log(4), true)]));

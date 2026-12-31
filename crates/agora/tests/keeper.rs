@@ -477,7 +477,7 @@ fn each_refusal_has_its_words_and_none_of_the_relay() {
         }
         match bob.standing().unwrap() {
             Standing::Away => assert_eq!(said, away, "{code}"),
-            Standing::Paused(why) => assert_eq!(why, said, "{code}"),
+            Standing::Paused(why) => assert_eq!(why.en, said, "{code}"),
             other => panic!("{code}: {other:?}"),
         }
         bob.way.heal();
@@ -1706,7 +1706,7 @@ impl Story<'_> {
                 let before = player.desk.book().trace.len();
                 let next = player.later();
                 self.trace.push(format!("{who} rests, {next:?}, {:?}", player.standing()));
-                if matches!(player.standing(), Some(Standing::Paused(why)) if why.starts_with(BEHIND))
+                if matches!(player.standing(), Some(Standing::Paused(why)) if why.en.starts_with(BEHIND))
                 {
                     let keeper = player.keeper.as_mut().unwrap();
                     keeper.decide(&player.way, &player.desk, Decision::Forget).unwrap();

@@ -162,7 +162,9 @@ badly. The rest is told at once.
 - **A store that serves no more ends its keeper too**, once the owner was told: it does not open, or what
   it had still to read passed its retention. An administrator takes this device out and invites it again:
   it comes back in another store.
-- **These words are those of the program.** Neither the text of a refusal nor a name goes in them. They
+- **These words are those of the program, in English and in French.** Each reason is a `Words`, written in
+  both languages where it is found, and the page shows the one of its reader. The same goes for
+  `Control::troubles`. Neither the text of a refusal nor a name goes in them. They
   say it when a revoked device is still in the channel: no note leaves until it is out.
 - **A relay that says one thing, then another, is left alone too**: after four turns in a row that ask
   for another one and settle nothing, the next one waits, as after a failure.
