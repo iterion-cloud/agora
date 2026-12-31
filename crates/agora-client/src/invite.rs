@@ -23,6 +23,10 @@ pub(crate) struct Invitations {
     taken: Vec<Taking>,
     staged: Option<Staged>,
     asking: BTreeSet<DeviceId>,
+    /// The members that this device let in, and whose welcome it gave up.
+    unwelcomed: BTreeSet<DeviceId>,
+    /// Those that a change of this device let in, and that no change took out since.
+    owed: BTreeSet<DeviceId>,
     /// The largest payload that the relay takes, as it said last.
     pub entry_bytes: u64,
 }
@@ -45,6 +49,12 @@ struct Staged {
     change: Option<Point>,
 }
 impl Invitations {
+    pub fn owes(&self, device: &DeviceId) -> bool {
+        self.owed.contains(device)
+    }
+    pub fn unwelcome(&mut self, devices: Vec<DeviceId>) {
+        self.unwelcomed.extend(devices);
+    }
     /// The devices that the change under this request lets in.
     pub fn lets_in(&self, request: &RequestId) -> &[DeviceId] {
         let staged = self.staged.as_ref().filter(|staged| staged.request == *request);
@@ -75,6 +85,7 @@ impl Invitations {
                 match &mut self.staged {
                     Some(staged) if own && staged.request == entry.request => {
                         staged.change = Some(Point { number: entry.number, digest: here.digest });
+                        self.owed.extend(staged.to.iter().cloned());
                     }
                     // Another change won the epoch.
                     Some(staged) if staged.change.is_none() => self.staged = None,
@@ -82,6 +93,8 @@ impl Invitations {
                 }
                 let members: BTreeSet<_> = group.members().collect();
                 self.asking.retain(|device| !members.contains(device));
+                self.unwelcomed.retain(|device| members.contains(device));
+                self.owed.retain(|device| members.contains(device));
                 self.taken.retain(|taking| !members.contains(&taking.device));
             }
             _ => (),
@@ -218,6 +231,11 @@ impl Client {
     pub fn asking(&self, ledger: &Ledger) -> Result<Vec<DeviceId>, Error> {
         let asking = self.store.read()?.invitations.asking.into_iter();
         Ok(asking.filter(|device| ledger.revoked(device).is_none()).collect())
+    }
+    /// The members that this device let in and whose welcome it gave up, by `withdraw` or
+    /// `abandon`. They read nothing: `remove` each, then invite again those still wanted.
+    pub fn unwelcomed(&self) -> Result<Vec<DeviceId>, Error> {
+        Ok(self.store.read()?.invitations.unwelcomed.into_iter().collect())
     }
     /// Who reads what is written here: the devices of the group.
     pub fn members(&self) -> Result<Vec<DeviceId>, Error> {

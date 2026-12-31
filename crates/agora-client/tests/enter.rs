@@ -5,10 +5,10 @@ mod common;
 mod crowd;
 mod pair;
 use agora_awslc::AwsLc;
-use agora_client::{Arrival, Arrivals, Error};
+use agora_client::{Arrival, Arrivals, Error, Look};
 use agora_contract::{
     frame::{Detail, Point},
-    ids::{DeviceId, LogId},
+    ids::{DeviceId, LogId, RequestId},
     relay::{Append, Chain, Code, Page, Progress, Slot, Take, Taken},
 };
 use agora_core::{
@@ -67,6 +67,14 @@ impl<'a> Guest<'a> {
     fn knock(&mut self) -> Result<Arrival, Error> {
         let arrivals = self.arrivals.as_mut().unwrap();
         arrivals.enter(&self.link, &self.id, &self.ledger, &self.log, &self.dirs[1], self.key)
+    }
+    fn look(&mut self) -> Look {
+        self.arrivals.as_mut().unwrap().look(&self.link, &self.ledger, &self.log).unwrap()
+    }
+    /// The request to come in, signed anew once the log shows the one before.
+    fn ask(&mut self) -> RequestId {
+        let at = now(&self.ledger);
+        self.arrivals.as_mut().unwrap().ask(&self.id, at, &self.log).unwrap()
     }
     /// Comes in, whatever the number of pages.
     fn enter(&mut self) -> Host<'a> {
@@ -133,6 +141,13 @@ fn two_devices_meet_and_write_to_each_other() {
     bob.queue(b"hello").unwrap();
     bob.flush(&link);
     let mut inside = agent.enter();
+    let by = Some(crowd.g.member.id.clone());
+    assert_eq!(inside.client().let_in_by().unwrap(), by);
+    inside.reopen();
+    assert_eq!(inside.client().let_in_by().unwrap(), by);
+    inside.client().know_who_let_in().unwrap();
+    inside.reopen();
+    assert_eq!(inside.client().let_in_by().unwrap(), None);
     // The rest of the log comes first.
     assert!(matches!(inside.queue(b"early"), Err(Error::Pending)));
     assert_eq!(inside.read(&agent.link).1, ["welcome", "hello"]);
@@ -152,12 +167,7 @@ fn a_request_to_come_in_leaves_until_the_log_shows_it() {
     crowd.open(&bob.log);
     let link = Link::new(&crowd.g, &crowd.g.member.id);
     let mut agent = Guest::new(&crowd, AGENT, &bob.log);
-    let log = agent.log.clone();
-    let ask = |agent: &mut Guest| {
-        let at = now(&agent.ledger);
-        agent.arrivals.as_mut().unwrap().ask(&agent.id, at, &log).unwrap()
-    };
-    let first = ask(&mut agent);
+    let first = agent.ask();
     // Not before the end of the log is sure: it could have the request, or a welcome.
     let posts = agent.link.posts.get();
     agent.link.twist(dated);
@@ -166,7 +176,7 @@ fn a_request_to_come_in_leaves_until_the_log_shows_it() {
     agent.link.lose.set(true);
     assert!(matches!(agent.knock(), Err(Error::Transport)));
     agent.reopen();
-    assert_eq!(ask(&mut agent), first);
+    assert_eq!(agent.ask(), first);
     let posts = agent.link.posts.get();
     assert_eq!(tell(&agent.knock().unwrap()), "waits CaughtUp");
     assert_eq!(agent.link.posts.get(), posts);
@@ -175,7 +185,39 @@ fn a_request_to_come_in_leaves_until_the_log_shows_it() {
     let_in(&mut bob, &link, agent.id.device);
     assert!(bob.asking().is_empty());
     agent.enter();
-    assert_ne!(ask(&mut agent), first);
+    assert_ne!(agent.ask(), first);
+}
+
+/// A host looks everywhere, and makes a place for a channel only in front of a welcome.
+#[test]
+fn a_look_needs_no_place_and_sends_nothing() {
+    let crowd = Crowd::new();
+    let (_, mut bob) = start(&crowd);
+    crowd.open(&bob.log);
+    let (log, link) = (bob.log.clone(), Link::new(&crowd.g, &crowd.g.member.id));
+    let mut agent = Guest::new(&crowd, AGENT, &log);
+    let last = || crowd.g.world.page(&crowd.g.admin.id, &log, 0).unwrap().len() as u64;
+    let end = Look::Nothing(Progress::CaughtUp);
+    let (first, posts) = (agent.ask(), agent.link.posts.get());
+    assert_eq!((agent.look(), agent.arrivals().looked(&log).get()), (end, last()));
+    // Only `keep` writes that down.
+    agent.reopen();
+    assert_eq!((agent.arrivals().looked(&log).get(), agent.look()), (0, end));
+    agent.arrivals().keep().unwrap();
+    agent.reopen();
+    assert_eq!(agent.arrivals().looked(&log).get(), last());
+    assert_eq!(agent.link.posts.get(), posts);
+    // It sees the request that `enter` sent.
+    assert_eq!(tell(&agent.knock().unwrap()), "waits CaughtUp");
+    assert_eq!((agent.link.posts.get(), agent.ask()), (posts + 1, first.clone()));
+    assert_eq!(agent.look(), end);
+    agent.reopen();
+    assert_ne!(agent.ask(), first);
+    bob.read(&link);
+    let_in(&mut bob, &link, agent.id.device);
+    assert_eq!([agent.look(), agent.look()], [Look::Welcome; 2]);
+    assert!(!agent.dirs[1].join("state").exists());
+    agent.enter();
 }
 
 /// The one who invites is in the group, and lies about the log.
@@ -342,6 +384,23 @@ fn a_host_that_stopped_as_its_device_came_in_finds_its_client() {
     assert_eq!(tell(&agent.knock().unwrap()), "waits CaughtUp");
 }
 
+/// The directory revoked the one who let it in, before the host knew that it was in.
+#[test]
+fn a_host_that_stopped_as_its_device_came_in_asks_the_directory_again() {
+    let crowd = Crowd::new();
+    let (_, mut bob) = start(&crowd);
+    let link = Link::new(&crowd.g, &crowd.g.member.id);
+    let mut agent = Guest::new(&crowd, AGENT, &bob.log);
+    let_in(&mut bob, &link, agent.id.device);
+    drop(agent.enter());
+    revoke(&crowd.g, &mut agent.ledger, bob.id.device);
+    agent.reopen();
+    assert!(!agent.arrivals().refused(&bob.log));
+    assert_eq!(tell(&agent.knock().unwrap()), "refused Revoked");
+    assert_eq!(tell(&agent.knock().unwrap()), "waits CaughtUp");
+    assert!(agent.arrivals().refused(&bob.log));
+}
+
 /// A welcome that opens nothing, by the last entry that its author read.
 fn false_welcome(by: &Member, directory: Point, to: &DeviceId) -> Append {
     let at = by.chain.position();
@@ -381,13 +440,19 @@ fn a_welcome_whose_change_was_emptied_is_passed() {
     let mut agent = Guest::new(&crowd, AGENT, &bob.log);
     let_in(&mut bob, &link, agent.id.device);
     agent.link.emptied.set(bob.client().position().unwrap().number.get() - 1);
+    let log = bob.log.clone();
+    assert!(!agent.arrivals().refused(&log));
     assert_eq!(tell(&agent.knock().unwrap()), "refused Invitation");
     assert_eq!(tell(&agent.knock().unwrap()), "waits CaughtUp");
+    // The host says so until another one lets it in.
+    agent.reopen();
+    assert!(agent.arrivals().refused(&log));
     alice.read();
     alice.remove(agent.id.device);
     bob.read(&link);
     let_in(&mut bob, &link, agent.id.device);
     agent.enter();
+    assert!(!agent.arrivals().refused(&log));
 }
 
 /// The members refuse it at once, whatever it cites, and so does a newcomer.
@@ -471,12 +536,13 @@ fn a_welcome_that_lets_nobody_in_is_passed() {
     agent.arrivals = Some(Arrivals::create(dir, key, agent.id.device.clone()).unwrap());
     assert_eq!(tell(&agent.knock().unwrap()), "refused Mls(\"stage welcome\")");
     assert_eq!(tell(&agent.knock().unwrap()), "waits CaughtUp");
+    assert!(agent.arrivals().refused(&bob.log));
     // The directory revoked the one who invites.
     let mut carol = Guest::new(&crowd, CAROL, &bob.log);
     let_in(&mut bob, &link, carol.id.device);
     revoke(&crowd.g, &mut carol.ledger, &crowd.g.member.id);
     assert_eq!(tell(&carol.knock().unwrap()), "refused Revoked");
-    assert!(!carol.dirs[1].join("state").exists());
+    assert!(!carol.dirs[1].join("state").exists() && carol.arrivals().refused(&bob.log));
 }
 
 /// The one who invites had read more of the directory.

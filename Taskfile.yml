@@ -48,10 +48,11 @@ tasks:
     cmds: ['python3 scripts/vectors.py --check']
 
   cross:
-    desc: Check that the contract and core crates compile for Android and iPhone, and `agora` for macOS
+    desc: Check that the contract and core crates compile for Android and iPhone, and `agora` without its daemon for macOS
     cmds:
       - cargo check --locked -p agora-contract -p agora-core --target aarch64-linux-android --target aarch64-apple-ios
-      - cargo check --locked -p agora --target aarch64-apple-darwin
+      # Without the daemon: Linux cannot build the C code of AWS-LC for macOS.
+      - cargo check --locked -p agora --no-default-features --target aarch64-apple-darwin
 
   android:
     desc: Build and verify the ARM64 libraries with NDK r29 on Linux x86-64

@@ -43,6 +43,10 @@ impl Group {
     pub(super) fn active(&self) -> Result<(), Error> {
         if self.inner.is_active() { Ok(()) } else { Err(Error::Removed) }
     }
+    /// Whether no change took this very device out.
+    pub fn is_in(&self) -> bool {
+        self.inner.is_active()
+    }
     pub(super) fn has(&self, id: &DeviceId) -> bool {
         let id = id.as_str().as_bytes();
         self.inner.members().any(|m| m.credential.serialized_content() == id)
@@ -108,16 +112,21 @@ impl Group {
     pub fn members(&self) -> impl Iterator<Item = DeviceId> {
         self.inner.members().filter_map(|m| device(&m.credential).ok())
     }
-    /// Who reads what is written here, each member by its owner. One that the directory
-    /// revoked still reads until it is out, so it is there too.
-    pub fn owners(&self, ledger: &Ledger) -> Result<Vec<Owner>, Error> {
+    /// Who reads what is written here: every member, and whose device it is. One that the
+    /// directory revoked still reads until it is out, so it is there too.
+    pub fn roster(&self, ledger: &Ledger) -> Result<Vec<(DeviceId, Owner)>, Error> {
         check_directory(self.inner.extensions(), ledger)?;
-        let owner = |member: Member| {
+        let owned = |member: Member| {
             let id = device(&member.credential)?;
             let known = ledger.enrolled(&id, self.membership.floor.number);
-            known.map(|device| device.owner.clone()).ok_or(Error::Identity)
+            let owner = known.ok_or(Error::Identity)?.owner.clone();
+            Ok((id, owner))
         };
-        self.inner.members().map(owner).collect()
+        self.inner.members().map(owned).collect()
+    }
+    /// The same without the devices.
+    pub fn owners(&self, ledger: &Ledger) -> Result<Vec<Owner>, Error> {
+        Ok(self.roster(ledger)?.into_iter().map(|(_, owner)| owner).collect())
     }
     /// The members that the log shut out. Nothing leaves until each is removed.
     pub fn shut_out(&self) -> impl Iterator<Item = DeviceId> {

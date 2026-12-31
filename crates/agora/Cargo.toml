@@ -9,20 +9,44 @@ repository.workspace = true
 publish.workspace = true
 version.workspace = true
 
+[features]
+default = ["daemon"]
+# What holds the keys. It brings AWS-LC, whose C code Linux cannot build for macOS.
+daemon = [
+    "dep:agora-awslc",
+    "dep:agora-client",
+    "dep:agora-core",
+    "dep:agora-transport",
+    "dep:agora-vault",
+    "dep:log",
+    "dep:openmls_traits",
+    "dep:zeroize",
+]
+
 [dependencies]
+agora-awslc = { path = "../agora-awslc", optional = true }
+agora-client = { path = "../agora-client", optional = true }
 agora-contract = { path = "../agora-contract" }
+agora-core = { path = "../agora-core", optional = true }
+agora-transport = { path = "../agora-transport", optional = true }
+agora-vault = { path = "../agora-vault", optional = true }
+# `ureq` writes the token at the level `trace`: this takes that level out of the program.
+log = { version = "0.4", features = ["max_level_debug"], optional = true }
 # Who is at the other end of a socket, without unsafe code here.
 nix = { version = "0.31", default-features = false, features = ["poll", "process", "signal", "socket", "term", "user"] }
+openmls_traits = { workspace = true, optional = true }
 # The YAML of the owner's file, as events that know their line.
 saphyr-parser = "0.5"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
+zeroize = { workspace = true, optional = true }
 
 # The working directory of a process: macOS has no `/proc`.
 [target.'cfg(target_os = "macos")'.dependencies]
 sysinfo = { version = "0.40", default-features = false, features = ["system"] }
 
 [dev-dependencies]
+agora-conformance = { path = "../agora-conformance" }
 tempfile = "3"
 
 [lints]

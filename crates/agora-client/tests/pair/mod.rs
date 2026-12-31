@@ -1,6 +1,7 @@
 //! Two people in one channel. The host has the client under test. The peer reads the
 //! real log and has no store.
 #![allow(dead_code, reason = "each test file takes its part")]
+pub mod lie;
 use crate::common::{Grown, at, clock, kept, request};
 use agora_awslc::AwsLc;
 use agora_client::{Client, Error, Provider, Read, Transport};

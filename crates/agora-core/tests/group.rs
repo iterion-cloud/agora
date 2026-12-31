@@ -319,6 +319,12 @@ fn a_newcomer_accepts_a_historical_signer_without_restoring_signing_rights() {
     // She still reads what is written there, until she is out.
     let owners = second.owners(&g.ledger).unwrap();
     assert_eq!(owners.len(), 2);
+    let roster = second.roster(&g.ledger).unwrap();
+    for (person, device) in [(&g.admin_person, alice.device), (&g.member_person, bob.device)] {
+        assert!(roster.iter().any(|(id, owner)| id == device && owner.person() == person));
+        assert_eq!(g.ledger.known(device).map(|known| known.owner.person()), Some(person));
+    }
+    assert_eq!(g.ledger.known(&common::machine().id), None);
     for person in [&g.admin_person, &g.member_person] {
         assert!(owners.iter().any(|owner| owner.person() == person));
     }

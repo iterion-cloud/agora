@@ -45,7 +45,7 @@ Writes use a fresh random nonce, a new owner-only file named `state.next`, file 
 
 It can also refuse the text. `Group(Revoked)`: [remove a device](#removing-a-device) first. `Group(Policy)`: this account may not write in this channel. `Group(Removed)`: this device is out of the group. `Group(Identity)`: the directory, as you have read it, does not have this device. `Group(Directory(There))`: this directory was [restored](directory.md) and does not count yet, so read it to its end. `Group(OlderDirectory)` or `Group(Directory(Another))`: this is not the directory [that the channel goes by](#the-directory-that-a-channel-goes-by).
 
-To send several notes, queue them all, then flush them all.
+To send several notes, queue them all, then flush them all. `flush` does the same for the kinds of request that you name, and asks for your last word on each right before it leaves: the relay can take long over the one before.
 
 **Keep each text on your side before you call `queue`, with the position of the directory that you give there.** The client does not keep the text. After a crash, call `waiting` before anything else: it lists the notes still in the outbox. There is at most one identifier that you do not know, the one of the interrupted call to `queue`. Give it to that text. Then queue again, in order, each text whose request neither waits nor was `Sent`, nor was given up.
 
@@ -55,8 +55,9 @@ To send several notes, queue them all, then flush them all.
 |---|---|
 | `Stale(request)` | A change left this note behind. Nothing was sent this time. `withdraw` it, and queue its text again before any newer one |
 | `Refused` with `stale_note` | Read the log: a change is there. The note then answers `Stale` |
-| `Declined(request, code)` | The relay said twice that the log is closed, or that the request is too large. Nothing is sent any more. The log may have the request already, so read on, and try to `withdraw` it after each page. If the cause is mended, queue its text again |
+| `Declined(request, code)` | The relay said twice that the log is closed, or that the request is too large. Nothing is sent any more. The log may have the request already, so read on, and try to `withdraw` it after each page. If the cause is mended, queue its text again. When the relay says of the log that it is open after all, `retry` lets the same request leave: written again, it would leave a [gap](#limits) |
 | `Pending` | Read on: a fetched entry may shut a device out |
+| `Held` | From `flush`: your last word was no. Nothing was sent |
 | `Group(Revoked)` | A note waits, and a member is revoked. [Announce the revocation, and remove the device](#removing-a-device) first |
 | `Group(OlderDirectory)`, `Group(Directory(Another))` | As for `queue`: nothing leaves |
 | `Unwelcome(request)` | A device that this change or this [welcome](#letting-others-in) lets in was revoked, or removed, since. It was not sent. Read on, and `withdraw` it. If the answer is `NotWaiting`, the log has it, or another change won: `members` tells. After a welcome, an administrator removes those of its devices that are still members, so tell the owner when this device is not one. Then invite again the ones that you still want in |
@@ -67,6 +68,8 @@ To send several notes, queue them all, then flush them all.
 
 When a note never gets through, `abandon` gives it up whatever the relay said. It also lets go of an announcement, and `announce` then signs another one. **Write down that the text is given up before you call it**, and call it again after a crash if the note still waits.
 
+**`dropped` lists the notes that this device let go, and why**, by one of these two calls or because the log has them where they count for nobody. Each stays there until you call `know_dropped`, once you have written it down. So a crash in between loses nothing: before you queue anything, go through that list.
+
 `withdraw` and `abandon` only stop sending a note: it may be in the log already, or still arrive, and `consume` then answers `Sent`. The [message identifier](message.md) lets readers recognise a duplicate.
 
 **A note can arrive after newer ones**, when the relay did not take it as it had said. Readers open it all the same, within the [limit](#limits) below.
@@ -76,18 +79,23 @@ When a note never gets through, `abandon` gives it up whatever the relay said. I
 A device that is not in a channel has only its `Arrivals`. To come in:
 
 1. If nobody expects it, or if it still waits after a day, call `ask`: it signs a request, and the members see it. **Write down that it asked**: once the log shows the request, another call signs another one, and each stays in the log.
-2. Read the [directory](directory.md) to its end, then call `enter`, again and again, with an empty directory and a fresh key for the new store. It sends the request, reads the log, and stops at the first welcome for this device. After a crash, give the same empty directory and the same key again.
+2. Call `look` in each log that the relay lists, again and again, until it answers `Welcome`: a member lets this device in. It needs neither a place nor a key, sends nothing, and can go by the directory that you read last. `Nothing(More)` means that more is there to read. `looked` says how far that went. `keep` writes it down, and without it the next start reads the same entries again. Only `enter` sends the request of a device that asked.
+3. In front of a welcome, **read the [directory](directory.md) to its end, then call `enter`**, again and again, with an empty directory and a fresh key for the new store. The one who lets this device in may have been revoked since you read it last: when the directory cannot be read, try later. `enter` sends the request, reads the log, and stops at the first welcome for this device.
 
 | `enter` answers | What to do |
 |---|---|
 | `Waits(More)` | Call it again |
 | `Waits(_)` | Nobody let this device in yet. Try later |
-| `In { client, by }` | It is in. **Write that down before the client reads anything**: after a crash, call `enter` again with the same directory and the same key before anything else. It gives this again if the client has not moved. Only if it answers `Waits`, and a store is there, `open` it. **Show the owner who let it in, `by`, and who is there, `members`**: only that author vouches for the group. Read the log to its end before you write |
-| `Refused { by, why }` | This welcome lets nobody in, and the next call goes on after it. `Identity`: the change that lets this device in counts for nobody, so `ask` at once. `Revoked`: the directory has revoked its author. `Mls("stage welcome")`: it was made with a key package that this device does not have any more. `Invitation`: what it needs has passed its retention, or its author read another log. After these three, the members may have this device in their group all the same, until one of them removes it and invites it again: wait an hour, then `ask` |
+| `In { client, by }` | It is in. **Give the store its [name](#coming-in) before the client reads anything. Show the owner who let it in, `by`, and who is there, `members`**: only that author vouches for the group. Read the log to its end before you write |
+| `Refused { by, why }` | This welcome lets nobody in, and the next call goes on after it. If a store is in the directory given, leave it there, and give an empty one. `Revoked`: the directory has revoked its author. `Mls("stage welcome")`: it was made with a key package that this device does not have any more. `Invitation`: what it needs has passed its retention, or its author read another log. `Identity`: the change that lets this device in does not count. The members have this device in their group all the same, until one of them removes it and invites it again: wait an hour, then `ask`. `refused` says that this device is in that state, after a restart too, until another welcome lets it in |
 | `Unjudged { number, why, .. }` | `Directory(Ahead)`: [the line that it cites is not there](#a-line-that-is-not-there). `Directory(Another)`: first find out [which directory is right](#the-directory-that-a-channel-goes-by). By a false one, `skip` loses a good welcome. Otherwise update the client, or tell the owner. If it stays, `skip` goes past it. Once the directory revokes its author, it is `Refused` |
 | `Refused` with `unknown_log`, as an error | This account is not on the access list yet. The invitation puts it there |
 | `Exists` | The directory given has the store of an earlier time in this channel. Give an empty one |
 | `Authentication` | The directory given has a store under another key. After a crash, it is the one of the interrupted call: give that key. If it is lost, this device has to be removed, and invited again |
+
+`let_in_by` names the author of the welcome again, until you call `know_who_let_in`: a crash may come before you have shown it.
+
+**Give `enter` a directory that nothing else opens. Once the answer is `In`, drop the client, rename that directory, and `open` it there.** At a start, a store under the first name is an arrival that was cut. Give it to `enter` again, with the same key, before anything else: the answer is `In` once more, or `Refused` when the author of the welcome was revoked meanwhile. So a welcome never serves twice, and a device that was taken out does not come back by an old one.
 
 The first call reads the log from its start, once. Nothing before the change that lets this device in can be opened.
 
@@ -116,7 +124,7 @@ Each step can be started again from the list, after a crash or after someone els
 
 `asking` names the devices that posted a request to come in, and that the directory given does not revoke. Whether to let them in is for the [policy](policy.md) and the owner. Several members see the same request, so wait up to 10 seconds, drawn at random, before you `take`.
 
-**A device whose welcome never came is a member that reads nothing.** It happens when the device that let it in was lost or removed too early, or when a welcome is given up by `withdraw` or `abandon`. The members only see one more member. Then:
+**A device whose welcome never came is a member that reads nothing.** It happens when the device that let it in was lost or removed too early, or when a welcome is given up by `withdraw` or `abandon`. The members only see one more member. `unwelcomed` names those whose welcome this very device gave up: `remove` them at once, without waiting for them to ask. For the others:
 
 1. The device asks, and its request counts for nothing, as `Worthless(Invitation)`: it is in the group already.
 2. **Do nothing when a welcome for that device follows its request, or came less than an hour before it, nor for a request that the relay dates less than an hour after the change that let that device in.** A device often asks just before its welcome, or just after when it read the log before that: it could not write there until `take` put its account on the list. The header of a welcome names its devices. A device that still waits asks again the next day.
@@ -157,6 +165,10 @@ Every member may do so at once. The first change in the log counts. The client l
 | `Control` | A signed entry that counts: see its `kind` |
 | `Worthless(reason)` | It counts for nothing, for anyone, and blocks nobody. For your own note, with `PastEpoch`: nobody read it, so queue its text again. `Frame(Format)`: this client may be out of date. `LaterEpoch`, `PastEpoch` or `Mls(_)`, for each new note whoever wrote it: this device may be alone in its group, as after a `skip` too soon. Tell the owner, who asks the others whether they read its notes. If nobody does, [it has to come back](#the-directory-that-a-channel-goes-by) |
 
+`ahead` names those devices, also after a restart, until a change counts here.
+
+`consume_in` also gives the group as this entry leaves it: its policy, and its `roster`, each member with its owner. It gives the position of the log there too.
+
 **Do your own writing inside the callback.** Once `consume` has returned, the key of that note is gone. The callback can run again for the same entry after a crash, so its writes must be repeatable. Return an error to undo everything.
 
 An error of `consume` changes nothing. The entry stays the oldest one, and nothing leaves meanwhile:
@@ -172,9 +184,9 @@ An error of `consume` changes nothing. The entry stays the oldest one, and nothi
 
 **`Behind`, from `pull`, means that the relay showed or announced more than it now shows.** Try again, and tell the owner if it lasts. If the owner decides that the rest was false, `forget` drops the number announced and the entries not settled. Then `pull` again: what the log really has comes back.
 
-**`skip` goes past an entry without judging it. Leave it to the owner**: it is final, and a change or a revocation that counts for the others cuts this device off. `oldest` gives the entry to show them, with its number, kind and author. The relay must have given it twice: `skip` answers `NotWaiting` otherwise. **When it cites a line of the directory that is not there, [post one of your own first](#a-line-that-is-not-there).** Write down the position of the directory by which the owner decided: when the right one does not have it, [this device has to come back](#the-directory-that-a-channel-goes-by). An entry that the log does not have is for `forget`, never for `skip`. A change of this very device that is skipped is let go.
+**`skip` goes past an entry without judging it, and `skip_in` lets you write that down in the same transaction. Leave it to the owner, who has to know what the entry is**: it is final, and a change or a revocation that counts for the others cuts this device off. `oldest` gives the entry to show them, with its number, kind and author. The relay must have given it twice: `skip` answers `NotWaiting` otherwise. **When it cites a line of the directory that is not there, [post one of your own first](#a-line-that-is-not-there).** Give `skip_in` the position of the directory by which the owner decided, and `passed` gives it back: when the right one does not have it, [this device has to come back](#the-directory-that-a-channel-goes-by). An entry that the log does not have is for `forget`, never for `skip`. A change of this very device that is skipped is let go.
 
-`pull` can also answer `BadPage`: the page contradicts itself, and nothing of it was kept. Ask again, and tell the owner if it lasts. `Emptied` means that an entry that this device needed has passed its retention. Ask once more. If the answer stays the same, come back as a new device.
+`pull` can also answer `BadPage`: the page contradicts itself, and nothing of it was kept. Ask again, and tell the owner if it lasts. `Emptied` means that an entry that this device needed has passed its retention. Ask once more. If the answer stays the same, a member has to remove this device and invite it again: it then comes in with another store.
 
 ## The directory that a channel goes by
 
@@ -200,11 +212,11 @@ An entry can cite a line of the directory that you do not find there. A server l
 
 So the owner lets it pass only after a line of your own:
 
-1. Once you have the entry, `Ledger::blank` gives a line that counts for nothing. Post it in the log of the directory.
-2. Read the directory until that very line is there, with its request, and wait as long as it is not. The number that the relay gave you is only its word. Once the line is there, so is all that came before it.
-3. Call `consume` again, or `enter`. It may count the entry now, or answer `Directory(Another)`. **If it still answers `Directory(Ahead)`, the awaited line will never come**: nobody who goes by this directory counts the entry, and the owner can `skip` it.
+1. Once you have the entry, `blank`, of `Client` or of `Arrivals`, gives a line that counts for nothing, and keeps it: a crash does not make two of them. Post it with `post_blank`.
+2. Read the directory until that very line is there, as `holds` tells, and wait as long as it is not. The number that the relay gave you is only its word. Once the line is there, so is all that came before it.
+3. Call `consume` again, or `enter`. It may count the entry now, or answer `Directory(Another)`. Then `drop_blank`, and ask the owner again. **If it still answers `Directory(Ahead)`, the awaited line will never come**: nobody who goes by this directory counts the entry, and the owner can `skip` it.
 
-**The digest that an entry cites goes by every line so far, and the request of yours is drawn at random.** Nobody could foretell it, so nobody has a line ready that still fits after it. That is why it has to be your own, made after the entry came. It stays in the directory for good: one is enough for all the entries that you hold, in every channel.
+**The digest that an entry cites goes by every line so far, and the request of yours is drawn at random.** Nobody could foretell it, so nobody has a line ready that still fits after it. That is why it has to be your own, made after the entry came. **Each entry needs a line of its own**: everyone sees yours, so the author of the next entry could have a line ready that comes after it. When the relay refuses your line, do not go past the entry, and tell the owner why. A line stays in the directory for good.
 
 ## Limits
 
@@ -213,7 +225,7 @@ So the owner lets it pass only after a line of your own:
 - **An old backup is noticed only if the relay shows what came after it**, as `Stopped(NotRemembered)`. Do not copy a live snapshot to another device or resume a stale backup.
 - **No comparison of the digests that entries cite** with those of this device, although [frame](frame.md) asks for it. Two histories of one log are not reported. A relay that lies twice alike can make one: this device may then be alone in its group, lose notes both ways and be told `Sent`, or end up with `Stopped(NotRemembered)`.
 - **A note can be written twice when three things meet**: the answer to it was lost, the relay then lowered its ceiling below the size of that note, or a device that the change lets in was revoked, and the page read next came from a server that lags. The client then takes the refusal for the truth. For a change, this device ends up with `Stopped(NotRemembered)`.
-- **1,000 missing notes per sender and epoch.** Beyond that many notes encrypted and never posted, or skipped by a reader, the next ones cannot be read until the group changes. A note that comes after 1,000 newer ones cannot be read either. Nothing tells the sender.
+- **1,000 missing notes per sender and epoch.** Beyond that many notes encrypted and never posted, or skipped by a reader, the next ones cannot be read until the group changes. A note that comes after 1,000 newer ones cannot be read either. Nothing tells the sender. So `queue` answers `Spent` once this device gave up 500 notes in a row, until the log shows a later one or the group changes: tell the owner.
 - **The secrets of the channel stay in the memory of the process** after the client is dropped, since OpenMLS memory storage does not erase them. Allow neither core dumps nor unencrypted swap.
 - **A welcome that this client cannot read is passed without a word**, as one in a later format. So is one that the relay twice said was emptied, even if it gives it later. The device then waits, and [asks](#letting-others-in).
 - **An entry that cites a line that nobody has stops everyone**, newcomers included, until the owner of each device lets it pass, [after a line of their own](#a-line-that-is-not-there). Whoever may write in the log can post one, and it bears the name of its device. It is not told apart by its signature alone: under a false directory, that would hide true entries without a word.

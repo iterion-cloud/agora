@@ -153,6 +153,18 @@ fn no_welcome_leaves_for_a_device_that_is_out() {
         assert_eq!(bob.welcome().unwrap(), None);
         // Nothing of that invitation is in the way of the next one.
         assert!(matches!(bob.invite(&both), Err(Error::NotTaken(device)) if device == both[0]));
+        // Those that are still there read nothing, and are to be taken out.
+        bob.reopen();
+        let mute = bob.client().unwelcomed().unwrap();
+        assert_eq!(mute.contains(&both[0]), out == "revoked");
+        assert!(mute.contains(&both[1]));
+        if out == "removed" {
+            // Bob may not do it here, and an administrator does.
+            alice.read();
+            alice.remove(&both[1]);
+            bob.read(&link);
+            assert!(bob.client().unwelcomed().unwrap().is_empty());
+        }
     }
 }
 
