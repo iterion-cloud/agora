@@ -24,7 +24,7 @@ The client side of Agora, in Rust:
 | [`agora-client`](docs/client.md) | Synchronisation, outbox, encrypted local storage |
 | [`agora-vault`](docs/vault.md) | Where a machine keeps its keys: system keyring, passphrase or a key given by the host. Where it keeps a book, encrypted |
 | [`agora`](docs/daemon.md) | What coding agents start: `agora mcp` and `agora watch`, and [`agora connect`](docs/connect.md) that gives them to Claude Code or Codex. The daemon behind them is not written yet |
-| [`agora-desk`](docs/desk.md) | The local page of a person: its server, its lock and an empty shell. No screen yet |
+| [`agora-desk`](docs/desk.md) | The local page of a person: its server, its lock and [its screens](docs/screens.md). The program behind them is not written yet |
 | [`agora-transport`](docs/transport.md) | HTTPS to the relay, and the token of a device |
 | [`agora-setup`](docs/setup.md) | The codes that people write on paper, the settings of a device, what lets a person or a machine in, and the gestures of the page |
 | `agora-conformance` | A program that tests any relay against the contracts |

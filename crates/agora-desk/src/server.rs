@@ -17,6 +17,7 @@ use std::{
 /// The type of every request. A page of another site cannot send it without asking first, and
 /// nothing here says yes.
 const BYTES: &str = "application/octet-stream";
+const SCRIPT: &str = "text/javascript; charset=utf-8";
 
 #[derive(Clone, Copy)]
 pub struct Limits {
@@ -148,9 +149,9 @@ impl<'a, V: Vault, P: Program> Server<'a, V, P> {
         let (method, file) = match head.target {
             "/" => ("GET", Some(("text/html; charset=utf-8", include_str!("page.html")))),
             "/page.css" => ("GET", Some(("text/css; charset=utf-8", include_str!("page.css")))),
-            "/page.js" => {
-                ("GET", Some(("text/javascript; charset=utf-8", include_str!("page.js"))))
-            }
+            "/texts.js" => ("GET", Some((SCRIPT, include_str!("texts.js")))),
+            "/screens.js" => ("GET", Some((SCRIPT, include_str!("screens.js")))),
+            "/page.js" => ("GET", Some((SCRIPT, include_str!("page.js")))),
             "/api/do" | "/api/news" => ("POST", None),
             _ => return Err(Answer::text("404 Not Found", "nothing here").into()),
         };
@@ -181,6 +182,8 @@ impl<'a, V: Vault, P: Program> Server<'a, V, P> {
             let news = loop {
                 let turn = end.min(Instant::now() + TURN);
                 let news = self.program.news(after, turn);
+                // The page would ask again at once for a mark that does not go forward.
+                let news = news.map(|news| news.filter(|(mark, _)| *mark > after));
                 // It may have ended while the page waited, too.
                 self.lock.check(token)?;
                 let last = turn == end || self.over.load(Relaxed);

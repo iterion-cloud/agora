@@ -1,0 +1,99 @@
+# The screens and their program
+
+What the screens of [the page of a person](desk.md) and the program behind them say to each other. The screens are in `crates/agora-desk/src/screens.js`. The program is not written yet: `crates/agora-desk/tests/program.mjs` stands in for it. `node crates/agora-desk/tests/program.mjs` serves the page with it, to look at: every passphrase opens, and nothing is signed or sent.
+
+They serve one person, on one computer, with their agents. The screen of people and a second computer are not there yet.
+
+Everything is JSON in UTF-8. `words` is a text of the program for the person: `{"en": …, "fr": …}`. The page ignores a field that it does not know.
+
+## What `news` gives
+
+**The whole state, each time that something changes**, under a mark that goes forward from 1. So nothing has to be put together again after a cut.
+
+| Field | |
+|---|---|
+| `setup` | `link`, then `linked`, `founding` and `ready`. Before `ready`, the page shows nothing but the setup |
+| `device` | `account`, `server`, `level` (`shared` or `own`), `token_ends` in seconds since 1970, or null |
+| `agents` | `id`, `name`, `runs` (`yes`, `stopped` or `absent`), `why` (words), `home` (its log, or null), `guest` (it can be let in a channel), `settings` |
+| `settings` | `path` and `text` of the file, `wrong` (words) when it cannot be read, `changed` when it is not the one that was last confirmed |
+| `channels` | `log`, `name` (the [label](harness.md#names) that the program gives, with a suffix such as `release-room.3f2b` when two channels have the same name), `class`, `writers`, `stands` (`follows`, `warns`, `away`, `paused` or `over`), `why` (words), `by` and `members` (who). The homes are among them |
+| `open` | Null, or the channel that the page has opened: `log`, the last 50 `messages`, and `more` when there are earlier ones |
+| `messages` | `number`, `time`, `by` (who), `session`, `kind`, `to` (who), `text`, `reply_to`. The oldest first |
+| `drafts` | `id`, `agent` (who), `channel` (a log), `kind`, `to` (who), `text`, `why`, `sources` (names of channels), `day` when a day can be given, `reply_to`, `state` (`waits`, or `released` once the person agreed), `stays` (words) that say what holds back a released one, absent when the program does not know |
+| `gestures` | `id`, `goal` (`found`, `agent`, `channel` or `settings`), `name`, `steps`, `next`, `why` (words) |
+| `alerts` | `words`, `channel` (a log), `owner` when it waits for a decision of the person |
+
+- **`reply_to`** is null, or the message that this one answers: `by` (who), the first 200 signs of its `text`, and `cut` when there are more. Without `text`, the program does not have that message.
+- **A draft that is released stays in the state until the same message of the same agent shows in its channel, written after the person agreed.** When this computer does not see it there within a day, an alert takes its place, and says that nobody saw it leave. When the agent has to ask again, another draft takes its place.
+- **A `kind` that the program does not know is `other`.** Its author chose the word, so the program does not pass it on.
+- **Who** is `id`, `name`, `mine`, `agent`. **`name` is there only when the person gave it.** The name of a channel, a session and a source were chosen by someone else: the page puts a frame around them.
+- **`step`, `state` and `next` are those of the notebook, which keeps the gestures under way**: `machine`, `line`, `make`, `open`, `enter` (with `who`) and `configure`; `ahead`, `asked` and `done`; `confirm`, `unlock`, `approve`, `start`, `later` and `refused`. A gesture that is done leaves the state.
+- **"To decide" is no field**: the page makes it of the drafts that wait, the alerts, and the gestures whose `next` is not `later`.
+- **Never in the state**: a code on paper, a token, the address of an approval.
+- In a channel where nobody wrote, the page says so, and proposes to write the first message.
+
+## What `do` asks
+
+The body is one object. The answer is `{"done": …}`, or `{"refused": {"code", "words"}}`: the page shows the words. A status 500 is a failure, with its text.
+
+| Name | Fields | `done` holds | Refusals of its own |
+|---|---|---|---|
+| `link` | `server` | `address` | `address` |
+| `code` | `kind`: `organisation` or `recovery` | `code`, given once. Asked again, it is another one | `founded` |
+| `typed` | `kind`, `code` | | `paper`, `other_sheet` |
+| `show` | `goal` or `gesture`, `lang` | `text`, `digest` | `codes`, `name_taken`, `configuration`, `gone` |
+| `confirm` | the same, and `digest` | | `changed`, with the new `text` and `digest`; `under_way`, `full`, `configuration` |
+| `approve` | `gesture` | `address` | `gone` |
+| `forget` | `gesture` | `left`: words that say what is done, and what may still happen | `gone` |
+| `decline` | `draft` | | `gone` |
+| `write` | `log`, `to`, `text`, `key` | | `not_allowed`, `text`, `key_used` |
+| `open` | `log`, or null | | `gone` |
+| `earlier` | `log`, `before` | 50 `messages` at most, and `more` | `gone` |
+| `stop` | `agent`, or nothing for all | `here` and `told` (identifiers), `failed` (`id`, `words`) | |
+
+- **A goal is what the person chose**, and the program makes the real one of it: `{"found": {}}`, `{"agent": {"name", "preset"}}`, `{"channel": {"name", "class", "writers", "guests"}}`, `{"settings": {"agent"}}`, `{"draft": {"id", "scope"}}`.
+- **A goal is made once**, and kept from `show` to `confirm`. `found` and `channel` hold what is drawn at random, so another one would always answer `changed`.
+- **No request waits for the network.** It writes, comes back within two seconds, and the rest comes with the news. The page sends one at a time. `stop` and `close` do not wait for their turn.
+- **A stop makes each gesture under way for that agent ask again**: whatever its step, a gesture `agent` or `settings` gets the `next` `confirm`, and nothing more is signed for it before the person confirms again. A stop that was typed in a terminal does the same.
+- `lang` is `en` or `fr`, and the program refuses anything else. A gesture keeps its own.
+- `key` is the same when the page sends the same message again after a cut: the program writes it once. The same key with another content is refused: `key_used`.
+- **An address starts with `https:`**, or with `http://127.0.0.1:` for a test. The program checks it, and so does the page. It opens by a link that the person presses, never by the command line of a browser.
+
+## What the digest covers
+
+- **The goal that the program made, whole, and the text that was shown**, byte for byte: `Goal::digest`. The first line of the text says the effect. The rest shows all that will be signed.
+- **The page shows this text and nothing else.** It changes two things: a sign that no screen shows appears as its code, such as `[hidden sign U+200B]`, and more than three empty lines in a row appear as their number, such as `[199 empty lines]`.
+- For a draft: the SHA-384 of the message that carries it, the `scope`, and the text shown.
+
+**After the effect, the text says what the person needs to judge it. No line of someone else passes for one of the program:**
+
+- **A line that the program did not word itself starts with `│ `**: a message, the start of the one that it answers, a setting of the file, a folder. The program says before them how many come under each title. What it adds itself between them is a title, or a note between parentheses.
+- **A line of the program starts at the edge.** The page makes a block of each line, and sets back the rows that follow the first one: a long line does not look like two, whatever the width. So the program cuts no line.
+- More than three empty lines in a row are one line of the program, such as `(199 empty lines)`.
+
+| Goal | What the text says, in this order |
+|---|---|
+| `draft` | The agent, the channel, whom the message is for, the sources, and the scope: once, or 24 hours for this channel, these sources and this reason. Then the message that it answers, with its author and its start, and `(only its start)`, a line of the program, when it is cut. Then the message, whole |
+| `settings`, and the rest of an `agent` | What the agent does now, and since when: a stopped one starts again. Each stop and each configuration changes this line, also two in the same minute. What each name of the file means, and the folders that are not there. Then what changes since the last confirmation, with `+ ` or `- ` after the border. Then all that Agora understood of the file, one setting on each line: this is what is signed |
+
+**The page lets one second go by before "Confirm" acts**, from the moment when the text shows or changes. Otherwise the second press of two would sign a text that nobody read.
+
+## One page at a time
+
+`open` is one channel for the whole program, and a copy of the tab has the same session. **The page shows the channel that it opened itself.** When `open` names another one, it goes back to the list and says so, and keeps what the person was writing. A page that is loaded shows the one that is open.
+
+## A code on paper
+
+- The page holds it in the memory of the script and in the document, only while the person copies it. The next step takes it out of both. It never goes in `sessionStorage`, and the field where it is typed again is `autocomplete="off"`.
+- **The code of the organisation lives on two sheets, in two places.** The person copies the first one from the screen, the second one from the first, and types it from the second: so one check covers both. The page offers neither to print nor to save.
+- A page that is loaded again starts with new codes: nothing was signed with the others.
+
+## What waits for a button
+
+**An alert with `owner` waits for a decision that this version cannot take.** The page says so, and that nothing settles by itself. They are: a directory that differs from the one of another member, a directory that the relay shows anew after a restore, a member who was revoked and is still in a channel, a device that has stopped in a channel, an agent in two homes, and a token that ends soon.
+
+Nor can the page change the passphrase, replace the recovery code, take someone out, or change the rules of a channel.
+
+## Bounds of the tests
+
+`task test:page` runs the scripts against a false browser: it follows the focus, the names, what is hidden and what is asked. It sees neither the layout nor the colours, and it is no screen reader.
