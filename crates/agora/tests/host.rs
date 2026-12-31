@@ -16,20 +16,20 @@ use agora::{
 };
 use agora_contract::ids::{DeviceId, LogId, Nickname};
 use agora_setup::settings::{Address, Error as Unset, Settings, Way};
-use agora_transport::{Device, NoToken, SignIn, Token};
+use agora_transport::{Device, Failure, NoToken, SignIn, Token};
 use agora_vault::{Key, Vault};
 use bench::{
     TestDesk, homes, inside,
     whole::{GIVEN, Machine, NAME, enrol, until},
 };
 use crowd::{AGENT, Crowd};
-use server::{Server, TOKEN, reply};
+use server::{Reply, Server, TOKEN, reply};
 use std::{
     io::{Read, Write},
     net::TcpStream,
     path::Path,
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicUsize, Ordering::SeqCst},
     },
     thread,
@@ -137,6 +137,37 @@ fn a_device_that_falls_starts_again() {
         until("the stop reaches it", || runs.is_finished());
         runs.join().unwrap();
         assert_eq!(starts.load(SeqCst), 3);
+    });
+}
+
+/// A try can take long, as with a keyring that does not answer. Its owner still sees why it does not
+/// run.
+#[test]
+fn a_device_that_tries_again_does_not_run_yet() {
+    let crowd = Arc::new(Crowd::new());
+    let state = tempfile::tempdir().unwrap();
+    let folder = state.path().join("helper");
+    let setup = enrol(&crowd, AGENT, &folder);
+    settle(&setup);
+    let agent = Machine::new(&crowd, setup, TestDesk::default());
+    let (host, line) = (open(&folder).unwrap(), Line::new());
+    let (tries, opens) = (AtomicUsize::new(0), Mutex::new(()));
+    let connect = |_: &Token| match tries.fetch_add(1, SeqCst) {
+        0 => Err(Token::new(String::new()).unwrap_err()),
+        _ => {
+            drop(opens.lock().unwrap());
+            Ok(agent.direct())
+        }
+    };
+    thread::scope(|scope| {
+        let _ends = Ends(&line);
+        let late = opens.lock().unwrap();
+        scope.spawn(|| host.run_by(&agent.desk, &line, connect, SHORT));
+        until("a second try", || tries.load(SeqCst) == 2);
+        assert!(line.why().is_some_and(|why| why.en.contains("the relay cannot be used")));
+        drop(late);
+        until("it runs", || line.why().is_none());
+        line.stop();
     });
 }
 
@@ -255,6 +286,43 @@ fn an_approval_gives_the_token_of_the_account_that_was_expected() {
         let granted = waits.join().unwrap().unwrap();
         assert_eq!((granted.token.expose(), granted.device), (TOKEN, device()));
     });
+    assert_eq!(server.count(), 2);
+}
+
+fn fails_once(how: fn() -> Reply) -> Server {
+    let calls = AtomicUsize::new(0);
+    Server::start(move |_| match calls.fetch_add(1, SeqCst) {
+        0 => how(),
+        _ => reply(201, "", granted().as_bytes()),
+    })
+}
+/// The browser of the owner said that all is well: they are not asked again.
+#[test]
+fn an_approval_outlives_a_server_that_fails() {
+    let server = fails_once(|| reply(503, "", b"{}"));
+    let asking = asking(&server, "camille");
+    thread::scope(|scope| {
+        let waits = scope.spawn(|| asking.wait(soon(), "Merci."));
+        assert!(browse(asking.page()).ends_with("Merci."));
+        assert_eq!(waits.join().unwrap().unwrap().token.expose(), TOKEN);
+    });
+    assert_eq!(server.count(), 2);
+}
+
+#[test]
+fn an_approval_outlives_the_time_that_was_given() {
+    let server = fails_once(|| reply(429, "Retry-After: 6\r\n", br#"{"error":"rate limit"}"#));
+    let asking = asking(&server, "camille");
+    thread::scope(|scope| {
+        let waits = scope.spawn(|| asking.wait(Instant::now() + Duration::from_secs(5), "Merci."));
+        assert!(browse(asking.page()).ends_with("Merci."));
+        let answer = waits.join().unwrap();
+        let paused =
+            |why: &_| matches!(why, NotGranted::Token(NoToken::Failed(Failure::Paused(_))));
+        assert!(answer.as_ref().is_err_and(paused), "{answer:?}");
+    });
+    // The same code still counts.
+    assert_eq!(asking.wait(soon(), "Merci.").unwrap().token.expose(), TOKEN);
     assert_eq!(server.count(), 2);
 }
 

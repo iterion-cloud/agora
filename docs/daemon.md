@@ -351,11 +351,12 @@ An agent and the page of its owner are each a device, with a folder and a vault.
 - `Host::open` reads it, tries the vault, and closes it again. `Host::key` gives the key of a store of the
   host. Ask for it before `Host::run`, which holds the vault until it ends.
 - **A device that falls starts again**, after 5 seconds, then more rarely, up to 5 minutes. `Line` reaches
-  it from one start to the next. Each start has a `Control` of its own, so ask `Line::control` each time,
-  and ask again what was not answered.
+  it from one start to the next, and `Line::why` says why it fell until it runs again. Each start has a
+  `Control` of its own, so ask `Line::control` each time, and ask again what was not answered.
 - `approve` begins the approval of the device by its owner, at the iterion that hosts the relay.
-  `Asking::page` is for the owner alone: neither for a journal nor for a command line. A token that
-  another account approved is dropped.
+  `Asking::page` is for the owner alone: neither for a journal nor for a command line. **What their browser
+  brought is kept**: after `TooLate`, or when the server cannot be reached, call `Asking::wait` again. A
+  token that another account approved is dropped.
 
 ### What the owner asks of a channel
 

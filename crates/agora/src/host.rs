@@ -8,8 +8,8 @@ use crate::{
 use agora_contract::ids::{AccountId, LogId, Nickname};
 use agora_setup::settings::{Address, Settings};
 use agora_transport::{
-    self as transport, Approval, Device, Door, Failure, Granted, Https, Invalid, NoToken, SignIn,
-    Token,
+    self as transport, Approval, Code, Device, Door, Failure, Granted, Https, Invalid, NoToken,
+    SignIn, Token,
 };
 use agora_vault::{Key, Vault};
 use std::{
@@ -113,7 +113,9 @@ impl Host {
         let mut rest = rests.0;
         while let Some(control) = line.begin() {
             let start = Instant::now();
-            let run = || up(&self.setup, self.secret.key(), &connect, desk, &control);
+            // Asked once the vault is open. Until then it does not run, however long the try takes.
+            let opened = |token: &Token| connect(token).inspect(|_| line.runs());
+            let run = || up(&self.setup, self.secret.key(), opened, desk, &control);
             let why = match catch_unwind(AssertUnwindSafe(run)) {
                 Ok(Ok(())) => Words::new("it was stopped", "il a été arrêté"),
                 Ok(Err(why)) => why.words(),
@@ -177,7 +179,7 @@ impl Line {
         self.moved.notify_all();
     }
 
-    /// Why the device does not run now. It tries again by itself.
+    /// Why the device does not run now, a new try under way included. It tries again by itself.
     pub fn why(&self) -> Option<Words> {
         self.held().fell.clone()
     }
@@ -191,8 +193,10 @@ impl Line {
         if held.control.stopped() {
             held.control = Arc::default();
         }
-        held.fell = None;
         Some(held.control.clone())
+    }
+    fn runs(&self) {
+        self.held().fell = None;
     }
 
     /// Says why, and rests. A stop ends the rest.
@@ -210,6 +214,8 @@ pub struct Asking {
     door: Door,
     approval: Approval,
     account: Option<AccountId>,
+    /// What the browser brought, as long as it may still count.
+    code: Mutex<Option<Code>>,
 }
 
 /// Why no token came.
@@ -254,7 +260,7 @@ impl Asking {
     ) -> Result<Self, NotGranted> {
         let door = Door::open().map_err(NotGranted::Io)?;
         let approval = sign_in.ask(device, Some(&door)).map_err(NotGranted::Invalid)?;
-        Ok(Self { door, approval, account })
+        Ok(Self { door, approval, account, code: Mutex::default() })
     }
 
     /// The address to show to the owner, and to nobody else: neither in a journal nor on a command
@@ -263,25 +269,40 @@ impl Asking {
         self.approval.page()
     }
 
-    /// Waits for the owner until then. `shown` is what their browser says afterwards. After
-    /// `TooLate`, the same page still counts: call it again to go on waiting.
+    /// Waits for the owner until then, and for the end of a question to the server that is under way.
+    /// `shown` is what their browser says afterwards, once: what it brought is kept. So after
+    /// `TooLate`, or when the server could not be reached, call it again to go on.
     pub fn wait(&self, until: Instant, shown: &str) -> Result<Granted, NotGranted> {
-        let code = self.door.wait(until, shown).map_err(NotGranted::Token)?;
+        let kept = || self.code.lock().unwrap_or_else(PoisonError::into_inner);
+        let before = kept().take();
+        let code = match before {
+            Some(code) => code,
+            None => self.door.wait(until, shown).map_err(NotGranted::Token)?,
+        };
         loop {
-            let granted = match self.approval.redeem(&code) {
-                // The code still counts.
-                Err(NoToken::Failed(Failure::Paused(left))) if Instant::now() + left < until => {
-                    thread::sleep(left.max(Duration::from_millis(100)));
-                    continue;
+            let failed = match self.approval.redeem(&code) {
+                Ok(granted) => {
+                    return match &self.account {
+                        Some(account) if *account != granted.account => {
+                            Err(NotGranted::Account(granted.account))
+                        }
+                        _ => Ok(granted),
+                    };
                 }
-                granted => granted.map_err(NotGranted::Token)?,
+                Err(NoToken::Failed(failed)) => failed,
+                Err(why) => return Err(NotGranted::Token(why)),
             };
-            return match &self.account {
-                Some(account) if *account != granted.account => {
-                    Err(NotGranted::Account(granted.account))
-                }
-                _ => Ok(granted),
+            let rest = match &failed {
+                Failure::Paused(left) => (*left).max(Duration::from_millis(100)),
+                // The server may have used the code. Its next answer then says so.
+                Failure::Network(_) => Duration::from_secs(1),
+                _ => Duration::MAX,
             };
+            if rest >= until.saturating_duration_since(Instant::now()) {
+                *kept() = Some(code);
+                return Err(NotGranted::Token(NoToken::Failed(failed)));
+            }
+            thread::sleep(rest);
         }
     }
 }
