@@ -637,6 +637,18 @@ impl Content {
         }
     }
 
+    /// Whether it decides something in a channel that was opened to be the home of an agent. Anyone
+    /// there stops the agent, whatever the channel has become. The rest counts only while it is
+    /// [the home](crate::policy::home).
+    pub fn decides(&self, is_home: bool, is_owner: bool) -> bool {
+        match self {
+            Self::Stop => true,
+            Self::Configuration(_) | Self::Approval(_) => is_home,
+            Self::Decline(_) => is_home && is_owner,
+            _ => false,
+        }
+    }
+
     /// Whether the client of an agent writes this on its own, and not for a
     /// session: none may be open when a message comes.
     fn unattended(&self) -> bool {
