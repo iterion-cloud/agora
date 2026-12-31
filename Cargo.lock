@@ -120,6 +120,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "agora-desk"
+version = "0.0.0"
+dependencies = [
+ "aws-lc-rs",
+ "httparse",
+ "nix",
+ "tempfile",
+ "zeroize",
+]
+
+[[package]]
 name = "agora-kem"
 version = "0.0.0"
 dependencies = [
