@@ -14,6 +14,7 @@ agora-awslc = { path = "../agora-awslc" }
 agora-client = { path = "../agora-client" }
 agora-contract = { path = "../agora-contract" }
 agora-core = { path = "../agora-core" }
+agora-vault = { path = "../agora-vault" }
 # Which account runs this program, without unsafe code here.
 nix = { version = "0.31", default-features = false, features = ["user"] }
 openmls_traits = { workspace = true }
