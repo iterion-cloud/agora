@@ -3,7 +3,7 @@
 use crate::{Client, Error, Transport, call, connect, exchange};
 use agora_contract::{
     frame::{Detail, Point},
-    ids::{AccountId, DeviceId, EntryNumber, Number, Payload, RequestId},
+    ids::{AccountId, DeviceId, EntryNumber, Payload, RequestId},
     policy::Class,
     relay::{Access, Entry, Grant, Kind, Position, Role, Take, Taken},
 };
@@ -103,27 +103,8 @@ impl Invitations {
 }
 
 impl Client {
-    /// Sign the first entry of a log that has none, and keep it until the log shows it. Whoever
-    /// can read a log can write in it, and its first entry says to all what the log is. Nothing
-    /// when the log has one. The same is given again.
-    pub fn begin(
-        &mut self,
-        id: &Identity<'_>,
-        snapshot: Snapshot<'_>,
-    ) -> Result<Option<RequestId>, Error> {
-        let (state, p, group) = self.ready(id, snapshot)?;
-        if state.settled.number != Number::default() {
-            return Ok(None);
-        }
-        if let Some(out) = state.outbox.iter().find(|out| out.is(Kind::Checkpoint)) {
-            return Ok(Some(out.append.request.clone()));
-        }
-        let append = self.sign(id, snapshot, state.settled, Detail::Checkpoint, vec![])?;
-        self.keep(state, snapshot, append, &p, &group).map(Some)
-    }
     /// Take a key package of a device to let in, keep it, and let its account read the
-    /// log. Called again after a failure, it goes on with the same package. `Pending` as long as
-    /// the log is empty: `begin` comes first.
+    /// log. Called again after a failure, it goes on with the same package.
     pub fn take(
         &mut self,
         t: &impl Transport,
@@ -134,9 +115,6 @@ impl Client {
         let (mut state, p, group) = self.ready(id, snapshot)?;
         // Before a package is spent.
         group.may_invite(id, snapshot, to)?;
-        if state.settled.number == Number::default() {
-            return Err(Error::Pending);
-        }
         let check =
             |package: &Payload| group.check_package(&p, id, snapshot, to, package.as_bytes());
         let taken = &mut state.invitations.taken;

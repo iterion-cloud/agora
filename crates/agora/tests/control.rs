@@ -28,6 +28,8 @@ use bench::{
 use common::{Grown, request};
 use crowd::{AGENT, CAROL, Crowd, HELPER};
 use std::{
+    fs,
+    os::unix::fs::PermissionsExt,
     sync::{
         Arc,
         atomic::Ordering::Relaxed,
@@ -588,6 +590,44 @@ fn an_owner_opens_a_home_then_a_channel() {
     });
 }
 
+/// Anyone of the organisation can write in the log of a public channel, before its first change.
+#[test]
+fn whoever_writes_first_in_a_new_channel_keeps_nobody_out() {
+    let crowd = Arc::new(Crowd::new());
+    let g = &crowd.g;
+    let states = [0; 2].map(|_| tempfile::tempdir().unwrap());
+    let [page, agent] = [(0, 0), (1, AGENT)].map(|(i, who)| {
+        Machine::new(&crowd, enrol(&crowd, who, states[i].path()), Desks::default())
+    });
+    page.run(|c| {
+        agent.run(|its| {
+            until("the packages", || stock(&agent).last_resort);
+            let log = wait(c.make(&request(), Class::Public)).unwrap();
+            let first_place = Chain::start(&log).position();
+            let words = br#"{"kind":"person"}"#.to_vec().try_into().unwrap();
+            let join = g.world.append(Kind::Join, first_place, words);
+            g.world.post(crowd.id(HELPER).device, &log, &join).unwrap();
+            // The agent has looked at it, and found nothing.
+            until("a look", || {
+                its.news(&log);
+                agent.line.reads(&log) > 0
+            });
+            let policy = first(g, &log, |policy| policy.class = Class::Public);
+            wait(c.ask(&log, Wish::Open(policy))).unwrap();
+            let to = vec![agent.setup.device.clone()];
+            wait(c.ask(&log, Wish::Invite(to))).unwrap();
+            until("it is in", || {
+                its.news(&log);
+                follows(&agent.desk.of(&log).book())
+            });
+            page.desk.of(&log).say("hello");
+            c.news(&log);
+            agent.desk.until(&log, "a note", |book| book.notes() == ["hello"]);
+            assert_eq!(kinds(g, &log), [Kind::Join, Kind::Change, Kind::Welcome, Kind::Note]);
+        });
+    });
+}
+
 #[test]
 fn a_channel_opens_only_in_a_log_of_its_own() {
     let crowd = Arc::new(Crowd::new());
@@ -636,8 +676,45 @@ fn a_channel_opens_only_in_a_log_of_its_own() {
         let again = first(g, &public, |policy| policy.class = Class::Public);
         assert_ne!(again, policy);
         open(&public, again).unwrap();
-        assert!(kinds(g, &public).iter().all(|kind| *kind == Kind::Checkpoint));
+        assert_eq!(kinds(g, &public), []);
     });
+}
+
+#[test]
+fn a_channel_whose_keeper_cannot_start_answers_why() {
+    let crowd = Arc::new(Crowd::new());
+    let state = tempfile::tempdir().unwrap();
+    let page = Machine::new(&crowd, enrol(&crowd, 0, state.path()), Desks::default());
+    let to = Wish::Invite(vec![page.setup.device.clone()]);
+    let log = page.run(|c| {
+        until("the packages", || stock(&page).last_resort);
+        let asked = Instant::now();
+        let log = wait(c.make(&request(), Class::Internal)).unwrap();
+        assert!(asked.elapsed() < Duration::from_secs(5), "it waits for no round");
+        wait(c.ask(&log, Wish::Open(first(&crowd.g, &log, |_| ())))).unwrap();
+        log
+    });
+    let store = state.path().join("channels").join(log.as_str()).join("1");
+    let set_mode = |mode| fs::set_permissions(&store, fs::Permissions::from_mode(mode)).unwrap();
+    set_mode(0o750);
+    let control = page.run(|c| {
+        let nowhere = [wait(c.ask(&log, to.clone())), wait(c.rules(&log)).map(|_| ())];
+        for done in nowhere {
+            let Err(Undone::Stopped(why)) = done else { panic!("{done:?}") };
+            assert!(why.en.starts_with("no keeper starts there: "), "{why:?}");
+            bench::assert_two(&why);
+        }
+        // Whoever asks again does not wait for the next round.
+        set_mode(0o700);
+        assert_eq!(wait(c.rules(&log)).unwrap().policy.channel, log);
+        wait(c.ask(&log, to.clone())).unwrap();
+        c.clone()
+    });
+    // Nobody is there any more.
+    let gone = |why| matches!(why, Some(RecvTimeoutError::Disconnected));
+    let short = Duration::from_secs(1);
+    assert!(gone(control.make(&request(), Class::Internal).recv_timeout(short).err()));
+    assert!(gone(control.ask(&log, to).recv_timeout(short).err()));
 }
 
 /// It opened the channel, and another administrator takes it out, then lets it in.
@@ -695,11 +772,10 @@ struct Notebook {
     rules: Option<Vec<u8>>,
 }
 /// A channel that is opened, where devices are let in, that has new rules, then one device less.
-const WHOLE: [Kind; 5] =
-    [Kind::Checkpoint, Kind::Change, Kind::Welcome, Kind::Change, Kind::Change];
-/// Each write to the relay, before it has it and after: the log, its first entry, two packages,
-/// two accounts, then the change, the welcome, the rules and the removal.
-const WRITES: u64 = 10;
+const WHOLE: [Kind; 4] = [Kind::Change, Kind::Welcome, Kind::Change, Kind::Change];
+/// Each write to the relay, before it has it and after: the log, two packages, two accounts,
+/// then the change, the welcome, the rules and the removal.
+const WRITES: u64 = 9;
 #[test]
 fn a_crash_at_any_write_loses_and_doubles_nothing() {
     pair::histories(2 * WRITES + 1, |seed| interrupted(seed - 1));
@@ -724,7 +800,7 @@ fn interrupted(n: u64) {
         let done = page.run(|c| all(&page, c, g, &asked, &mut note, [&agent, &carol]));
         // The next process finds the relay.
         page.line.away.store(false, Relaxed);
-        // A guest writes as soon as it can, to have this log taken for the deposit of a newcomer.
+        // A guest writes as soon as it can, before the first change when it is on the list.
         if let Some(log) = &note.log {
             let first = Chain::start(log).position();
             let join = g.world.append(Kind::Join, first, b"{}".to_vec().try_into().unwrap());
@@ -738,7 +814,6 @@ fn interrupted(n: u64) {
     assert_eq!(lives, 1 + usize::from(dies), "at {n}");
     let log = note.log.unwrap();
     let mut all = kinds(g, &log);
-    assert_eq!(all[0], Kind::Checkpoint, "at {n}");
     all.retain(|kind| *kind != Kind::Join);
     assert_eq!(all, WHOLE, "at {n}");
     assert_eq!(logs(&page.direct(), &page.setup.device).unwrap().len(), 1);

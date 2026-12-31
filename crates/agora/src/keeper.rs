@@ -466,9 +466,6 @@ impl<'a> Keeper<'a> {
     pub fn rules(&mut self) -> Result<InForce, Undone> {
         self.open()?;
         let client = self.client.as_ref().ok_or(Error::Reopen)?;
-        if client.has_ended()? {
-            return Err(Undone::Outside);
-        }
         client.group(|g| g.is_in().then(|| g.policy().clone()))?.ok_or(Undone::Outside)
     }
 
@@ -544,8 +541,7 @@ impl<'a> Keeper<'a> {
             };
             let (wish, tries, counted) = (wish.clone(), *tries, *counted);
             let client = self.client.as_mut().ok_or(Error::Reopen)?;
-            let is_empty = client.position()?.number == Number::default();
-            if counted || is_empty {
+            if counted {
                 return Ok(());
             }
             let made = match &wish {
@@ -708,7 +704,6 @@ impl<'a> Keeper<'a> {
         let client = self.client.as_mut().ok_or(Error::Reopen)?;
         // Nobody else can make it, and those it lets in cannot read before.
         client.welcome(&id, snapshot)?;
-        client.begin(&id, snapshot)?;
         let look = |g: &Group| (g.unannounced(&id, snapshot), g.shut_out().next());
         let (line, shut_out) = client.group(look)?;
         // A device that is out has nothing else to say.

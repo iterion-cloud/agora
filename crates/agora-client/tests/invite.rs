@@ -8,7 +8,7 @@ use agora_awslc::AwsLc;
 use agora_client::{Error, Provider};
 use agora_contract::{
     frame::{Detail, Envelope, Frame, Header},
-    ids::{DeviceId, LogId, RequestId},
+    ids::{DeviceId, LogId},
     policy::Class,
     relay::{
         Access, Chain, Code, Entry, Grant, KeyPackage, Kind, Publish, Role, Slot, Stock, Taken,
@@ -86,18 +86,14 @@ fn role(g: &Grown, log: &LogId, account: &str) -> Option<Role> {
     let access: Access = serde_json::from_slice(&answer.body).unwrap();
     access.accounts.iter().find(|place| place.account.as_str() == account).map(|place| place.role)
 }
-fn begin(host: &mut Host) -> Option<RequestId> {
-    let at = pair::now(&host.ledger);
-    host.client.as_mut().unwrap().begin(&host.id, at).unwrap()
-}
 fn restart(host: &mut Host, link: &Link) {
     host.reopen();
     host.read(link);
 }
 
-/// Whoever is let in the log could write its first entry, and have it taken for another log.
+/// Its log is empty: nothing can be cited yet.
 #[test]
-fn nobody_reads_a_log_before_its_first_entry() {
+fn the_first_change_of_a_channel_can_be_an_invitation() {
     let crowd = Crowd::new();
     let g = &crowd.g;
     let (log, chain, p, group) = made(g, Class::Internal);
@@ -106,13 +102,6 @@ fn nobody_reads_a_log_before_its_first_entry() {
     let carol = Newcomer::new(&crowd, CAROL);
     let to = [carol.publish().id.device.clone()];
     alice.read(&link);
-    let first = begin(&mut alice);
-    assert!(first.is_some() && first == begin(&mut alice));
-    assert!(matches!(alice.take(&link, &to[0]), Err(Error::Pending)));
-    assert_eq!((role(g, &log, "account-4"), carol.left()), (None, 1));
-    alice.flush(&link);
-    assert_eq!(alice.read(&link).1, ["checkpoint"]);
-    assert_eq!(begin(&mut alice), None);
     alice.take(&link, &to[0]).unwrap();
     alice.invite(&to).unwrap();
     alice.flush(&link);
@@ -496,9 +485,6 @@ fn nobody_is_added_to_the_list_of_a_public_channel() {
     for (class, place) in [(Class::Public, None), (Class::Internal, Some(Role::Member))] {
         let (log, chain, p, group) = made(g, class);
         let mut alice = pair::host(g, crowd.id(0), log.clone(), &chain, p, group);
-        alice.read(&link);
-        begin(&mut alice);
-        alice.flush(&link);
         alice.read(&link);
         alice.take(&link, agent.publish().id.device).unwrap();
         assert_eq!(role(g, &log, "account-2"), place);

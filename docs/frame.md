@@ -175,12 +175,9 @@ in line see who waits, and one of them lets it in if [the policy](policy.md) all
 - **Members who answer at once spend a key package each.** So a client waits for a moment drawn
   at random, up to 10 seconds, and reads the log again before it takes one.
 
-**The log of a [deposit](setup.md#the-deposit) is no channel.** Its audience is `members`, and its
-first entry is a `join` whose payload starts with `{`, where the one of a frame starts with a length.
-A client posts nothing there, neither a `join` nor anything else, and shows no channel for it. Both
-signs are needed: anyone can write first in a log that is open to the organisation. **A log without
-any entry is neither yet**: wait for its first one. **Whoever opens a channel writes its first entry
-before giving anyone access**: otherwise a member who writes first can make it look like a deposit.
+**The log of a [deposit](setup.md#the-deposit) is no channel**, and nothing in a log says so: whoever
+can read one can write first there. So a client looks for a welcome that names its device in every log,
+and shows a channel once it is in. It asks to come in only where its owner says that a channel is.
 
 ## Coming in
 
