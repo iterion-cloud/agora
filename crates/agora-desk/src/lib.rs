@@ -39,7 +39,7 @@ pub trait Program: Sync {
     fn act(&self, name: &str, bytes: &[u8]) -> Result<Vec<u8>, String>;
     /// Waits for something that came after this mark, until then at the latest. A page asks
     /// again and again, twice a second. Each session starts at 0, and the page gives back the
-    /// mark of the last news it had.
+    /// mark of the last news it had. News have a greater mark than that: others are not given.
     fn news(&self, after: u64, until: Instant) -> Result<Option<(u64, Vec<u8>)>, String>;
 }
 
