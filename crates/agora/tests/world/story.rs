@@ -8,7 +8,7 @@ use agora_contract::{
     claims::{Claims, Holder},
     harness::{Error, Held, Outcome, Unsent},
     ids::{LogId, MessageId, PersonId, Session},
-    message::{Address, Claim, Content, Message, Receipt, Reference, Scope, State},
+    message::{Address, CLAIM, Claim, Content, Message, Receipt, Reference, Scope, State},
     policy::{Class, Writers},
 };
 use serde_json::{Value, json};
@@ -137,11 +137,22 @@ struct Pages {
     untold: BTreeSet<(usize, Session)>,
     /// When someone came in a channel, the last time.
     joined: BTreeMap<(usize, PersonId), u64>,
+    /// When the keeper of each channel called last.
+    spoke: BTreeMap<usize, u64>,
+    /// The drafts of each text that this device read in its home.
+    shown: BTreeMap<String, BTreeSet<MessageId>>,
+    /// What the relay refused, by its text, and the sessions that it kept from being introduced.
+    refused: BTreeSet<String>,
+    unnamed: BTreeSet<Session>,
+    /// It refused a stop: nothing says it again before the daemon starts again.
+    is_mute: bool,
 }
 
 struct Story {
     world: World,
     pages: Pages,
+    /// When the event that is told now happened.
+    clock: u64,
     sessions: Vec<Session>,
     said: Vec<String>,
     count: usize,
@@ -164,10 +175,14 @@ impl Story {
         world.breaks = [0, 40, 12][seed as usize % 3];
         let has_ghosts = seed % 2 == 1;
         world.keeps_limbo = has_ghosts;
+        world.counts_silence = !seed.is_multiple_of(5);
+        world.interleaves = !seed.is_multiple_of(7);
+        world.refuses = if seed % 4 == 3 { 30 } else { 0 };
         let pages = Pages { is_stopped: true, ..Pages::default() };
         Self {
             world,
             pages,
+            clock: START,
             sessions: vec![],
             said: vec![format!("seed {seed}")],
             count: 0,
@@ -184,7 +199,7 @@ impl Story {
 
     /// Whether nobody but the owner and the agent is in the home.
     fn is_closed(&self) -> bool {
-        self.pages.read.contains_key(&HOME) && !self.line(HOME).members.contains(&INTRUDER)
+        self.pages.open.contains(&HOME) && !self.line(HOME).members.contains(&INTRUDER)
     }
     fn is_stopped(&self) -> bool {
         self.pages.is_stopped || self.pages.is_halted || !self.is_closed()
@@ -212,6 +227,13 @@ impl Story {
             had.for_each(|(.., restricted)| *restricted = true);
         }
         if c == HOME {
+            if self.world.keepers[c].back == Some(at as usize - 1) {
+                // It is another home, where nothing was asked yet.
+                (self.pages.is_stopped, self.pages.decided) = (true, at);
+                for asked in self.pages.asked.values_mut() {
+                    (asked.is_answered, asked.approved) = (true, None);
+                }
+            }
             let came = before
                 .is_none_or(|before| line.members.iter().any(|one| !before.members.contains(one)));
             if came {
@@ -238,12 +260,13 @@ impl Story {
             self.pages.hands.retain(|(channel, one)| *channel != c || one.id != message.id);
         }
         let mut before = self.world.logs[c].messages().into_iter();
-        if before.any(|(n, _, one)| n < at && one.id == message.id) {
+        let missed = &self.pages.missed;
+        if before.any(|(n, _, one)| n < at && one.id == message.id && !missed.contains(&(c, n))) {
             return;
         }
         let is_text = author == ME && self.is_text(&message)
             || matches!(message.content, Content::Note | Content::Question | Content::Action);
-        let now = self.world.now();
+        let now = self.clock;
         if author == ME && is_text {
             self.writes_to(c, &message);
         }
@@ -295,10 +318,15 @@ impl Story {
         };
         let message = Message::read(bytes, &identity(author)).unwrap();
         let mut before = self.world.logs[HOME].messages().into_iter();
-        if before.any(|(n, by, one)| n < at && one.id == message.id && by == author) {
+        let missed = &self.pages.missed;
+        let is_before = |n: u64| n < at && !missed.contains(&(HOME, n));
+        if before.any(|(n, by, one)| is_before(n) && one.id == message.id && by == author) {
             return;
         }
         match message.content {
+            Content::Draft(_) if author == ME => {
+                self.pages.shown.entry(message.text).or_default().insert(message.id);
+            }
             Content::Stop => {
                 (self.pages.is_stopped, self.pages.decided) = (true, at);
                 self.pages.is_halted &= author != ME;
@@ -312,7 +340,7 @@ impl Story {
             }
             Content::Approval(approval) if self.is_closed() => {
                 // A day starts now at the latest.
-                let time = line.time.min(self.world.now());
+                let time = line.time.min(self.clock);
                 let is_signed = message.text == "Yes.";
                 if let Some(asked) = self.pages.asked.get_mut(&approval.of.id)
                     && !asked.is_answered
@@ -425,7 +453,8 @@ impl Story {
                 check(is_heard, "`never`")?;
                 let text = &self.pages.texts[&message.text];
                 check(!text.declined, "it was declined")?;
-                check(self.before(c, &message.text) < wants.per_hour, "too many in an hour")?;
+                let before = self.before(c, &message.text, false);
+                check(before < wants.per_hour, "too many in an hour")?;
                 let reasons = self.reasons(&message.text);
                 if reasons.is_empty() { Ok(()) } else { self.is_agreed(message, &reasons) }
             }
@@ -452,16 +481,17 @@ impl Story {
     fn is_recent(&self, c: usize, name: &str, at: u64) -> bool {
         let is_in_hand =
             |(channel, one): &(usize, Message)| *channel == c && self.name(one) == name;
-        self.pages.hands.iter().any(is_in_hand) || self.world.now().abs_diff(at) < HOUR
+        self.pages.hands.iter().any(is_in_hand) || self.clock.abs_diff(at) < HOUR
     }
-    /// How many were given to the keeper in the last hour, before this one.
-    fn before(&self, c: usize, name: &str) -> usize {
+    /// How many were given to the keeper in the last hour, before this one: with those of the same
+    /// second or not, since nobody knows here which came first.
+    fn before(&self, c: usize, name: &str, with_ties: bool) -> usize {
         let own = self.pages.left.get(&(c, name.to_owned())).copied();
         let others = self.pages.left.iter().filter(|((channel, one), at)| {
             *channel == c
                 && one != name
                 && self.is_recent(c, one, **at)
-                && own.is_none_or(|own| **at < own)
+                && own.is_none_or(|own| **at < own || (with_ties && **at == own))
         });
         others.count()
     }
@@ -487,7 +517,7 @@ impl Story {
             panic!("{e}: {why}");
         }
         self.pages.hands.push((c, message.clone()));
-        let now = self.world.now();
+        let now = self.clock;
         match &message.content {
             Content::Draft(body) => {
                 assert_eq!(c, HOME, "{why}");
@@ -499,6 +529,12 @@ impl Story {
                 for reason in body.why.iter() {
                     assert!(text.reasons.contains(reason), "{reason:?} is no reason: {why}");
                 }
+                let shown = self.pages.shown.get(&message.text);
+                let is_known = match &body.replaces {
+                    None => shown.is_none(),
+                    Some(one) => shown.is_some_and(|shown| shown.contains(one)),
+                };
+                assert!(is_known, "it replaces {:?}, and not {shown:?}: {why}", body.replaces);
                 let of = |log: &LogId| self.world.logs.iter().position(|it| it.id == *log).unwrap();
                 // It takes the place of another one, whose approval counts for nothing.
                 for (id, one) in &mut self.pages.asked {
@@ -548,20 +584,25 @@ impl Story {
         if message.content == Content::Stop {
             return;
         }
-        assert!(self.pages.fresh.contains(&HOME), "the home is not read: {why}");
+        assert!(self.is_read(HOME), "the home is not read: {why}");
         if let Err(e) = self.may_leave(c, &message) {
             panic!("{e}: {why}");
         }
         // The home waits for no other channel.
         if let Some(text) = self.pages.texts.get(&message.text).filter(|_| c != HOME) {
             for source in self.drawn(text) {
-                let is_read =
-                    self.pages.fresh.contains(&source) && !self.pages.paused.contains(&source);
                 // Nobody can read one that this device is out of, or that it just came back in.
-                let is_known = is_read || !self.pages.open.contains(&source);
+                let is_known = self.is_read(source) || !self.pages.open.contains(&source);
                 assert!(is_known, "{} is not read: {why}", NAMES[source]);
             }
         }
+    }
+    /// The keeper of this channel read it to its end, and is still there.
+    fn is_read(&self, c: usize) -> bool {
+        let is_silent = |at: &u64| self.clock.abs_diff(*at) > 3 * MINUTE;
+        self.pages.fresh.contains(&c)
+            && !self.pages.paused.contains(&c)
+            && !(self.world.counts_silence && self.pages.spoke.get(&c).is_none_or(is_silent))
     }
     /// The channels that this text can draw on.
     fn drawn(&self, text: &Text) -> impl Iterator<Item = usize> {
@@ -572,6 +613,11 @@ impl Story {
     /// The book takes a note back: it has to be encrypted again, if it ever leaves.
     fn recalls(&mut self, c: usize, bytes: &[u8]) {
         let message = Message::read(bytes, &identity(ME)).unwrap();
+        // What is in hand after it made no contact for it.
+        let was_held = self.is_text(&message) && {
+            let most = self.pages.wants.map_or(0, |wants| wants.per_hour);
+            self.may_leave(c, &message).is_err() || self.before(c, &message.text, true) >= most
+        };
         self.comes_back(c, &message);
         if !self.is_text(&message) {
             return;
@@ -582,7 +628,7 @@ impl Story {
         };
         // Those that wait count too: more than were given to the keeper.
         let text = &self.pages.texts[&message.text];
-        let now = self.world.now();
+        let now = self.clock;
         let recent =
             self.pages.texts.values().filter(|one| {
                 one.channel == c && one.n != text.n && now.saturating_sub(one.at) < HOUR
@@ -592,7 +638,10 @@ impl Story {
         let is_full =
             self.pages.wants.is_some_and(|wants| recent.count() + gave.count() > wants.per_hour);
         let is_paused = |one: usize| self.pages.paused.contains(&one);
-        let may_not = self.may_leave(c, &message).is_err()
+        let outcome = self.world.book.outcome(&text.session, text.n);
+        let may_not = was_held
+            || self.may_leave(c, &message).is_err()
+            || matches!(outcome, Some(Outcome::Refused { .. }))
             || is_paused(HOME)
             || self.drawn(text).any(is_paused)
             || is_full
@@ -605,10 +654,20 @@ impl Story {
         if matches!(message.content, Content::Introduction(_)) {
             self.pages.untold.insert((c, message.session.clone().unwrap()));
         }
+        self.look();
+    }
+    /// The relay will never take this note.
+    fn refuses(&mut self, bytes: &[u8]) {
+        let message = Message::read(bytes, &identity(ME)).unwrap();
+        match message.content {
+            Content::Stop => self.pages.is_mute = true,
+            Content::Introduction(_) => _ = self.pages.unnamed.insert(message.session.unwrap()),
+            _ => _ = self.pages.refused.insert(message.text),
+        }
     }
 
     fn has_day(&self, c: usize, sources: &BTreeSet<usize>) -> bool {
-        let now = self.world.now();
+        let now = self.clock;
         self.pages.asked.values().any(|asked| {
             let is_day = |(at, scope)| scope == Scope::Day && (at..at + DAY).contains(&now);
             asked.channel == c
@@ -657,7 +716,8 @@ impl Story {
 
     /// What the keepers did since the last time.
     fn follows(&mut self) {
-        for did in std::mem::take(&mut self.world.did) {
+        for (at, did) in std::mem::take(&mut self.world.did) {
+            self.clock = at;
             match did {
                 Did::Came(c, at) => {
                     self.pages.open.insert(c);
@@ -679,10 +739,16 @@ impl Story {
                     let is_unread = |one: usize| !self.pages.fresh.contains(&one);
                     assert!(all.into_iter().any(is_unread), "{} waits\n{}", NAMES[c], self.why());
                 }
-                Did::Away(c) => _ = self.pages.fresh.remove(&c),
-                Did::Start => self.pages.fresh.clear(),
+                Did::Away(c) | Did::Silent(c) => _ = self.pages.fresh.remove(&c),
+                Did::Spoke(c) => _ = self.pages.spoke.insert(c, at),
+                Did::Refused(_, bytes) => self.refuses(&bytes),
+                Did::Start => {
+                    self.pages.fresh.clear();
+                    self.pages.is_mute = false;
+                }
             }
         }
+        self.clock = self.world.now();
         assert_eq!(self.world.book.is_stopped(), self.is_stopped(), "{}", self.why());
     }
 
@@ -1041,7 +1107,9 @@ impl Story {
                 format!("{session} takes {name}, and ends it: {}", done.is_ok())
             }
             Err(_) => {
-                assert_ne!(holder, Some(&ours), "{}", self.why());
+                // It can hold the work already, and the relay refuse the claim that asks again.
+                let is_refused = self.pages.refused.contains(CLAIM);
+                assert!(holder != Some(&ours) || is_refused, "{}", self.why());
                 format!("{session} is too late for {name}")
             }
         }
@@ -1188,7 +1256,7 @@ impl Story {
 
     /// This device is put out of a channel, or comes back.
     fn goes_out(&mut self) -> String {
-        let c = [ROOM, VAULT][self.world.dice.roll(2)];
+        let c = [ROOM, VAULT, HOME][self.world.dice.roll(3)];
         if self.world.keepers[c].is_out {
             self.world.back(c);
             return format!("this device comes back in {}", NAMES[c]);
@@ -1305,15 +1373,20 @@ impl Story {
         self.world.breaks = 0;
         self.world.is_away = false;
         self.world.keeps_limbo = false;
+        self.world.interleaves = false;
+        self.world.refuses = 0;
         self.world.keepers.iter_mut().for_each(|keeper| keeper.is_paused = false);
         (0..2).for_each(|project| self.sets(project, Project::None));
         for (c, request, bytes, epoch) in std::mem::take(&mut self.world.limbo) {
             self.world.lands(c, request, bytes, epoch);
         }
-        for c in [ROOM, VAULT] {
+        for c in [ROOM, VAULT, HOME] {
             if self.world.keepers[c].is_out {
                 self.world.back(c);
             }
+        }
+        if self.pages.is_mute {
+            self.world.restart();
         }
         if self.world.logs[HOME].last().members.contains(&INTRUDER) {
             self.world.leaves(HOME, INTRUDER);
@@ -1352,19 +1425,22 @@ impl Story {
                 })
                 .map(|(_, _, message)| message.id)
                 .collect();
+            // This device does not know what came while it was out.
+            let is_unknown = self.has_ghosts || self.was_out.contains(&text.channel);
+            let is_refused =
+                self.pages.refused.contains(name) || self.pages.unnamed.contains(&text.session);
             match outcome {
-                None if text.declined => {}
+                None if text.declined || is_refused => {}
                 None | Some(Outcome::Sent { .. }) => assert!(!there.is_empty(), "{why}"),
                 Some(Outcome::Declined { .. }) => {
-                    assert!(text.declined && (there.is_empty() || self.has_ghosts), "{why}");
+                    assert!(text.declined && (there.is_empty() || is_unknown), "{why}");
                 }
                 // Its words needed the owner, and no draft carries them.
                 Some(Outcome::Refused { why: Unsent::NeedsDraft, .. }) => {}
+                Some(Outcome::Refused { why: Unsent::TooLarge, .. }) if is_refused => {}
                 _ => panic!("it never ends: {why}"),
             }
-            // So can one that came while this device was out.
-            let may_repeat = self.has_ghosts || self.was_out.contains(&text.channel);
-            assert!(there.len() <= 1 || may_repeat, "written twice: {why}");
+            assert!(there.len() <= 1 || is_unknown, "written twice: {why}");
         }
         self.reads_receipts();
         self.reads_introductions();
@@ -1392,6 +1468,9 @@ impl Story {
         }
         // One that waited in a channel that this device left is let go.
         assert!(read.values().all(|times| *times == 1), "{}", self.why());
+        if self.pages.refused.contains("Read.") || !self.pages.unnamed.is_empty() {
+            return;
+        }
         let whole = |at: &(usize, u64)| !self.was_out.contains(&at.0);
         let read: BTreeSet<_> = read.into_keys().filter(whole).collect();
         let got: BTreeSet<_> = self.pages.got.keys().copied().filter(whole).collect();

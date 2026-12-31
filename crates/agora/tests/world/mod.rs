@@ -223,6 +223,8 @@ pub struct Keeper {
     pub is_paused: bool,
     /// The change that lets it in again.
     pub back: Option<usize>,
+    /// When the daemon heard it last.
+    heard: Option<u64>,
 }
 
 /// What happened in one turn, for a test that looks.
@@ -240,6 +242,12 @@ pub enum Did {
     Lost(usize, Vec<u8>),
     Wait(usize),
     Away(usize),
+    /// The keeper called, and the call was stored.
+    Spoke(usize),
+    /// The daemon had not heard it for three minutes.
+    Silent(usize),
+    /// The relay will never take this note.
+    Refused(usize, Vec<u8>),
     Start,
 }
 
@@ -264,7 +272,16 @@ pub struct World {
     /// Notes that were given up and that the relay may still take.
     pub limbo: Vec<(usize, RequestId, Vec<u8>, usize)>,
     pub keeps_limbo: bool,
-    pub did: Vec<Did>,
+    /// A keeper that says nothing for three minutes is silent.
+    pub counts_silence: bool,
+    /// Between two notes that a keeper sends, another one works.
+    pub interleaves: bool,
+    /// The relay refuses one note in this many. 0 for none.
+    pub refuses: usize,
+    /// The keepers that are in the middle of a turn: the last one calls.
+    busy: Vec<usize>,
+    /// What happened, and when.
+    pub did: Vec<(u64, Did)>,
     ids: u64,
 }
 
@@ -285,6 +302,10 @@ impl World {
             is_away: false,
             limbo: vec![],
             keeps_limbo: false,
+            counts_silence: false,
+            interleaves: false,
+            refuses: 0,
+            busy: vec![],
             did: vec![],
             ids: 0,
         };
@@ -442,7 +463,7 @@ impl World {
     pub fn out(&mut self, channel: usize) {
         self.keepers[channel].is_out = true;
         let had = std::mem::take(&mut self.keepers[channel].outbox);
-        self.did.extend(had.into_iter().map(|out| Did::Lost(channel, out.1)));
+        had.into_iter().for_each(|out| self.does(Did::Lost(channel, out.1)));
         let log = self.logs[channel].id.clone();
         let over = Standing::Over(words("this device is out"));
         self.act(|book, given| book.stands(&log, &over, given)).unwrap();
@@ -462,8 +483,38 @@ impl World {
 
     // The daemon.
 
+    fn does(&mut self, did: Did) {
+        self.did.push((self.now(), did));
+    }
+    fn hears(&mut self, c: usize) {
+        self.keepers[c].heard = Some(self.now());
+        self.does(Did::Spoke(c));
+    }
+    /// The channels that the book takes for read, and whose keeper is silent.
+    fn silent(&self) -> Vec<usize> {
+        let is_long = |at| self.now().abs_diff(at) > 3 * MINUTE;
+        let is_silent = |c: &usize| {
+            self.counts_silence
+                && self.keepers[*c].heard.is_none_or(is_long)
+                && self.book.is_followed(&self.logs[*c].id)
+        };
+        (0..self.logs.len()).filter(is_silent).collect()
+    }
+    /// The book as any call finds it.
+    fn seen(&self) -> Book {
+        let silent = self.silent();
+        let mut book = self.book.clone();
+        book.silent(|log| silent.iter().any(|c| self.logs[*c].id == *log));
+        book
+    }
+
     /// One call, that is stored or not at all.
     pub fn act<T>(&mut self, call: impl FnOnce(&mut Book, &Given) -> T) -> T {
+        let silent = self.silent();
+        if !silent.is_empty() {
+            self.book = self.seen();
+            silent.into_iter().for_each(|c| self.does(Did::Silent(c)));
+        }
         let given = Given::new(self.now(), &self.here);
         let answer = call(&mut self.book, &given);
         self.stir();
@@ -486,7 +537,11 @@ impl World {
         if self.stops() {
             return None;
         }
-        Some(self.act(call).unwrap())
+        let answer = self.act(call).unwrap();
+        if let Some(&c) = self.busy.last() {
+            self.hears(c);
+        }
+        Some(answer)
     }
 
     /// The daemon ends, however it does, and starts again from what it stored.
@@ -495,17 +550,21 @@ impl World {
         let read: Book = serde_json::from_slice(&stored).unwrap();
         assert_eq!(read, self.book, "the store changes nothing");
         self.book = read;
-        self.act(|book, given| book.start(given));
-        self.did.push(Did::Start);
-        self.keepers.iter_mut().for_each(|keeper| keeper.stirred = true);
+        let given = Given::new(self.now(), &self.here);
+        self.book.start(&given);
+        self.stir();
+        self.does(Did::Start);
+        self.keepers.iter_mut().for_each(|keeper| (keeper.stirred, keeper.heard) = (true, None));
     }
 
     /// The keeper of this channel does all that it can. It may stop halfway, and is then stirred.
     pub fn turn(&mut self, channel: usize) {
+        self.busy.push(channel);
         self.keepers[channel].stirred = false;
         if self.turns(channel).is_none() {
             self.keepers[channel].stirred = true;
         }
+        self.busy.pop();
     }
 
     fn turns(&mut self, c: usize) -> Option<()> {
@@ -518,24 +577,29 @@ impl World {
         }
         if self.is_away {
             self.tells(|book, given| book.stands(&log, &Standing::Away, given))?;
-            self.did.push(Did::Away(c));
+            self.does(Did::Away(c));
             return Some(());
         }
         loop {
             while self.keepers[c].read < self.logs[c].lines.len() {
                 self.reads(c)?;
             }
+            // After a crash, it lets go first of what it encrypted for a group that is gone.
+            let now = self.logs[c].epoch(self.keepers[c].read);
+            let old = self.keepers[c].outbox.iter().filter(|out| !out.3 && out.2 < now);
+            let old: Vec<_> = old.map(|out| out.0.clone()).collect();
+            old.iter().try_for_each(|request| self.drops(c, request, Dropped::Behind))?;
             let waiting: Vec<_> = self.keepers[c].outbox.iter().map(|out| out.0.clone()).collect();
             let line = self.logs[c].last().clone();
             let order = self.tells(|book, given| {
                 in_room(&log, &line, |room| book.next(room, &waiting, given))
             })?;
-            self.did.push(Did::Asked(c));
+            self.does(Did::Asked(c));
             match order {
                 Order::Write(bytes) => {
-                    self.did.push(Did::Write(c, bytes.clone()));
+                    self.does(Did::Write(c, bytes.clone()));
                     if self.stops() {
-                        self.did.push(Did::Lost(c, bytes));
+                        self.does(Did::Lost(c, bytes));
                         return None;
                     }
                     let request: RequestId = self.id();
@@ -545,22 +609,18 @@ impl World {
                 }
                 Order::Recall(request) => {
                     let mut has = self.keepers[c].outbox.iter();
-                    let (_, bytes, epoch, _) = has.find(|out| out.0 == request).unwrap().clone();
-                    // The group changed, and the keeper stopped before it let go of this one.
-                    let is_old = epoch < self.logs[c].epoch(self.keepers[c].read);
-                    if !is_old {
-                        self.did.push(Did::Recall(c, bytes));
-                    }
+                    let bytes = has.find(|out| out.0 == request).unwrap().1.clone();
+                    self.does(Did::Recall(c, bytes));
                     self.drops(c, &request, Dropped::Recalled)?;
                 }
                 Order::Wait => {
                     assert!(!waiting.is_empty(), "nothing waits");
-                    self.did.push(Did::Wait(c));
+                    self.does(Did::Wait(c));
                     self.rests(c);
                     return Some(());
                 }
                 Order::Nothing => {
-                    if !self.posts_all(c) {
+                    if !self.posts_all(c)? {
                         self.rests(c);
                         return Some(());
                     }
@@ -577,11 +637,11 @@ impl World {
     pub fn has_work(&self, c: usize) -> bool {
         let given = Given::new(self.now(), &self.here);
         // One that is over, or that this device never came in, has to be read again.
-        self.book.clone().has_work(&self.logs[c].id, &given).unwrap_or(true)
+        self.seen().has_work(&self.logs[c].id, &given).unwrap_or(true)
     }
     pub fn may_leave(&self, c: usize, request: &RequestId) -> bool {
         let given = Given::new(self.now(), &self.here);
-        self.book.may_leave(&self.logs[c].id, request, &given)
+        self.seen().may_leave(&self.logs[c].id, request, &given)
     }
 
     /// The keeper lets go of a note, then says so.
@@ -590,7 +650,7 @@ impl World {
         let place = self.keepers[c].outbox.iter().position(|out| out.0 == *request);
         if let Some(i) = place {
             let (request, bytes, epoch, posted) = self.keepers[c].outbox.remove(i);
-            self.did.push(Did::Lost(c, bytes.clone()));
+            self.does(Did::Lost(c, bytes.clone()));
             if !posted && self.keeps_limbo && self.dice.chance(3) {
                 self.limbo.push((c, request, bytes, epoch));
             }
@@ -622,7 +682,7 @@ impl World {
                 })
             })?;
         }
-        self.did.push(Did::Came(c, at));
+        self.does(Did::Came(c, at));
         if self.stops() {
             return None;
         }
@@ -645,24 +705,48 @@ impl World {
         Some(())
     }
 
-    /// Whether the log has more to read.
-    fn posts_all(&mut self, c: usize) -> bool {
+    /// Whether the log has more to read. Nothing when the daemon said no to a note: the next turn
+    /// asks why.
+    fn posts_all(&mut self, c: usize) -> Option<bool> {
         let mut any = false;
         for i in 0..self.keepers[c].outbox.len() {
             let (request, bytes, epoch, posted) = self.keepers[c].outbox[i].clone();
             if posted {
                 continue;
             }
+            if self.interleaves && self.dice.chance(3) {
+                self.meanwhile(c);
+            }
             if !self.may_leave(c, &request) {
-                assert!(self.went_back, "seed {}: it was just judged", self.seed);
-                return any;
+                let has_changed = self.went_back || self.interleaves;
+                assert!(has_changed, "seed {}: it was just judged", self.seed);
+                return None;
+            }
+            if self.refuses > 0 && self.dice.chance(self.refuses) {
+                self.does(Did::Refused(c, bytes));
+                self.drops(c, &request, Dropped::Refused)?;
+                return Some(true);
             }
             self.keepers[c].outbox[i].3 = true;
-            self.did.push(Did::Post(c, bytes.clone()));
+            self.does(Did::Post(c, bytes.clone()));
             self.lands(c, request, bytes, epoch);
             any = true;
         }
-        any
+        Some(any)
+    }
+    /// The relay takes its time for the note before.
+    fn meanwhile(&mut self, c: usize) {
+        self.later(1);
+        let others = (0..self.logs.len()).filter(|one| !self.busy.contains(one));
+        let others: Vec<_> = others.collect();
+        if !others.is_empty() {
+            let other = others[self.dice.roll(others.len())];
+            self.turn(other);
+        }
+        if self.dice.chance(8) {
+            // Someone renews their keys: what is encrypted already comes too late.
+            self.change(c, |_| ());
+        }
     }
     pub fn lands(&mut self, c: usize, request: RequestId, bytes: Vec<u8>, epoch: usize) {
         let is_late = epoch < self.logs[c].epoch(self.logs[c].lines.len());
@@ -693,7 +777,12 @@ impl World {
     /// What each keeper does once a minute.
     pub fn asks_again(&mut self) {
         for c in 0..self.keepers.len() {
-            self.keepers[c].stirred |= self.is_away || self.has_work(c);
+            let has_work = self.has_work(c);
+            // One that was silent stays so until it has read its log.
+            if !self.is_away && self.seen().is_followed(&self.logs[c].id) {
+                self.hears(c);
+            }
+            self.keepers[c].stirred |= self.is_away || has_work;
         }
     }
 
@@ -881,7 +970,8 @@ pub fn in_hand(world: &World, c: usize) -> Vec<String> {
 /// How many notes were encrypted, how many taken back, and how often the keeper had to wait.
 pub fn did(world: &mut World, c: usize) -> (usize, usize, usize) {
     let did = std::mem::take(&mut world.did);
-    let count = |is: fn(&Did) -> Option<usize>| did.iter().filter(|it| is(it) == Some(c)).count();
+    let count =
+        |is: fn(&Did) -> Option<usize>| did.iter().filter(|(_, did)| is(did) == Some(c)).count();
     (
         count(|did| if let Did::Write(c, _) = did { Some(*c) } else { None }),
         count(|did| if let Did::Recall(c, _) = did { Some(*c) } else { None }),

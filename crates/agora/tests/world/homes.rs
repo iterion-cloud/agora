@@ -32,7 +32,7 @@ impl Homes {
 
     /// What the keepers read, and what follows from it.
     fn follows(&mut self) {
-        for did in std::mem::take(&mut self.world.did) {
+        for (_, did) in std::mem::take(&mut self.world.did) {
             let Did::Came(h, at) = did else { continue };
             if !self.open.contains(&h) {
                 self.open.push(h);
