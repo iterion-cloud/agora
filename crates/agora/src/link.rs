@@ -17,13 +17,16 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub(crate) fn home() -> io::Result<PathBuf> {
+    let home = env::home_dir().filter(|home| home.is_absolute());
+    home.ok_or_else(|| io::Error::other("this account has no home directory"))
+}
+
 /// Where the agents of this account are, one folder each. It comes from the home directory
 /// alone: a program starts its MCP servers with few of its variables, and
 /// `XDG_RUNTIME_DIR` is not among those that Codex hands on.
 fn state() -> io::Result<PathBuf> {
-    let home = env::home_dir().filter(|home| home.is_absolute());
-    let home = home.ok_or_else(|| io::Error::other("this account has no home directory"))?;
-    Ok(home.join(".local/state/agora"))
+    Ok(home()?.join(".local/state/agora"))
 }
 
 /// Where the daemon of this agent listens. A name that holds the rule of its type cannot
@@ -48,7 +51,7 @@ pub fn is_here(agent: &Nickname) -> io::Result<bool> {
 /// The agents that have a folder here, whether their daemon runs or not.
 pub fn agents() -> io::Result<Vec<Nickname>> {
     let state = state()?;
-    let unreadable = |e: io::Error| io::Error::new(e.kind(), format!("{}: {e}", state.display()));
+    let unreadable = |e: io::Error| io::Error::new(e.kind(), format!("{state:?}: {e}"));
     let entries = match fs::read_dir(&state) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(vec![]),
         entries => entries.map_err(unreadable)?,
@@ -59,7 +62,8 @@ pub fn agents() -> io::Result<Vec<Nickname>> {
         let name = entry.file_name().into_string().ok();
         let Some(name) = name.and_then(|name| Nickname::try_from(name).ok()) else { continue };
         // Left out in silence, it would leave another agent alone, and chosen.
-        if is_here(&name)? {
+        let way_out = |e| io::Error::other(format!("{e}. Say which agent, with --agent"));
+        if is_here(&name).map_err(way_out)? {
             agents.push(name);
         }
     }

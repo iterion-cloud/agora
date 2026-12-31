@@ -46,6 +46,13 @@ pub fn say_last(line: &str) {
         }
     };
     idle();
+    // With room, nothing can make it wait, and no other thread has to get its turn in time.
+    let out = io::stderr();
+    let mut room = [PollFd::new(out.as_fd(), PollFlags::POLLOUT)];
+    if line.len() < ROOM && poll(&mut room, PollTimeout::ZERO).is_ok_and(|n| n > 0) {
+        _ = io::stderr().write_all(format!("{line}\n").as_bytes());
+        return;
+    }
     if !said(line) {
         // Nothing can wait in its place: it writes only if there is room, and no more than the
         // room that is sure.
