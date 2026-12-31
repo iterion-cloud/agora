@@ -81,7 +81,7 @@ const TEXTS = {
     },
     sources: "Il a lu", letGo: "Laisser partir", letDay: "Laisser partir, et ne plus demander pendant 24 h pour ce canal et ces sources", refuse: "Refuser",
     declined: "Le message ne partira pas.",
-    alert: "Alerte",
+    alert: "Alerte", alerted: ", avec une alerte à lire",
     noButton: "Cela attend une décision de toi, et rien ne se réglera seul. Cette version n’a pas encore de bouton pour la prendre.",
 
     goal: {
@@ -225,7 +225,7 @@ const TEXTS = {
     },
     sources: "It has read", letGo: "Let it go", letDay: "Let it go, and stop asking for 24 hours about this channel and these sources", refuse: "Decline",
     declined: "The message will not leave.",
-    alert: "Alert",
+    alert: "Alert", alerted: ", with an alert to read",
     noButton: "This waits for a decision of yours, and nothing settles by itself. This version has no button for it yet.",
 
     goal: {

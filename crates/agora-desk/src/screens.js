@@ -315,7 +315,7 @@ function setup() {
 
 const waiting = () => state.gestures.filter(({ next }) => next !== "later");
 const held = () => state.drafts.filter(({ state: now }) => now !== "released");
-/** What waits for a decision. An alert that asks for none shows, and is not counted. */
+/** What waits for a decision. An alert that asks for none is not counted: the tab has a mark for it. */
 const pending = () => held().length + state.alerts.filter(({ owner }) => owner).length + waiting().length;
 
 /** The kind of a message is a word of its author: one that this page does not know has a frame. */
@@ -520,7 +520,8 @@ function paint() {
   at("title").textContent = text[title];
   document.title = `${count ? `(${count}) ` : ""}${text[title]} · Agora`;
   fill(at("tabs"), now === "setup" ? [] : Object.keys(SCREENS).map((name) =>
-    h("li", { key: name }, h("a", { href: `#${name}`, "aria-current": name === now && "page", onclick: () => void (name === now && go()) }, text[name], name === "decide" && count > 0 && ` (${count})`))));
+    h("li", { key: name }, h("a", { href: `#${name}`, "aria-current": name === now && "page", onclick: () => void (name === now && go()) }, text[name], name === "decide" && [count > 0 && ` (${count})`,
+      state.alerts.some(({ owner }) => !owner) && [h("span", { class: "alerted", "aria-hidden": "true" }, " ●"), h("span", { class: "aside" }, text.alerted)]]))));
   const held = document.activeElement;
   fill(at("screen"), [h("div", { key: ui.panel?.name ?? now }, body(ui.panel))]);
   // What had the focus is gone: the title takes it, or a keyboard would start again from the top.

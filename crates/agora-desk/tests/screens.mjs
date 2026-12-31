@@ -556,9 +556,19 @@ test("only what waits for a decision is counted", async () => {
   const tab = await person(program);
   assert.equal(tab.document.title, "To decide · Agora");
   assert.ok(tab.screen.includes("an entry is missing") && tab.screen.includes("Nothing waits for your decision."));
+  // The other screens show a mark for it, and say it in words, as long as it is there.
+  await tab.press("This device");
+  const link = () => tab.find("To decide");
+  assert.equal(link().textContent, "To decide ●, with an alert to read");
+  assert.deepEqual(link().childNodes.slice(1).map((e) => [e.getAttribute("class"), e.getAttribute("aria-hidden")]), [["alerted", "true"], ["aside", null]]);
+  await tab.press("To decide");
+  assert.ok(link().textContent.includes("●"));
   program.state.alerts[0].owner = true;
   await tab.news();
-  assert.equal(tab.document.title, "(1) To decide · Agora");
+  assert.deepEqual([link().textContent, tab.document.title], ["To decide (1)", "(1) To decide · Agora"]);
+  program.state.alerts.push({ words: { en: "A book lost its end.", fr: "" } });
+  await tab.news();
+  assert.equal(link().textContent, "To decide (1) ●, with an alert to read");
 });
 
 test("a message that was agreed to waits in sight until it leaves", async () => {

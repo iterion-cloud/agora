@@ -28,7 +28,7 @@ Everything is JSON in UTF-8. `words` is a text of the program for the person: `{
 - **A `kind` that the program does not know is `other`.** Its author chose the word, so the program does not pass it on.
 - **Who** is `id`, `name`, `mine`, `agent`. **`name` is there only when the person gave it.** The name of a channel, a session and a source were chosen by someone else: the page puts a frame around them.
 - **`step`, `state` and `next` are those of the notebook, which keeps the gestures under way**: `machine`, `line`, `make`, `open`, `enter` (with `who`) and `configure`; `ahead`, `asked` and `done`; `confirm`, `unlock`, `approve`, `start`, `later` and `refused`. A gesture that is done leaves the state.
-- **"To decide" is no field**: the page makes it of the drafts that wait, the alerts, and the gestures whose `next` is not `later`. The number beside it leaves out the alerts without `owner`: they ask for no decision.
+- **"To decide" is no field**: the page makes it of the drafts that wait, the alerts, and the gestures whose `next` is not `later`. The number beside it leaves out the alerts without `owner`: they ask for no decision. **A mark without a number stands beside it as long as there is one**, on every screen, and says so in words to a screen reader.
 - **Never in the state**: a code on paper, a token, the address of an approval.
 - In a channel where nobody wrote, the page says so, and proposes to write the first message.
 
