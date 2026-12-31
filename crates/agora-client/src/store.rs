@@ -1,19 +1,21 @@
 //! Single writer in a dedicated private directory on a local Unix filesystem.
-use super::*;
-use agora_contract::Fields;
+use crate::Error;
+use agora_awslc::AwsLc;
 use openmls_traits::{crypto::OpenMlsCrypto, random::OpenMlsRand, types::AeadType};
+use serde::{Serialize, de::DeserializeOwned};
 use std::{
     fs::{self, File, OpenOptions},
     io::{self, ErrorKind, Write},
+    marker::PhantomData,
     os::unix::fs::{MetadataExt, OpenOptionsExt},
-    path::PathBuf,
+    path::{Path, PathBuf},
 };
 use zeroize::Zeroizing;
 
 /// Names OpenMLS too: another version may store the same group in another way,
 /// and its storage panics on what it cannot read.
 const FORMAT: &[u8] = b"agora.local/0 openmls 0.10.0 AES-256-GCM\0";
-pub struct Store {
+pub struct Store<S> {
     root: PathBuf,
     lock: File,
     /// The device and inode of the locked directory.
@@ -21,21 +23,20 @@ pub struct Store {
     key: Zeroizing<[u8; 32]>,
     aad: Vec<u8>,
     uncertain: bool,
+    holds: PhantomData<S>,
 }
-impl Store {
-    pub fn lock(root: &Path, key: [u8; 32], device: &DeviceId, log: &LogId) -> Result<Self, Error> {
+impl<S: Serialize + DeserializeOwned> Store<S> {
+    /// `aad` tells what the store holds and whose it is.
+    pub fn lock(root: &Path, key: [u8; 32], aad: Vec<u8>) -> Result<Self, Error> {
         let root = root.canonicalize()?;
         let lock = File::open(&root)?;
         lock.try_lock().map_err(|e| Error::Io(e.into()))?;
         // The state may come from a rename that was never made durable.
         lock.sync_all()?;
         let place = lock.metadata()?;
-        let aad = Fields::new("agora.local/0 AES-256-GCM")
-            .bytes(device.as_str().as_bytes())
-            .bytes(log.as_str().as_bytes())
-            .done();
         let place = (place.dev(), place.ino());
-        let store = Self { root, lock, place, key: Zeroizing::new(key), aad, uncertain: false };
+        let key = Zeroizing::new(key);
+        let store = Self { root, lock, place, key, aad, uncertain: false, holds: PhantomData };
         store.discard()?;
         Ok(store)
     }
@@ -43,7 +44,7 @@ impl Store {
         // A link counts even when its target is missing: something was stored there.
         present(self.root.join("state").symlink_metadata())
     }
-    pub fn read(&self) -> Result<State, Error> {
+    pub fn read(&self) -> Result<S, Error> {
         self.check()?;
         let bytes = fs::read(self.root.join("state"))?;
         let (nonce, ct) = bytes
@@ -57,7 +58,7 @@ impl Store {
         );
         serde_json::from_slice(&data).map_err(|_| Error::StorageFormat)
     }
-    pub fn commit(&mut self, state: &State) -> Result<(), Error> {
+    pub fn commit(&mut self, state: &S) -> Result<(), Error> {
         let data = Zeroizing::new(serde_json::to_vec(state).map_err(|_| Error::StorageFormat)?);
         let nonce: [u8; 12] = AwsLc.random_array().map_err(|_| Error::Random)?;
         let ct = AwsLc
@@ -99,7 +100,7 @@ impl Store {
 }
 /// A process that the host is starting holds a copy of the descriptor for a moment.
 /// Closing ours would leave the lock there.
-impl Drop for Store {
+impl<S> Drop for Store<S> {
     fn drop(&mut self) {
         // Nobody is left to tell. A lock that stays shows at the next opening.
         _ = self.lock.unlock();
@@ -117,20 +118,23 @@ fn present<T>(found: io::Result<T>) -> Result<bool, Error> {
 mod tests {
     use super::*;
 
-    fn ours() -> (PathBuf, DeviceId, LogId) {
-        let name = ids::request(&AwsLc).unwrap();
+    fn root() -> PathBuf {
+        let name = agora_core::ids::request(&AwsLc).unwrap();
         let root = std::env::current_exe().unwrap().with_file_name(name.as_str());
         fs::create_dir(&root).unwrap();
-        (root, ids::device(&AwsLc).unwrap(), ids::log(&AwsLc).unwrap())
+        root
+    }
+    fn lock(root: &Path) -> Result<Store<()>, Error> {
+        Store::lock(root, [7; 32], b"ours".to_vec())
     }
 
     #[test]
     fn a_copy_of_the_descriptor_does_not_keep_the_lock() {
-        let (root, device, log) = ours();
-        let store = Store::lock(&root, [7; 32], &device, &log).unwrap();
+        let root = root();
+        let store = lock(&root).unwrap();
         let copy = store.lock.try_clone().unwrap();
         drop(store);
-        let again = Store::lock(&root, [7; 32], &device, &log);
+        let again = lock(&root);
         assert!(again.is_ok());
         drop(copy);
     }
@@ -138,8 +142,8 @@ mod tests {
     /// `/dev/null` cannot be synced, as a directory on a failing disk.
     #[test]
     fn what_may_not_be_durable_is_reopened_first() {
-        let (root, device, log) = ours();
-        let mut store = Store::lock(&root, [7; 32], &device, &log).unwrap();
+        let root = root();
+        let mut store = lock(&root).unwrap();
         let directory = std::mem::replace(&mut store.lock, File::open("/dev/null").unwrap());
         store.replace(b"", b"new").unwrap();
         assert!(fs::read(root.join("state")).unwrap().ends_with(b"new"));
@@ -147,7 +151,7 @@ mod tests {
         assert!(matches!(read, Err(Error::Reopen)));
         assert!(matches!(store.replace(b"", b"newer"), Err(Error::Reopen)));
         drop((store, directory));
-        assert!(Store::lock(&root, [7; 32], &device, &log).unwrap().exists().unwrap());
+        assert!(lock(&root).unwrap().exists().unwrap());
     }
 
     #[test]

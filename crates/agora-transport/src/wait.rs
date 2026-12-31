@@ -68,9 +68,12 @@ impl Https {
                 misses = 0;
             }
             if !held {
-                // A relay that answers is there: its news do not wait for a minute.
-                let tries = if result.is_ok() { misses.min(2) } else { misses };
-                sleep(spread(tries).min(until.saturating_duration_since(Instant::now())));
+                // A relay that answers is there: its news do not wait for a minute, even after the
+                // first failure that follows.
+                if result.is_ok() {
+                    misses = misses.min(2);
+                }
+                sleep(spread(misses).min(until.saturating_duration_since(Instant::now())));
                 misses += 1;
             }
             if Instant::now() >= until {

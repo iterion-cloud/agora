@@ -41,6 +41,8 @@ struct Fake {
     /// When each key came, and how long the vault waits for it to be on the disk.
     came: Mutex<BTreeMap<String, Instant>>,
     settles: Mutex<Duration>,
+    /// Loses each key this long after it came.
+    loses_after: Mutex<Option<Duration>>,
     /// Runs while the keyring takes a key.
     meanwhile: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
@@ -71,6 +73,11 @@ impl Keyring for Fake {
                 return Ok(None);
             }
             *left -= 1;
+        }
+        if let Some(after) = *self.loses_after.lock().unwrap()
+            && self.came.lock().unwrap()[entry].elapsed() >= after
+        {
+            return Ok(None);
         }
         Ok(self.keys.lock().unwrap().get(entry).cloned().map(Zeroizing::new))
     }
@@ -446,6 +453,59 @@ fn a_key_lost_during_the_wait_does_not_take_over() {
     *keyring.readings.lock().unwrap() = Some(1);
     assert!(matches!(vault.rekey(Key::Keyring), Err(Error::KeyringRefused(_))));
     drop(vault);
+    assert_eq!(seed(&open(&root, Key::Given(&GIVEN), keyring).unwrap()), SEED);
+}
+
+/// The first reading finds it, and the wait is what shows its loss.
+#[test]
+fn a_key_is_read_again_after_the_wait() {
+    let keyring = Fake::new();
+    let wait = Duration::from_millis(400);
+    *keyring.settles.lock().unwrap() = wait;
+    let (root, mut vault) = made(Key::Given(&GIVEN), keyring);
+    *keyring.loses_after.lock().unwrap() = Some(wait);
+    assert!(matches!(vault.rekey(Key::Keyring), Err(Error::KeyringRefused(_))));
+    drop(vault);
+    assert_eq!(seed(&open(&root, Key::Given(&GIVEN), keyring).unwrap()), SEED);
+}
+
+/// The power goes as soon as the new file is in place.
+#[test]
+fn the_file_waits_for_its_key() {
+    let keyring = Fake::new();
+    *keyring.settles.lock().unwrap() = Duration::from_millis(400);
+    let (root, mut vault) = made(Key::Given(&GIVEN), keyring);
+    stop_at("renamed", move || vault.rekey(Key::Keyring).unwrap());
+    keyring.cut_power(Duration::from_millis(300));
+    assert!(open(&root, Key::Keyring, keyring).is_ok(), "the file came before its key");
+}
+
+/// A rename over a network can be done, and answer an error.
+#[test]
+fn a_key_whose_file_is_in_place_stays() {
+    let keyring = Fake::new();
+    let (root, mut vault) = made(Key::Given(&GIVEN), keyring);
+    let [next, file] = ["vault.next", "vault"].map(|name| root.join(name));
+    let renames = move || fs::rename(next, file).unwrap();
+    *keyring.meanwhile.lock().unwrap() = Some(Box::new(renames));
+    assert!(matches!(vault.rekey(Key::Keyring), Err(Error::Io(_))));
+    drop(vault);
+    assert_eq!(seed(&open(&root, Key::Keyring, keyring).unwrap()), SEED);
+}
+
+/// Someone puts a copy back while the keyring takes its time.
+#[test]
+fn a_vault_that_comes_meanwhile_keeps_its_place() {
+    let keyring = Fake::new();
+    let (before, vault) = made(Key::Given(&GIVEN), keyring);
+    drop(vault);
+    let root = root();
+    let file = root.join("vault");
+    let copies = move || _ = fs::copy(before.join("vault"), file).unwrap();
+    *keyring.meanwhile.lock().unwrap() = Some(Box::new(copies));
+    let made = Vault::create_with(&root, NAME, Key::Keyring, keyring);
+    assert!(matches!(made, Err(Error::Exists)));
+    assert!(keyring.entries().is_empty());
     assert_eq!(seed(&open(&root, Key::Given(&GIVEN), keyring).unwrap()), SEED);
 }
 

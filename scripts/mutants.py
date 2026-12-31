@@ -369,7 +369,7 @@ MUTANTS = [
     (DIRECTORY, "if self.restorers.is_empty() { fresh(&[*key]) } else { Ok(()) }", "fresh(&[*key])", "directory, restored, and the device that posts is lost"),
     (DIRECTORY, "Statement::Checkpoint { .. } => self.restorers.clear(),", "Statement::Checkpoint { .. } => {}", "directory, restored, then closed"),
     (DIRECTORY, "clone_from(restorers);\n                self.keys.insert(*key);", "clone_from(restorers);", "directory, identifiers and keys that served"),
-    (DIRECTORY, "[own.key, own.authority, *recovery]);\n            }", "[own.key, own.authority]);\n            }", "directory, identifiers and keys that served"),
+    (DIRECTORY, "[own.key, own.authority, recovery]);\n            }", "[own.key, own.authority]);\n            }", "directory, identifiers and keys that served"),
     (DIRECTORY, "self.keys.extend([own.key, own.authority]);", "self.keys.extend([own.key]);", "directory, identifiers and keys that served"),
     (DIRECTORY, "self.keys.extend([own.key, own.authority]);", "self.keys.extend([own.authority]);", "directory, identifiers and keys that served"),
     (DIRECTORY, "                    self.keys.insert(*new);\n", "", "directory, identifiers and keys that served"),
@@ -522,7 +522,8 @@ MUTANTS = [
     (IDS, "Program,\n    \"1 to 24 lower-case letters, digits or `-`, starting with a letter\",\n    |s| Topic::try_from(s).is_ok()", "Program,\n    \"\",\n    |_| true", "file, Project, deliver_to [\"Codex\"]"),
     (IDS, "s.chars().count() <= 1024\n        && ", "", "file, Config, limits of no folder '/aaaa"),
     (IDS, "s.chars().count() <= 1024", "s.len() <= 1024", "file, Config, limits of the folder '/éééé"),
-    (IDS, "        && !s.chars().any(char::is_control)\n        && s.strip_prefix", "        && s.strip_prefix", "file, Config, limits of no folder '/a\\nb'"),
+    (IDS, "c.is_control() || hidden(c)", "hidden(c)", "file, Config, limits of no folder '/a\\nb'"),
+    (IDS, "c.is_control() || hidden(c)", "c.is_control()", "file, Config, limits of no folder '~/a\\u200b'"),
     (IDS, "&& s.strip_prefix('~')\n            .unwrap_or(s)", "&& s", "file, Config, limits of the folder '~/a'"),
     *[(IDS, '!matches!(part, "" | "." | "..")', new, f"file, Config, limits of no folder '{f}'") for new, f in (('!matches!(part, "." | "..")', "/a/"), ('!matches!(part, "" | "..")', "/a/./b"), ('!matches!(part, "" | ".")', "/a/../b"))],
 
