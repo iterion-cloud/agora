@@ -32,7 +32,7 @@ const TEXTS = {
 
     signing: "Ce que tu vas signer",
     signHelp: "Lis tout. Rien d’autre ne sera signé.",
-    changed: "Le texte a changé pendant ta lecture. Relis-le : rien n’a été signé.",
+    changed: "Quelque chose a changé pendant ta lecture. Relis le texte : rien n’a été signé.",
     begun: "C’est confirmé. La suite se fait ici, étape par étape.",
     released: "Accord donné. Le message part dès que rien ne le retient.",
 
@@ -57,8 +57,8 @@ const TEXTS = {
     organisationCopy: "Écris « Agora, organisation » en haut de deux feuilles. Copie ces 14 groupes à la main sur la première, puis copie la première sur la seconde. Range-les dans deux lieux différents. Pas de photo, pas de fichier.",
     recoveryCopy: "Écris « Agora, secours » en haut d’une autre feuille, et copie ces 14 groupes à la main. Range-la ailleurs que près de cet ordinateur. Pas de photo, pas de fichier.",
     copied: "C’est noté, cacher le code", another: "Recommencer avec un autre code", onlyStart: "[le début seulement]",
-    organisationOlder: "Ce code est neuf. Si tu as déjà des feuilles d’un ancien code de l’organisation, jette-les.",
-    recoveryOlder: "Ce code est neuf. Si tu as déjà la feuille d’un ancien code de secours, jette-la. Garde les deux feuilles de l’organisation que tu viens d’écrire.",
+    organisationOlder: "Ce code est neuf. Si tu as écrit des feuilles plus tôt dans cette mise en place, jette-les : aucune organisation ne s’en sert.",
+    recoveryOlder: "Ce code est neuf. Si tu as écrit une autre feuille de secours plus tôt dans cette mise en place, jette-la : aucune organisation ne s’en sert. Garde les deux feuilles de l’organisation que tu viens d’écrire.",
     organisationType: "Recopie ici le code en lisant la seconde feuille de l’organisation.",
     recoveryType: "Recopie ici le code en lisant la feuille de ton code de secours.",
     check: "Vérifier",
@@ -176,7 +176,7 @@ const TEXTS = {
 
     signing: "What you are about to sign",
     signHelp: "Read all of it. Nothing else will be signed.",
-    changed: "The text changed while you were reading. Read it again: nothing was signed.",
+    changed: "Something changed while you were reading. Read the text again: nothing was signed.",
     begun: "Confirmed. The rest happens here, step by step.",
     released: "You agreed. The message leaves as soon as nothing holds it back.",
 
@@ -201,8 +201,8 @@ const TEXTS = {
     organisationCopy: "Write “Agora, organisation” at the top of two sheets. Copy these 14 groups by hand on the first one, then copy the first one on the second. Keep them in two different places. No photo, no file.",
     recoveryCopy: "Write “Agora, recovery” at the top of another sheet, and copy these 14 groups by hand. Keep it away from this computer. No photo, no file.",
     copied: "Written down, hide the code", another: "Start again with another code", onlyStart: "[only its start]",
-    organisationOlder: "This code is new. If you have sheets of an older code of the organisation, throw them away.",
-    recoveryOlder: "This code is new. If you have the sheet of an older recovery code, throw it away. Keep the two sheets of the organisation that you just wrote.",
+    organisationOlder: "This code is new. If you wrote sheets earlier in this setup, throw them away: no organisation uses them.",
+    recoveryOlder: "This code is new. If you wrote another recovery sheet earlier in this setup, throw it away: no organisation uses it. Keep the two sheets of the organisation that you just wrote.",
     organisationType: "Type the code here, reading the second sheet of the organisation.",
     recoveryType: "Type the code here, reading the sheet of your recovery code.",
     check: "Check",

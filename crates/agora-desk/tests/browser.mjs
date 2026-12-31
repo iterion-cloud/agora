@@ -101,6 +101,10 @@ class Element extends Node {
   addEventListener(kind, act) {
     this[`on${kind}`] = act;
   }
+  /** Out of sight above the window, when the test says so. */
+  getBoundingClientRect() {
+    return { top: this.tab.above ? -1 : 1 };
+  }
   scrollIntoView() {
     this.tab.looked = this.id;
   }

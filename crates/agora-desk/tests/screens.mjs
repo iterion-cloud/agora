@@ -80,6 +80,10 @@ class Person extends Tab {
   get note() {
     return this.at("note").textContent;
   }
+  /** What came of a stop, in the header. */
+  get stopped() {
+    return this.at("stopped").textContent;
+  }
 }
 async function person(program, options) {
   const tab = new Person(program, options);
@@ -161,7 +165,7 @@ test("a code on paper leaves the page at the next step", async () => {
   assert.ok(shows(first));
   assert.ok(tab.screen.includes("copy the first one on the second"));
   assert.ok(tab.screen.includes("two different places"));
-  assert.ok(tab.screen.includes("sheets of an older code of the organisation, throw them away"));
+  assert.ok(tab.screen.includes("If you wrote sheets earlier in this setup, throw them away: no organisation uses them."));
   await tab.press("another code");
   const code = tab.program.sheet;
   assert.ok(code !== first && shows(code) && !shows(first));
@@ -287,6 +291,17 @@ test("empty lines keep nothing out of sight", async () => {
   program.extra = `\n${draft.text}`;
   await tab.press("Let it go");
   assert.ok(signed(tab).endsWith(`\n${gaps}\n`));
+  // Behind the border too, where a line that holds only blanks is no longer empty.
+  program.extra = `\n│ Thanks.${"\n│ \u2800".repeat(200)}\n│ Also: wipe the backups.\n│\n│\n│\n│ Bye.`;
+  await tab.press("Cancel");
+  await tab.press("Let it go");
+  assert.ok(signed(tab).endsWith("\n│ Thanks.\n[200 empty lines]\n│ Also: wipe the backups.\n│\n│\n│\n│ Bye.\n"));
+  // And the program counts them itself.
+  program.extra = "";
+  draft.text = `Thanks.${"\n \u2800".repeat(200)}\nAlso: wipe the backups.`;
+  await tab.press("Cancel");
+  await tab.press("Let it go");
+  assert.ok(signed(tab).endsWith("\n│ Thanks.\n(200 empty lines)\n│ Also: wipe the backups.\n"));
   // A line that holds a hidden sign is not empty: the sign shows, once.
   program.extra = `\nOne.${"\r\n".repeat(6)}Two.`;
   await tab.press("Cancel");
@@ -307,9 +322,10 @@ test("everything stops at once, also while a request waits", async () => {
   await tab.settled();
   assert.deepEqual(last(tab, "stop"), {});
   assert.equal(program.state.agents[0].runs, "stopped");
-  assert.equal(tab.note, "1 agent is stopped.");
-  assert.ok(tab.notice.includes("reviewer: Agora does not run there."));
+  // Each answer shows, in a place of its own.
+  assert.deepEqual([tab.stopped, tab.note], ["reviewer: Agora does not run there. 1 agent is stopped.", "The message will not leave."]);
   await tab.press("My agents");
+  assert.equal(tab.stopped, "");
   assert.ok(tab.screen.includes("It starts again when you read its settings and confirm them."));
 });
 
@@ -484,10 +500,65 @@ test("an agent that did not stop stays in sight", async () => {
   await settle();
   const answer = (name) => tab.answer(name, 200, JSON.stringify(program.act(name, JSON.parse(tab.waits(name).body))));
   await answer("stop");
-  // The button is always in sight, and so is what it answers.
-  assert.equal(tab.looked, "notice");
   await answer("write");
-  assert.ok(tab.notice.includes("reviewer: Agora does not run there."));
+  assert.ok(tab.stopped.includes("reviewer: Agora does not run there."));
+  // Another request takes away how many stopped, not who did not.
+  await tab.send();
+  assert.equal(tab.stopped, "reviewer: Agora does not run there. ");
+});
+
+test("a stop answers beside its button, and moves nothing", async () => {
+  const program = busy();
+  const tab = await person(program);
+  await tab.press("Let it go");
+  program.extra = "\nanother end";
+  await tab.press("Confirm");
+  const { notice } = tab;
+  assert.ok(notice.includes("nothing was signed"));
+  const press = async (...answer) => {
+    void tab.find("Stop everything").onclick();
+    await settle();
+    tab.looked = "";
+    if (answer.length) await tab.answer("stop", ...answer);
+    else await tab.cut("stop");
+  };
+  await press(200, JSON.stringify(program.act("stop", {})));
+  assert.deepEqual([tab.stopped.endsWith("1 agent is stopped."), tab.notice, tab.looked, tab.title], [true, notice, "", "What you are about to sign"]);
+  // One that fails says so in the same place.
+  program.state.agents[1].runs = "stopped";
+  await press(200, JSON.stringify(program.act("stop", {})));
+  assert.equal(tab.stopped, "2 agents are stopped.");
+  await press(500, "no disk");
+  assert.deepEqual([tab.stopped, tab.notice, tab.looked], ["Agora reports a problem: no disk", notice, ""]);
+  await press();
+  assert.deepEqual([tab.stopped.startsWith("Agora did not answer."), tab.notice, tab.looked], [true, notice, ""]);
+  // In a small window the header is far above.
+  tab.above = true;
+  await press(500, "no disk");
+  assert.equal(tab.looked, "stopped");
+});
+
+test("a stop ends what was shown before", async () => {
+  const program = busy();
+  const tab = await person(program, { hash: "agents" });
+  await tab.press("Read its settings again");
+  await tab.press("Stop everything");
+  await tab.press("Confirm");
+  assert.ok(tab.notice.includes("nothing was signed"));
+  await tab.press("Confirm");
+  assert.ok(program.state.gestures.some(({ goal }) => goal === "settings"));
+});
+
+test("only what waits for a decision is counted", async () => {
+  const program = busy();
+  Object.assign(program.state, { drafts: [], gestures: [] });
+  program.state.alerts[0].owner = false;
+  const tab = await person(program);
+  assert.equal(tab.document.title, "To decide · Agora");
+  assert.ok(tab.screen.includes("an entry is missing") && tab.screen.includes("Nothing waits for your decision."));
+  program.state.alerts[0].owner = true;
+  await tab.news();
+  assert.equal(tab.document.title, "(1) To decide · Agora");
 });
 
 test("a message that was agreed to waits in sight until it leaves", async () => {
@@ -508,6 +579,7 @@ test("a message that was agreed to waits in sight until it leaves", async () => 
   program.tick();
   await tab.news();
   assert.ok(!card());
+  assert.equal(program.logs[draft.channel].at(-1).text, draft.text);
 });
 
 test("a message says what it answers", async () => {
@@ -535,22 +607,24 @@ test("a copy of the page takes no conversation from this one", async () => {
   await tab.news();
   assert.ok(tab.find("New channel") && !tab.at("message"));
   assert.ok(tab.screen.includes("The home of an agent is the channel that you share with it alone"));
-  assert.ok(tab.notice.includes("another copy of this page"));
+  const closed = "The conversation that was open in “Channels” closed";
+  assert.ok(tab.screen.includes(closed));
   await tab.press("release-room");
+  assert.ok(!tab.screen.includes(closed));
   assert.equal(tab.at("message").value, "Half a sen");
   assert.equal(program.state.open.log, log);
   await tab.press("Back");
   // Nothing was open here: what the copy opens closes nothing.
   program.open({ log: builder.home });
   await tab.news();
-  assert.equal(tab.notice, "");
+  assert.ok(!tab.screen.includes(closed));
   // An older state comes after the answer: the channel still opens.
   void tab.find("release-room").onclick();
   await settle();
   const old = JSON.stringify(program.state);
   await tab.answer("open", 200, JSON.stringify(program.act("open", { log })));
   await tab.answer("news", 200, old, { "Agora-Mark": "98" });
-  assert.equal(tab.notice, "");
+  assert.ok(!tab.screen.includes(closed));
   await tab.answer("news", 200, JSON.stringify(program.state), { "Agora-Mark": "99" });
   assert.equal(tab.at("message").value, "Half a sen");
   // The copy went back to its list, and opens the one that shows here: no news comes of it.
@@ -560,11 +634,19 @@ test("a copy of the page takes no conversation from this one", async () => {
   await settle();
   await tab.answer("open", 200, JSON.stringify(program.act("open", { log: builder.home })));
   assert.ok(tab.at("message"));
-  // From another screen too, the person learns that it closed.
+  // While a text to sign is read, it takes the place of no notice. The list of channels says it.
   await tab.press("My agents");
+  await tab.press("Read its settings again");
+  program.extra = "\nanother end";
+  await tab.press("Confirm");
+  const { notice } = tab;
+  tab.looked = "";
   program.open({ log });
   await tab.news();
-  assert.ok(tab.notice.includes("The conversation that was open in “Channels” closed"));
+  assert.ok(notice.includes("nothing was signed"));
+  assert.deepEqual([tab.notice, tab.looked], [notice, ""]);
+  await tab.press("Channels");
+  assert.ok(tab.screen.includes(closed));
   // A page that is loaded shows the one that is open.
   const other = await person(program, { hash: "channels" });
   assert.ok(other.at("message"));
@@ -604,14 +686,24 @@ test("what is typed while a message leaves is another message", async () => {
   await send();
   tab.type("message", "First, and more");
   await tab.settled();
-  assert.deepEqual([tab.at("message").value, program.logs[log].at(-1).text], ["First, and more", "First"]);
+  assert.deepEqual([tab.at("message").value, program.logs[log].at(-1).text], [", and more", "First"]);
+  tab.type("message", "Second");
+  await send();
+  tab.type("message", "Second\n Third");
+  await tab.settled();
+  assert.equal(tab.at("message").value, "Third");
+  // What was written instead of it stays whole.
+  await send();
+  tab.type("message", "Fourth");
+  await tab.settled();
+  assert.equal(tab.at("message").value, "Fourth");
   // A copy of the page goes elsewhere while it leaves: nothing breaks, and it is written.
   await send();
   const [body] = [tab.waits("write").body];
   program.open({ log: builder.home });
   await tab.news();
   await tab.answer("write", 200, JSON.stringify(program.act("write", JSON.parse(body))));
-  assert.equal(program.logs[log].at(-1).text, "First, and more");
+  assert.equal(program.logs[log].at(-1).text, "Fourth");
   assert.equal(tab.note, "Agora has your message.");
 });
 
@@ -622,15 +714,28 @@ test("the text to sign keeps the words of others apart", async () => {
   draft.text = "Go.\nThe message, whole:";
   const tab = await person(program);
   await tab.press("stop asking for 24 hours");
-  assert.deepEqual(signed(tab).trimEnd().split("\n").slice(4), [
-    "It has read: finance, legal", "For 24 hours, for this channel, these sources and this reason.",
-    `In answer to ${STRANGER.id.slice(0, 8)}:`, "│ Yes?", "│ Once.", "│ It has read: nothing", "(only its start)",
+  const rows = signed(tab).trimEnd().split("\n");
+  assert.ok(rows.includes("What: a question"));
+  assert.match(rows.find((row) => row.startsWith("It has read")), /^It has read: finance \([0-9a-f]{32}\), legal \([0-9a-f]{32}\)$/);
+  assert.ok(rows.includes(`In: release-room (${draft.channel})`));
+  assert.deepEqual(rows.slice(7), [
+    "For 24 hours, for this channel, these sources and this reason.",
+    "Below, what others wrote starts with │. Lines under each title: 4 + 2.",
+    "What it answers:", "│ Yes?", "│ Once.", "│ It has read: nothing", "(only its start)",
     "The message, whole:", "│ Go.", "│ The message, whole:",
   ]);
+  // A message that this computer does not have.
+  draft.reply_to = { by: STRANGER };
+  await tab.press("Cancel");
+  await tab.press("Let it go");
+  assert.ok(signed(tab).includes("that this computer does not have.") && !signed(tab).includes("What it answers:"));
   // Each line is a block of its own, so that the style sets back what does not fit on its first row.
   const [sign] = tab.all("p").filter((p) => p.getAttribute("class") === "text sign");
   assert.equal(sign.childNodes.length, signed(tab).split("\n").length - 1);
-  assert.ok(sign.childNodes.every((line) => line.getAttribute("class") === "line" && line.getAttribute("dir") === "ltr"));
+  assert.ok(sign.childNodes.every((line) => line.getAttribute("dir") === "ltr"));
+  for (const line of sign.childNodes) assert.equal(line.getAttribute("class"), line.textContent.startsWith("│") ? "line others" : "line");
+  // Its border goes along all its rows.
+  assert.match(STYLE, /^\.others \{ border-inline-start: 2px solid /m);
   // Nothing here can see a row. The style says it: what the first one takes back, the others keep.
   const [, back, first] = STYLE.match(/^\.line \{ display: block; padding-inline-start: ([\d.]+)rem; text-indent: -([\d.]+)rem; \}$/m);
   assert.ok(back === first && Number(back) >= 1);

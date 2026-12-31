@@ -9,7 +9,7 @@ let ui;
 function empty() {
   state = null;
   ui = { panel: null, address: null, sheet: null, past: null, busy: false, draft: 1, log: null, typed: {} };
-  at("notice").textContent = at("note").textContent = "";
+  at("notice").textContent = at("note").textContent = at("stopped").textContent = "";
   fill(at("tabs"), []);
   fill(at("screen"), []);
 }
@@ -65,13 +65,16 @@ const HIDDEN =
 // More than three empty lines in a row, or a long run of blanks: what comes after them could stay out
 // of sight.
 const BLANK = "[ \\t\\xa0\\u1680\\u2000-\\u200a\\u202f\\u205f\\u2800\\u3000]";
-const EMPTY = new RegExp(`\\n(?:${BLANK}*\\n){4,}|${BLANK}{100,}`, "gu");
+const gaps = (border) => new RegExp(`\\n(?:${border}${BLANK}*\\n){4,}|${BLANK}{100,}`, "gu");
+const EMPTY = gaps("");
+/** In a text to sign, the lines of others start with a border: one that holds nothing else is empty. */
+const BORDERED = gaps("│?");
 
 /** A text from elsewhere, with its hidden signs in sight, and a long gap as its size. */
-function seen(words) {
+function seen(words, empty = EMPTY) {
   const kids = [];
   let from = 0;
-  const found = [...words.matchAll(HIDDEN), ...words.matchAll(EMPTY)].sort((a, b) => a.index - b.index);
+  const found = [...words.matchAll(HIDDEN), ...words.matchAll(empty)].sort((a, b) => a.index - b.index);
   for (const { 0: gap, index } of found) {
     const code = `U+${gap.codePointAt(0).toString(16).toUpperCase().padStart(4, "0")}`;
     const lines = gap.split("\n").length - 2;
@@ -82,14 +85,16 @@ function seen(words) {
   return [...kids, words.slice(from)];
 }
 /** The lines of a text to sign, each one a block, whose rows after the first are set back: a long line
- * does not look like two. From left to right whatever they say, or a row could reach the edge. */
+ * does not look like two. One of someone else has its border along all its rows: in the middle of a
+ * long one, nothing else says whose it is. From left to right whatever they say, or a row could reach
+ * the edge. */
 function lines(words) {
   const rows = [[]];
-  for (const kid of seen(words).flat()) {
+  for (const kid of seen(words, BORDERED).flat()) {
     if (typeof kid === "object") rows.at(-1).push(kid);
     else kid.split("\n").forEach((part, i) => (i ? rows.push([part]) : rows.at(-1).push(part)));
   }
-  return rows.map((row) => h("span", { class: "line", dir: "ltr" }, row, "\n"));
+  return rows.map((row) => h("span", { class: String(row[0]).startsWith("│") ? "line others" : "line", dir: "ltr" }, row, "\n"));
 }
 const exact = (words) => h("p", { class: "text", dir: "auto" }, seen(words));
 /** What the program says, in the language of the page. */
@@ -146,7 +151,9 @@ async function ask(name, fields = {}) {
   if (ui.busy && !first) return {};
   const [used, mine] = [token, ui];
   if (!first) mine.busy = true;
-  notice();
+  const wrong = first ? stopped : notice;
+  stopped();
+  wrong();
   draw();
   let answer = {};
   try {
@@ -156,13 +163,13 @@ async function ask(name, fields = {}) {
     if (used !== token) return {};
     judge(got, words);
     if (got.status === 401) forget(text.ended);
-    else if (!got.ok) notice(got.status === 503 ? text.full : text.trouble(words));
+    else if (!got.ok) wrong(got.status === 503 ? text.full : text.trouble(words));
     else answer = JSON.parse(words);
-    if (answer.refused) notice(said(answer.refused.words));
+    if (answer.refused) wrong(said(answer.refused.words));
   } catch {
     if (used !== token) return {};
     show("cut");
-    notice(text.lost);
+    wrong(text.lost);
   }
   if (!first) mine.busy = false;
   draw();
@@ -170,18 +177,26 @@ async function ask(name, fields = {}) {
 }
 /** What went wrong, or what was done. Each request starts without either. */
 function notice(wrong = "", done = "") {
-  fill(at("notice"), [ui.failed ?? [], wrong].flat());
+  fill(at("notice"), [wrong].flat());
   at("note").textContent = done;
   // The person may be far below, in a long conversation.
   if (wrong.length) at("notice").scrollIntoView({ block: "nearest" });
 }
 
+/** What came of a stop shows in the header, beside its button: it moves nothing under the eyes of
+ * the person, and takes the place of no other notice. Who did not stop stays there until another
+ * screen opens. */
+function stopped(words = "") {
+  const box = at("stopped");
+  fill(box, ui.failed ? [h("span", { class: "wrong" }, ui.failed), words].flat() : [words].flat());
+  // In a small window the header stays at the top of the page.
+  if (words.length && box.getBoundingClientRect().top < 0) box.scrollIntoView();
+}
 async function stop(agent) {
   const { done } = await ask("stop", agent ? { agent } : {});
   if (!done) return;
-  ui.failed = done.failed.map(({ id, words }) => [agentName(id), ": ", said(words), " "]).flat(9);
-  notice("", text.stopped(done.here.length) + text.told(done.told.length));
-  if (done.failed.length) at("notice").scrollIntoView({ block: "nearest" });
+  ui.failed = done.failed.length ? done.failed.map(({ id, words }) => [agentName(id), ": ", said(words), " "]) : null;
+  stopped(text.stopped(done.here.length) + text.told(done.told.length));
 }
 /** Shows what would be signed, for a goal or for the rest of a gesture. */
 async function review(what) {
@@ -217,7 +232,7 @@ async function address(name, fields) {
 /** Opens a channel here. The state says so a little later. */
 async function enter(log) {
   const { done } = await ask("open", { log });
-  if (done) Object.assign(ui, { log, met: state?.open?.log === log });
+  if (done) Object.assign(ui, { log, met: state?.open?.log === log, closed: false });
   focus();
   return done;
 }
@@ -300,7 +315,8 @@ function setup() {
 
 const waiting = () => state.gestures.filter(({ next }) => next !== "later");
 const held = () => state.drafts.filter(({ state: now }) => now !== "released");
-const pending = () => held().length + state.alerts.length + waiting().length;
+/** What waits for a decision. An alert that asks for none shows, and is not counted. */
+const pending = () => held().length + state.alerts.filter(({ owner }) => owner).length + waiting().length;
 
 /** The kind of a message is a word of its author: one that this page does not know has a frame. */
 const kindOf = (kind) => (Object.hasOwn(text.kind, kind) ? text.kind[kind] : theirs(kind));
@@ -335,7 +351,7 @@ function channels() {
   const sorted = [...state.channels.filter((room) => !isHome(room)), ...state.channels.filter(isHome)];
   const entry = ({ log, stands }) => h("li", { key: log, class: "row" },
     button(channel(log), () => enter(log)), h("span", { class: "quiet" }, text.stands[stands]));
-  return [under("channel"), state.channels.length ? h("ul", { class: "rows" }, sorted.map(entry)) : h("p", null, text.noChannel),
+  return [ui.closed && h("p", { key: "closed", class: "wrong", role: "alert" }, text.elsewhere), under("channel"), state.channels.length ? h("ul", { class: "rows" }, sorted.map(entry)) : h("p", null, text.noChannel),
     state.agents.length ? button(text.addChannel, () => open({ name: "channel" }), { class: "act" }) : h("p", null, text.firstAgent),
     sorted.some(isHome) && h("p", { class: "quiet" }, text.homeHelp), h("p", { class: "quiet" }, text.legend)];
 }
@@ -368,8 +384,11 @@ function conversation() {
     const { done } = await ask("write", { ...what, key: ui.sent.key });
     if (!done) return;
     ui.sent = null;
-    // What was typed since then is another message.
-    if ((ui.typed[log]?.words ?? what.text) === what.text) {
+    // What left goes out of the field. What was typed after it is the start of another message.
+    const now = ui.typed[log]?.words ?? what.text;
+    const rest = now.startsWith(what.text) ? now.slice(what.text.length).trimStart() : now;
+    if (rest) keep({ words: rest });
+    else {
       ui.draft += 1;
       delete ui.typed[log];
     }
@@ -456,6 +475,7 @@ function focus() {
 function go() {
   if (token === null || state === null) return;
   ui.failed = null;
+  stopped();
   notice();
   open(null);
 }
@@ -471,11 +491,10 @@ function tell(next) {
   const shown = state.open?.log ?? null;
   if (first) Object.assign(ui, { log: shown, met: true });
   if (shown === ui.log) ui.met = true;
-  const lost = ui.log !== null && ui.met && shown !== ui.log;
-  if (lost) ui.log = null;
+  // The list of channels says that it closed. A notice would take the person away from what they read.
+  if (ui.log !== null && ui.met && shown !== ui.log) Object.assign(ui, { log: null, closed: true });
   gather();
   draw();
-  if (lost) notice(text.elsewhere);
   if (pending() > before) at("note").textContent = text.pending(pending());
 }
 

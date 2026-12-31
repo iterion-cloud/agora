@@ -24,11 +24,11 @@ Everything is JSON in UTF-8. `words` is a text of the program for the person: `{
 | `alerts` | `words`, `channel` (a log), `owner` when it waits for a decision of the person |
 
 - **`reply_to`** is null, or the message that this one answers: `by` (who), the first 200 signs of its `text`, and `cut` when there are more. Without `text`, the program does not have that message.
-- **A draft that is released stays in the state until the same message of the same agent shows in its channel, written after the person agreed.** When this computer does not see it there within a day, an alert takes its place, and says that nobody saw it leave. When the agent has to ask again, another draft takes its place.
+- **A draft that is released stays in the state until the same message of the same agent shows in its channel, written after the person agreed.** When this computer does not see it there within a day, an alert takes its place. It says that nobody saw it leave, and that it can still leave: a stop holds it back, and it goes on with the agent. The alert goes away when the message shows, or after one more day. When the agent has to ask again, another draft takes its place.
 - **A `kind` that the program does not know is `other`.** Its author chose the word, so the program does not pass it on.
 - **Who** is `id`, `name`, `mine`, `agent`. **`name` is there only when the person gave it.** The name of a channel, a session and a source were chosen by someone else: the page puts a frame around them.
 - **`step`, `state` and `next` are those of the notebook, which keeps the gestures under way**: `machine`, `line`, `make`, `open`, `enter` (with `who`) and `configure`; `ahead`, `asked` and `done`; `confirm`, `unlock`, `approve`, `start`, `later` and `refused`. A gesture that is done leaves the state.
-- **"To decide" is no field**: the page makes it of the drafts that wait, the alerts, and the gestures whose `next` is not `later`.
+- **"To decide" is no field**: the page makes it of the drafts that wait, the alerts, and the gestures whose `next` is not `later`. The number beside it leaves out the alerts without `owner`: they ask for no decision.
 - **Never in the state**: a code on paper, a token, the address of an approval.
 - In a channel where nobody wrote, the page says so, and proposes to write the first message.
 
@@ -54,33 +54,36 @@ The body is one object. The answer is `{"done": …}`, or `{"refused": {"code", 
 - **A goal is what the person chose**, and the program makes the real one of it: `{"found": {}}`, `{"agent": {"name", "preset"}}`, `{"channel": {"name", "class", "writers", "guests"}}`, `{"settings": {"agent"}}`, `{"draft": {"id", "scope"}}`.
 - **A goal is made once**, and kept from `show` to `confirm`. `found` and `channel` hold what is drawn at random, so another one would always answer `changed`.
 - **No request waits for the network.** It writes, comes back within two seconds, and the rest comes with the news. The page sends one at a time. `stop` and `close` do not wait for their turn.
-- **A stop makes each gesture under way for that agent ask again**: whatever its step, a gesture `agent` or `settings` gets the `next` `confirm`, and nothing more is signed for it before the person confirms again. A stop that was typed in a terminal does the same.
+- **A stop makes each gesture under way for that agent ask again**: whatever its step, a gesture `agent` or `settings` gets the `next` `confirm`, and nothing more is signed for it before the person confirms again. One that was typed in a terminal goes by the home of the agent, so the gesture asks again only before the next signature.
+- **A text that was shown before a stop of the page counts for nothing**: `confirm` answers `changed`, with a new digest, even when the words are the same. A draft is the exception.
+- **A stop that cannot write everything stops the machines all the same.** It then answers a status 500 with its text, in the place of `here`, `told` and `failed`. The page shows what came of a stop beside its button.
 - `lang` is `en` or `fr`, and the program refuses anything else. A gesture keeps its own.
 - `key` is the same when the page sends the same message again after a cut: the program writes it once. The same key with another content is refused: `key_used`.
 - **An address starts with `https:`**, or with `http://127.0.0.1:` for a test. The program checks it, and so does the page. It opens by a link that the person presses, never by the command line of a browser.
 
 ## What the digest covers
 
-- **The goal that the program made, whole, and the text that was shown**, byte for byte: `Goal::digest`. The first line of the text says the effect. The rest shows all that will be signed.
-- **The page shows this text and nothing else.** It changes two things: a sign that no screen shows appears as its code, such as `[hidden sign U+200B]`, and more than three empty lines in a row appear as their number, such as `[199 empty lines]`.
+- **The goal that the program made, whole, and the text that was shown**, byte for byte: `Notebook::digest`. The first line of the text says the effect. The rest shows all that will be signed.
+- **The page shows this text and nothing else.** It changes two things: a sign that no screen shows appears as its code, such as `[hidden sign U+200B]`, and more than three empty lines in a row, with or without the border, appear as their number, such as `[199 empty lines]`.
 - For a draft: the SHA-384 of the message that carries it, the `scope`, and the text shown.
 
 **After the effect, the text says what the person needs to judge it. No line of someone else passes for one of the program:**
 
 - **A line that the program did not word itself starts with `│ `**: a message, the start of the one that it answers, a setting of the file, a folder. The program says before them how many come under each title. What it adds itself between them is a title, or a note between parentheses.
-- **A line of the program starts at the edge.** The page makes a block of each line, and sets back the rows that follow the first one: a long line does not look like two, whatever the width. So the program cuts no line.
-- More than three empty lines in a row are one line of the program, such as `(199 empty lines)`.
+- **A line of the program starts at the edge.** The page makes a block of each line, and sets back the rows that follow the first one: a long line does not look like two, whatever the width. It draws the border along all the rows of a line that starts with it: in the middle of a long one, nothing else says whose it is. So the program cuts no line.
+- **The text gives the identifier of a channel beside its name**, for the one where a message goes and for each one that the agent has read: someone may call a channel `nothing`.
+- More than three empty lines in a row are one line of the program, such as `(199 empty lines)`. A line that holds only blanks is empty: a space of any width, a tab, or U+2800, which no list of spaces holds.
 
 | Goal | What the text says, in this order |
 |---|---|
-| `draft` | The agent, the channel, whom the message is for, the sources, and the scope: once, or 24 hours for this channel, these sources and this reason. Then the message that it answers, with its author and its start, and `(only its start)`, a line of the program, when it is cut. Then the message, whole |
+| `draft` | The agent, the kind of the message (a note, a question or a request to act), the channel, whom the message is for, the sources, and the scope: once, or 24 hours for this channel, these sources and this reason. Then the message that it answers, with its author and its start, and `(only its start)`, a line of the program, when it is cut. Then the message, whole |
 | `settings`, and the rest of an `agent` | What the agent does now, and since when: a stopped one starts again. Each stop and each configuration changes this line, also two in the same minute. What each name of the file means, and the folders that are not there. Then what changes since the last confirmation, with `+ ` or `- ` after the border. Then all that Agora understood of the file, one setting on each line: this is what is signed |
 
 **The page lets one second go by before "Confirm" acts**, from the moment when the text shows or changes. Otherwise the second press of two would sign a text that nobody read.
 
 ## One page at a time
 
-`open` is one channel for the whole program, and a copy of the tab has the same session. **The page shows the channel that it opened itself.** When `open` names another one, it goes back to the list and says so, and keeps what the person was writing. A page that is loaded shows the one that is open.
+`open` is one channel for the whole program, and a copy of the tab has the same session. **The page shows the channel that it opened itself.** When `open` names another one, it goes back to the list, which says so, and keeps what the person was writing. A text to sign stays where it is. A page that is loaded shows the one that is open.
 
 ## A code on paper
 
