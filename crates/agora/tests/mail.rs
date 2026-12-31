@@ -2,7 +2,7 @@
 
 use agora::{
     mail::{Arrived, At, Hears, LETTERS, LISTED, Mail, SEATS, Seat, Signed, Unknown},
-    server::Caller,
+    server::{Caller, Process},
 };
 use agora_contract::{
     harness::{Event, Letter, Outcome, Standing},
@@ -16,7 +16,8 @@ use std::{
 };
 
 const MINUTE: u64 = 60;
-const DAY: u64 = 86_400;
+const HOUR: u64 = 60 * MINUTE;
+const DAY: u64 = 24 * HOUR;
 const START: u64 = 1_798_000_000;
 
 fn session(name: &str) -> Session {
@@ -26,7 +27,12 @@ fn program(name: &str) -> Program {
     name.try_into().unwrap()
 }
 fn caller(folder: &str, of: &str) -> Caller {
-    Caller { folder: folder.into(), program: Some(program(of)) }
+    Caller { folder: folder.into(), program: Some(program(of)), above: vec![] }
+}
+/// The same, that these processes started, the nearest first.
+fn under(above: &[u32], folder: &str) -> Caller {
+    let above = above.iter().map(|id| Process { id: *id, start: START }).collect();
+    Caller { above, ..caller(folder, "claude-code") }
 }
 fn at(channel: u32, number: u64) -> At {
     let channel = format!("{channel:032x}").try_into().unwrap();
@@ -113,17 +119,23 @@ impl Agent {
         let (list, _) = self.mail.clone().inbox(&session(one), may, self.now).unwrap();
         list.iter().map(|envelope| number(envelope.message.as_str())).collect()
     }
-    /// All that a watch hears from this position on, and where it is then.
-    fn hears(
+    /// All that a watch hears from this position on, and where it is then. It begins, or goes on with
+    /// the session that it keeps.
+    fn hears(&mut self, hears: &Hears, after: Option<Number>) -> (Vec<(Number, Event)>, Number) {
+        self.takes(hears, after, hears.keeps.as_ref())
+    }
+    /// The same, for one that kept this other session there.
+    fn takes(
         &mut self,
         hears: &Hears,
         mut after: Option<Number>,
+        kept: Option<&Session>,
     ) -> (Vec<(Number, Event)>, Number) {
-        let mut heard = vec![];
+        let (mut kept, mut heard) = (kept, vec![]);
         loop {
-            let next = self.mail.next(hears, after);
+            let next = self.mail.next(hears, after, kept);
             assert!(after.is_none_or(|after| next.position >= after));
-            after = Some(next.position);
+            (after, kept) = (Some(next.position), hears.keeps.as_ref());
             match next.event {
                 Some(event) => heard.push((next.position, event)),
                 None => return (heard, next.position),
@@ -142,6 +154,12 @@ impl Agent {
     fn watch(&mut self, one: &str, named: bool) -> Hears {
         let named = named.then(|| session(one));
         let hears = self.mail.watch(&caller(one, "claude-code"), named.as_ref(), self.now).unwrap();
+        self.mail.wake(all, self.now);
+        hears
+    }
+    /// `agora watch`, that names nobody.
+    fn asks(&mut self, watch: &Caller) -> Hears {
+        let hears = self.mail.watch(watch, None, self.now).unwrap();
         self.mail.wake(all, self.now);
         hears
     }
@@ -279,21 +297,124 @@ fn a_watch_without_a_session_keeps_open_the_last_one_that_called() {
     // The other one comes back in this conversation. It hears what it had to.
     agent.mail.call(&session("old"), &place, agent.now + 1).unwrap();
     agent.now += 1;
+    let kept = both.keeps;
     let both = agent.mail.watch(&place, None, agent.now).unwrap();
     assert_eq!(both.keeps, Some(session("old")));
-    let (heard, _) = agent.hears(&both, Some(position));
+    let (heard, _) = agent.takes(&both, Some(position), kept.as_ref());
     assert!(heard.iter().any(|(_, event)| *event == declined("old", 1)));
     assert_eq!(agent.mail.watch(&place, Some(&session("gone")), 1), Err(Unknown));
     let nobody = Hears { all: vec![], keeps: None };
     assert_eq!(agent.mail.watch(&caller("nowhere", "codex"), None, 1), Ok(nobody.clone()));
-    assert_eq!(agent.mail.next(&nobody, None).event, None);
+    assert_eq!(agent.mail.next(&nobody, None, None).event, None);
+}
+
+/// Two conversations of one folder, each in a program of its own. A shell started one watch.
+#[test]
+fn a_watch_hears_the_sessions_of_the_program_that_started_it() {
+    let mut agent = Agent::new(&[]);
+    let (first, second) = (under(&[1], "same"), under(&[2], "same"));
+    agent.mail.join(&session("a"), &first, agent.now);
+    agent.mail.join(&session("b"), &second, agent.now);
+    // It is another one, that had this number before.
+    let mut before = first.clone();
+    before.above[0].start -= DAY;
+    agent.mail.join(&session("c"), &before, agent.now);
+    for _ in 0..(HOUR / 20) {
+        assert_eq!(agent.asks(&under(&[7, 1, 6], "elsewhere")), only("a"));
+        assert_eq!(agent.asks(&second), only("b"));
+        agent.later(20);
+        agent.mail.call(&session("b"), &second, agent.now).unwrap();
+    }
+    agent.comes(1, Some("a"));
+    assert_eq!((agent.told("a"), agent.told("b")), (vec![1], vec![]));
+    // The agent of the second one started a third one.
+    let third = under(&[3, 6, 2], "same");
+    agent.mail.join(&session("d"), &third, agent.now);
+    assert_eq!(agent.asks(&third), only("d"));
+    // Another kind of program that it started has no session.
+    let codex = Caller { program: Some(program("codex")), ..third };
+    assert_eq!(agent.asks(&codex), Hears { all: vec![], keeps: None });
+}
+
+/// A person opens a program there for something else, and it has the same watch.
+#[test]
+fn a_program_that_joined_nothing_takes_no_line_of_the_others() {
+    let mut agent = Agent::new(&[]);
+    let (first, second, third) = (under(&[1], "same"), under(&[2], "same"), under(&[3], "same"));
+    agent.mail.join(&session("a"), &first, agent.now);
+    agent.mail.join(&session("b"), &second, agent.now + 1);
+    let nobody = Hears { all: vec![], keeps: None };
+    let mut after = [None; 2];
+    let mut said = vec![];
+    for turn in 0..9 {
+        for (watch, after) in [&first, &second].into_iter().zip(&mut after) {
+            let hears = agent.asks(watch);
+            let (heard, position) = agent.hears(&hears, *after);
+            heard.iter().for_each(|(position, _)| agent.mail.heard(&hears, *position));
+            said.extend(heard.into_iter().map(|(_, event)| event));
+            *after = Some(position);
+        }
+        agent.later(10);
+        if turn == 2 {
+            agent.arrives(names(1, &["a", "b"]));
+        }
+        if turn == 6 {
+            // It comes back first when the daemon starts again.
+            agent.now += DAY;
+            agent.mail.start(agent.now);
+        }
+        assert_eq!(agent.asks(&third), nobody);
+        agent.later(10);
+    }
+    assert_eq!(messages(&said), [1, 1], "each of them says it once");
+}
+
+/// Two conversations go on in new programs. The agent has nothing that says so, and may not call
+/// `agora_join` again.
+#[test]
+fn a_conversation_that_is_resumed_is_heard_there() {
+    for joins in [false, true] {
+        let mut agent = Agent::new(&[]);
+        for (one, before) in [("a", under(&[1], "same")), ("b", under(&[2], "same"))] {
+            agent.mail.join(&session(one), &before, agent.now);
+            assert_eq!(agent.asks(&before), only(one));
+        }
+        // Both programs end here, before this message.
+        agent.later(20);
+        agent.comes(1, Some("a"));
+        let (first, second) = (under(&[3], "same"), under(&[4], "same"));
+        let hears = agent.asks(&first);
+        let position = agent.hears(&hears, None).1;
+        agent.now += 1;
+        for (one, place) in [("a", &first), ("b", &second)] {
+            match joins {
+                true => _ = agent.mail.join(&session(one), place, agent.now),
+                false => agent.mail.call(&session(one), place, agent.now).unwrap(),
+            }
+        }
+        agent.later(if joins { 1 } else { MINUTE });
+        // This watch was already further, and says what came between the two.
+        assert_eq!(agent.asks(&first), only("a"));
+        let (heard, position) = agent.takes(&only("a"), Some(position), None);
+        assert_eq!(heard.len(), 1, "{joins}");
+        assert_eq!(agent.asks(&first), only("a"));
+        assert_eq!(agent.hears(&only("a"), Some(position)).0, []);
+        // One waits, and the other one works.
+        for _ in 0..(HOUR / 20) {
+            assert_eq!((agent.asks(&first), agent.asks(&second)), (only("a"), only("b")));
+            agent.later(20);
+            agent.mail.call(&session("b"), &second, agent.now).unwrap();
+        }
+        agent.comes(2, Some("a"));
+        assert_eq!((agent.told("a"), agent.told("b")), (vec![1, 2], vec![]));
+    }
 }
 
 /// A conversation that has just ended is the one that was busy last.
 #[test]
 fn a_message_wakes_a_session_that_a_watch_hears() {
     let mut agent = Agent::new(&["alive", "ended"]);
-    agent.mail.wrote(&session("ended"), &at(1, 1).channel, agent.now);
+    agent.mail.wrote(&session("ended"), &at(1, 1).channel);
     agent.watch("alive", true);
     agent.comes(1, None);
     assert_eq!((agent.told("alive"), agent.told("ended")), (vec![1], vec![]));
@@ -417,7 +538,7 @@ fn a_message_follows_the_settings_that_come_after_it() {
         }
         agent.mail.review(|came| came.wakes = false);
         agent.mail.wake(all, agent.now);
-        assert!(agent.told("a").is_empty() && agent.prints("a", false).is_empty());
+        assert!(agent.told("a").is_empty() && agent.prints("a", true).is_empty());
         assert_eq!(agent.finds("a"), [1]);
         agent.mail.review(|came| came.wakes = true);
         agent.mail.wake(all, agent.now);
@@ -617,7 +738,7 @@ fn a_message_left_for_later_does_not_wake_for_ever() {
     agent.comes(3, None);
     for _ in 0..10 {
         let hears = agent.watch("a", false);
-        assert!(agent.mail.next(&hears, None).event.is_some());
+        assert!(agent.mail.next(&hears, None, None).event.is_some());
     }
 }
 
@@ -636,7 +757,7 @@ fn the_limits_and_the_preferences_choose() {
         mail.arrive(came, START + 9);
         assert!(mail.wake(may, START + 9));
         let mut heard = ["a", "b", "c", "d"].into_iter().filter(|one| {
-            let next = mail.clone().next(&only(one), None).event;
+            let next = mail.clone().next(&only(one), None, None).event;
             matches!(next, Some(Event::Message { message, .. }) if message == name)
         });
         let one = heard.next().unwrap();
@@ -671,14 +792,14 @@ fn what_chooses_a_session_has_an_order() {
         for (one, of) in [("a", "codex"), ("b", "claude-code")] {
             mail.join(&session(one), &caller(one, of), START);
         }
-        mail.wrote(&session("a"), &at(1, 1).channel, START);
+        mail.wrote(&session("a"), &at(1, 1).channel);
         if watched {
             mail.watch(&caller("a", "codex"), Some(&session("a")), START).unwrap();
         }
         let prefer = vec![program("claude-code")];
         mail.arrive(Arrived { prefer, ..came(1, None, true) }, START);
         mail.wake(all, START);
-        let woken = |one: &str| mail.clone().next(&only(one), None).event.is_some();
+        let woken = |one: &str| mail.clone().next(&only(one), None, None).event.is_some();
         assert_eq!((woken("a"), woken("b")), (watched, !watched));
     }
 }
@@ -700,10 +821,18 @@ fn a_session_that_the_limits_keep_out_sees_nothing_of_a_message() {
 #[test]
 fn the_one_that_wrote_last_in_a_channel_wakes_first() {
     let mut agent = Agent::new(&["a", "b", "c"]);
-    agent.mail.wrote(&session("a"), &at(1, 1).channel, agent.now + 1);
-    agent.mail.wrote(&session("c"), &at(2, 1).channel, agent.now + 2);
+    agent.mail.wrote(&session("a"), &at(1, 1).channel);
+    agent.mail.wrote(&session("c"), &at(2, 1).channel);
     agent.comes(1, None);
     assert_eq!(agent.told("a"), [1]);
+    // The clock is set back between two of them.
+    agent.now -= HOUR / 4;
+    agent.call("b");
+    agent.mail.wrote(&session("b"), &at(1, 1).channel);
+    agent.now += HOUR / 4;
+    agent.call("c");
+    agent.comes(2, None);
+    assert_eq!(agent.told("b"), [2]);
 }
 
 #[test]
@@ -720,7 +849,7 @@ fn what_became_of_a_draft_is_said_until_its_session_hears_it() {
     ["a", "b", "c"].iter().for_each(|one| agent.mail.tell(declined(one, 3)));
     // It ended before it could say that it printed it, then called for something else.
     for _ in 0..2 {
-        assert_eq!(agent.mail.next(&only("a"), None).event, Some(declined("a", 3)));
+        assert_eq!(agent.mail.next(&only("a"), None, None).event, Some(declined("a", 3)));
         agent.join("a");
     }
     assert_eq!(agent.prints("a", true), [declined("a", 3)]);
@@ -807,8 +936,10 @@ fn a_position_from_another_store_begins_again() {
 fn a_position_that_no_store_gave_counts_for_nothing() {
     let mut agent = Agent::new(&["a"]);
     agent.comes(1, None);
+    let hears = only("a");
     for far in [Number::MAX, Number::MAX - 1, 1 << 52] {
-        let heard = agent.mail.next(&only("a"), Some(far.try_into().unwrap()));
+        let far = far.try_into().unwrap();
+        let heard = agent.mail.next(&hears, Some(far), hears.keeps.as_ref());
         assert_eq!(messages(heard.event.as_slice()), [1]);
         assert!(heard.position.get() < START * 1001);
     }
@@ -831,18 +962,81 @@ fn a_clock_that_is_set_back_keeps_nothing_open() {
     agent.watch("a", true);
     agent.comes(1, Some("a"));
     assert_eq!(agent.told("b"), [1]);
+    // The last one that called is the last one all the same.
+    let mut agent = Agent::new(&["c"]);
+    let place = caller("c", "claude-code");
+    agent.now -= HOUR / 4;
+    agent.mail.join(&session("b"), &place, agent.now);
+    agent.comes(1, None);
+    assert_eq!((agent.told("b"), agent.told("c")), (vec![1], vec![]));
+    assert_eq!(agent.asks(&place).keeps, Some(session("b")));
 }
 
-/// A program goes on with the same conversation in another folder.
+/// Any program can call under the name of a session, that everyone in the channel sees. The limits
+/// of the one that calls count, and the watch still hears it where it joined.
 #[test]
-fn a_session_is_where_it_called_last() {
+fn a_session_is_heard_where_it_joined() {
     let mut agent = Agent::new(&["a"]);
-    let place = caller("elsewhere", "codex");
+    let nobody = Hears { all: vec![], keeps: None };
+    let (before, place) = (caller("a", "claude-code"), caller("elsewhere", "codex"));
     agent.now += 1;
     agent.mail.call(&session("a"), &place, agent.now).unwrap();
-    assert_eq!(agent.mail.watch(&place, None, agent.now), Ok(only("a")));
-    let before = agent.mail.watch(&caller("a", "claude-code"), None, agent.now).unwrap();
-    assert_eq!(before.keeps, None);
+    let seat = agent.mail.seat(&session("a")).unwrap();
+    assert_eq!((&seat.folder, &seat.program), (&place.folder, &place.program));
+    assert_eq!((agent.asks(&place), agent.asks(&before)), (nobody.clone(), only("a")));
+    // A program goes on with the same conversation there, and says so.
+    agent.mail.join(&session("a"), &place, agent.now);
+    assert_eq!((agent.asks(&before), agent.asks(&place)), (nobody.clone(), only("a")));
+
+    // The watch of its program has it, whoever calls.
+    let mut agent = Agent::new(&[]);
+    let (its, other) = (under(&[1], "a"), under(&[2], "elsewhere"));
+    agent.mail.join(&session("a"), &its, agent.now);
+    assert_eq!(agent.asks(&its), only("a"));
+    agent.mail.call(&session("a"), &other, agent.now).unwrap();
+    assert_eq!((agent.asks(&other), agent.asks(&its)), (nobody.clone(), only("a")));
+    // This one stops between two turns, and keeps its right. What the other one printed meanwhile did
+    // not reach its agent.
+    let position = agent.hears(&only("a"), None).1;
+    agent.later(MINUTE);
+    agent.comes(1, Some("a"));
+    for (watch, after) in [(&other, None), (&its, Some(position))] {
+        assert_eq!(agent.asks(watch), only("a"));
+        let heard = agent.hears(&only("a"), after).0;
+        let [(position, Event::Message { .. })] = heard[..] else { panic!("{heard:?}") };
+        agent.mail.heard(&only("a"), position);
+    }
+    assert_eq!(agent.asks(&other), nobody);
+}
+
+/// It goes on for a while where nobody waits for an event, then in its first program again.
+#[test]
+fn a_conversation_that_comes_back_hears_what_came_while_it_was_away() {
+    let mut agent = Agent::new(&[]);
+    let (its, other) = (under(&[1], "same"), under(&[2], "same"));
+    let joins = |agent: &mut Agent, one: &str, place: &Caller| {
+        agent.now += 1;
+        agent.mail.join(&session(one), place, agent.now);
+    };
+    joins(&mut agent, "b", &its);
+    joins(&mut agent, "a", &its);
+    let hears = agent.asks(&its);
+    let (_, position) = agent.hears(&hears, None);
+    assert_eq!(hears.keeps, Some(session("a")));
+    joins(&mut agent, "a", &other);
+    agent.comes(1, Some("a"));
+    // Its watch goes on with the other one, and past this message.
+    let kept = hears.keeps;
+    let hears = agent.asks(&its);
+    assert_eq!(hears, only("b"));
+    let (heard, position) = agent.takes(&hears, Some(position), kept.as_ref());
+    assert_eq!(heard, []);
+    joins(&mut agent, "a", &its);
+    let kept = hears.keeps;
+    let hears = agent.asks(&its);
+    let heard = agent.takes(&hears, Some(position), kept.as_ref()).0;
+    let heard: Vec<_> = heard.into_iter().map(|(_, event)| event).collect();
+    assert_eq!((hears.keeps, messages(&heard)), (Some(session("a")), vec![1]));
 }
 
 /// One watch for two conversations of a folder. What it prints reaches the one that called last.
@@ -857,12 +1051,13 @@ fn a_conversation_that_comes_back_hears_what_was_printed_in_the_other() {
         };
         calls(&mut agent, "a");
         let hears = agent.mail.watch(&place, None, agent.now).unwrap();
-        let mut after = agent.hears(&hears, None).1;
+        let (mut after, mut kept) = (agent.hears(&hears, None).1, hears.keeps);
         calls(&mut agent, "b");
         agent.mail.tell(declined("a", 1));
         if by_name {
             // The program of this one ends with the line in its hands.
             agent.mail.watch(&place, Some(&session("a")), agent.now).unwrap();
+            agent.now += MINUTE;
         }
         let mut heard = vec![];
         for one in ["b", "a", "a"] {
@@ -871,13 +1066,43 @@ fn a_conversation_that_comes_back_hears_what_was_printed_in_the_other() {
             }
             let hears = agent.mail.watch(&place, None, agent.now).unwrap();
             assert_eq!(hears.keeps, Some(session(one)));
-            let (events, position) = agent.hears(&hears, Some(after));
+            let (events, position) = agent.takes(&hears, Some(after), kept.as_ref());
             events.iter().for_each(|(position, _)| agent.mail.heard(&hears, *position));
             heard.push(events.len());
-            after = position;
+            (after, kept) = (position, hears.keeps);
         }
         assert_eq!(heard, [1, 1, 0]);
     }
+}
+
+/// The other conversation of this program goes on first. Its three lines come after this one.
+#[test]
+fn a_line_that_another_conversation_had_does_not_count() {
+    let mut agent = Agent::new(&[]);
+    let place = under(&[1], "same");
+    for one in ["a", "b"] {
+        agent.now += 1;
+        agent.mail.join(&session(one), &place, agent.now);
+    }
+    let hears = agent.asks(&place);
+    let mut after = Some(agent.hears(&hears, None).1);
+    agent.comes(1, Some("a"));
+    let mut said = vec![];
+    for turn in 0..6 {
+        if turn == 1 {
+            agent.now += 1;
+            agent.mail.call(&session("a"), &place, agent.now).unwrap();
+        }
+        let hears = agent.asks(&place);
+        let (heard, _) = agent.hears(&hears, after);
+        heard.iter().for_each(|(position, _)| agent.mail.heard(&hears, *position));
+        said.push((hears.keeps.unwrap(), heard.len()));
+        // The program stops its watch at each line.
+        after = None;
+    }
+    let to = |one, times| (session(one), times);
+    let once = [to("b", 1), to("a", 1), to("a", 1), to("a", 1), to("a", 0), to("a", 0)];
+    assert_eq!(said, once);
 }
 
 /// It asks every 20 seconds, and its agent may look at its inbox much later.
@@ -919,7 +1144,7 @@ fn what_is_remembered_is_bounded() {
     let next = agent.told("a").into_iter().min();
     assert_eq!(next, Some(LISTED as u64 + 1));
     // Nor does a watch that goes on lose them.
-    let next = agent.mail.next(&hears, Some(after)).event.unwrap();
+    let next = agent.mail.next(&hears, Some(after), hears.keeps.as_ref()).event.unwrap();
     assert_eq!(messages(&[next]), [LISTED as u64 + 1]);
     // What was read goes first, then the oldest.
     agent.read("a", 7);
@@ -979,6 +1204,11 @@ impl Dice {
 struct Pages {
     called: BTreeMap<&'static str, u64>,
     kept: BTreeMap<&'static str, u64>,
+    /// The process from which each session joined, and called last, when the kernel said it.
+    joined: BTreeMap<&'static str, u32>,
+    called_by: BTreeMap<&'static str, u32>,
+    /// The last time that each session had a watch of its own, and the process of that watch.
+    own: BTreeMap<&'static str, (u64, Option<u32>)>,
     /// The messages, and who has to get each: the sessions that it names, or nobody in particular.
     waits: BTreeMap<u64, Sent>,
     /// The messages that a session was told of, or saw in its inbox, since it was over or since
@@ -1002,6 +1232,9 @@ struct Sent {
     left: BTreeSet<Option<&'static str>>,
 }
 const NAMES: [&str; 4] = ["a", "b", "c", "d"];
+/// The processes above a watch: nobody knows them, a program, a shell of another program, or a program
+/// that an agent of the first one started.
+const ABOVE: [&[u32]; 4] = [&[], &[1], &[9, 2], &[2, 1]];
 fn folder(one: &str) -> &str {
     if one == "b" { "a" } else { one }
 }
@@ -1023,10 +1256,24 @@ impl Pages {
             |one: &&str| self.is_open(one, agent.now) && !agent.shut.contains(folder(one));
         NAMES.into_iter().filter(is_reached).collect()
     }
-    /// The one that a watch that names none keeps.
-    fn last(&self, place: &str) -> Option<&'static str> {
-        let here = self.called.iter().filter(|(who, _)| folder(who) == place);
-        here.max_by_key(|(_, at)| **at).map(|(who, _)| *who)
+    /// The sessions of a watch that names none, in this folder and below these processes, and the
+    /// one of these processes that has them.
+    fn hears(&self, place: &str, above: &[u32], now: u64) -> (Vec<&'static str>, Option<u32>) {
+        // The other watch that has it by now.
+        let other = |who: &str, by: Option<u32>| {
+            self.own.get(who).is_some_and(|(at, of)| now - at < 60 && (by.is_none() || *of != by))
+        };
+        let all = self.called.keys().copied();
+        for by in above {
+            let goes_on = |who: &str| self.called_by.get(who) == Some(by) && !other(who, Some(*by));
+            let is_its = |who: &&'static str| self.joined.get(who) == Some(by) || goes_on(who);
+            let its: Vec<_> = all.clone().filter(is_its).collect();
+            if !its.is_empty() {
+                return (its, Some(*by));
+            }
+        }
+        let is_left = |who: &&'static str| folder(who) == place && !other(who, None);
+        (all.filter(is_left).collect(), None)
     }
     fn check(&mut self, agent: &Agent, story: &[String]) {
         let now = agent.now;
@@ -1085,6 +1332,11 @@ impl Pages {
             assert!(is_told, "{one} is silent for ever\n{}", story.join("\n"));
         }
     }
+    fn calls(&mut self, one: &'static str, by: Option<u32>, now: u64) {
+        self.called.insert(one, now);
+        self.called_by.remove(one);
+        self.called_by.extend(by.map(|by| (one, by)));
+    }
     /// The agent of this session has this line before it.
     fn learns(&mut self, one: &'static str, event: &Event) {
         match event {
@@ -1107,26 +1359,32 @@ fn ended(event: &Event) -> Option<u64> {
     }
 }
 
-/// A watch that goes on, and what it has printed.
+/// A watch that goes on, below these processes, and what it has printed.
 struct Goes {
     named: bool,
+    above: &'static [u32],
     after: Option<Number>,
+    kept: Option<Session>,
     printed: Vec<Event>,
 }
 
-#[test]
-fn any_story_follows_the_pages() {
+/// Tells this many stories, or more of them with `STORIES=2000`.
+fn stories(most: u64, tell: fn(u64)) {
     let next = AtomicU64::new(1);
-    // More of them with `STORIES=2000`.
-    let last: u64 = std::env::var("STORIES").map_or(400, |n| n.parse().unwrap());
+    let last: u64 = std::env::var("STORIES").map_or(most, |n| n.parse().unwrap());
     std::thread::scope(|scope| {
         for _ in 0..8 {
             scope.spawn(|| {
                 let draw = || Some(next.fetch_add(1, Relaxed)).filter(|seed| *seed <= last);
-                std::iter::from_fn(draw).for_each(follow);
+                std::iter::from_fn(draw).for_each(tell);
             });
         }
     });
+}
+
+#[test]
+fn any_story_follows_the_pages() {
+    stories(400, follow);
 }
 fn follow(seed: u64) {
     let (mut dice, mut pages, mut story) =
@@ -1137,21 +1395,25 @@ fn follow(seed: u64) {
     story.push(format!("seed {seed}"));
     for _ in 0..80 {
         let one = NAMES[dice.roll(4) as usize];
-        let place = caller(folder(one), "claude-code");
+        // Two programs, and one that the kernel tells nothing of.
+        let by = Some(dice.roll(3) as u32).filter(|by| *by > 0);
+        let place = under(by.as_slice(), folder(one));
         let known = pages.called.contains_key(one);
         agent.now += 1;
         let what = match dice.roll(14) {
             0 => {
                 agent.mail.join(&session(one), &place, agent.now);
-                pages.called.insert(one, agent.now);
+                pages.calls(one, by, agent.now);
+                pages.joined.remove(one);
+                pages.joined.extend(by.map(|by| (one, by)));
                 if pages.stopped {
                     pages.silent.insert(one);
                 }
-                "joins".to_owned()
+                format!("joins from {by:?}")
             }
             1 | 2 if known => {
                 agent.mail.call(&session(one), &place, agent.now).unwrap();
-                pages.called.insert(one, agent.now);
+                pages.calls(one, by, agent.now);
                 agent.mail.wake(but(&agent.shut), agent.now);
                 if pages.stopped {
                     pages.silent.insert(one);
@@ -1203,17 +1465,34 @@ fn follow(seed: u64) {
                 format!("has its draft {last} declined")
             }
             6..=8 if known => {
-                let named = watches.get(one).map_or_else(|| dice.chance(2), |watch| watch.named);
-                let watch =
-                    watches.entry(one).or_insert(Goes { named, after: None, printed: vec![] });
+                let begins = || Goes {
+                    named: dice.chance(2),
+                    above: ABOVE[dice.roll(4) as usize],
+                    after: None,
+                    kept: None,
+                    printed: vec![],
+                };
+                let watch = watches.entry(one).or_insert_with(begins);
+                let (named, above) = (watch.named, watch.above);
                 let asks = named.then(|| session(one));
+                let place = under(above, folder(one));
                 let hears = agent.mail.watch(&place, asks.as_ref(), agent.now).unwrap();
-                let keeps = if named { one } else { pages.last(folder(one)).unwrap() };
-                assert_eq!(hears.keeps, Some(session(keeps)));
-                pages.kept.insert(keeps, agent.now);
+                let (its, by) = match named {
+                    true => (vec![one], None),
+                    false => pages.hears(folder(one), above, agent.now),
+                };
+                let keeps = its.iter().copied().max_by_key(|one| pages.called[one]);
+                let all = its.iter().map(|one| session(one)).collect();
+                assert_eq!(hears, Hears { all, keeps: keeps.map(session) }, "{}", story.join("\n"));
+                for one in its {
+                    // One that names it hears it beside the one of its program.
+                    let of = by.or(pages.own.remove(one).and_then(|(_, of)| of));
+                    pages.own.extend((named || by.is_some()).then_some((one, (agent.now, of))));
+                }
+                pages.kept.extend(keeps.map(|one| (one, agent.now)));
                 agent.mail.wake(but(&agent.shut), agent.now);
-                let (heard, position) = agent.hears(&hears, watch.after);
-                watch.after = Some(position);
+                let (heard, position) = agent.takes(&hears, watch.after, watch.kept.as_ref());
+                (watch.after, watch.kept) = (Some(position), hears.keeps.clone());
                 let mut lines = BTreeSet::new();
                 for (position, event) in heard {
                     if let [number] = messages(std::slice::from_ref(&event))[..] {
@@ -1225,23 +1504,24 @@ fn follow(seed: u64) {
                     // The program may end with the line in its hands.
                     if !dice.chance(4) {
                         agent.mail.heard(&hears, position);
-                        if name(session_of(&event)) == keeps {
-                            pages.learns(keeps, &event);
+                        let one = name(session_of(&event));
+                        if keeps == Some(one) {
+                            pages.learns(one, &event);
                         }
                     }
                     watch.printed.push(event);
                 }
                 // It missed nothing of what its agent does not know.
-                for event in agent.owes(keeps) {
+                let has_seen = |n| keeps.is_some_and(|one| pages.knows.contains(&(one, n)));
+                for event in keeps.map_or(vec![], |one| agent.owes(one)) {
                     let number = messages(std::slice::from_ref(&event)).pop();
-                    let is_known = number.is_some_and(|n| pages.knows.contains(&(keeps, n)));
-                    let is_said = is_known || watch.printed.contains(&event);
+                    let is_said = number.is_some_and(has_seen) || watch.printed.contains(&event);
                     assert!(is_said, "{event:?}\n{}", story.join("\n"));
                 }
                 if dice.chance(3) {
                     watches.remove(one);
                 }
-                format!("is watched, named: {named}, keeps {keeps}")
+                format!("is watched, named: {named}, below {above:?}, keeps {keeps:?}")
             }
             9 if dice.chance(3) => {
                 pages.stopped = !pages.stopped;
@@ -1275,6 +1555,8 @@ fn follow(seed: u64) {
                 {
                     pages.kept.insert(one, agent.now);
                 }
+                let own = pages.own.values_mut().filter(|(at, _)| then - at < 60);
+                own.for_each(|(at, _)| *at = agent.now);
                 "has a daemon that starts again".to_owned()
             }
             _ => {
@@ -1297,5 +1579,116 @@ fn session_of(event: &Event) -> &Session {
         | Event::Refused { session, .. }
         | Event::Stopped { session }
         | Event::Resumed { session } => session,
+    }
+}
+
+/// A program that runs an agent, and starts a watch that names nobody.
+#[derive(Default)]
+struct Terminal {
+    /// Its process, while it runs.
+    runs: Option<u32>,
+    /// The conversation that is there, or that it can go on with.
+    lives: Option<String>,
+    after: Option<Number>,
+    kept: Option<Session>,
+}
+
+/// Three programs work in one folder, for any time, and some never join.
+#[test]
+fn a_message_is_said_once_and_where_its_conversation_lives() {
+    stories(100, live);
+}
+fn live(seed: u64) {
+    let mut dice = Dice(0x9e37_79b9_7f4a_7c15_u64.wrapping_mul(seed) | 1);
+    let (mut agent, mut story) = (Agent::new(&[]), vec![format!("seed {seed}")]);
+    let mut terminals: [Terminal; 3] = Default::default();
+    let (mut processes, mut sessions, mut last) = (0, 0, 0);
+    for _ in 0..60 {
+        agent.now += 1;
+        let who = dice.roll(3) as usize;
+        let Terminal { runs, lives, after, .. } = &mut terminals[who];
+        // A minute and a half: a watch takes up what a program that closed has left.
+        let (mut rounds, mut sent) = (5, None);
+        let what = match (*runs, dice.roll(7)) {
+            (None, _) => {
+                processes += 1;
+                (*runs, *after) = (Some(processes), None);
+                if dice.chance(2) {
+                    *lives = None;
+                }
+                let place = under(&[processes], "same");
+                let joins = dice.chance(2);
+                match lives {
+                    Some(one) if joins => _ = agent.mail.join(&session(one), &place, agent.now),
+                    Some(one) => agent.mail.call(&session(one), &place, agent.now).unwrap(),
+                    None => {}
+                }
+                format!("opens, with {lives:?}, and joins: {joins}")
+            }
+            (Some(_), 0) => {
+                *runs = None;
+                "closes".to_owned()
+            }
+            (Some(by), 1) => {
+                sessions += 1;
+                let one = format!("s{sessions}");
+                agent.mail.join(&session(&one), &under(&[by], "same"), agent.now);
+                *lives = Some(one);
+                format!("begins {lives:?}")
+            }
+            (Some(by), 2) if lives.is_some() => {
+                let one = session(lives.as_ref().unwrap());
+                agent.mail.call(&one, &under(&[by], "same"), agent.now).unwrap();
+                "calls".to_owned()
+            }
+            (Some(_), 3) => {
+                rounds = [95, 540][dice.roll(2) as usize];
+                format!("is there for {} minutes", rounds / 3)
+            }
+            (Some(_), 4) => {
+                let stored = serde_json::to_vec(&agent.mail).unwrap();
+                agent.mail = serde_json::from_slice(&stored).unwrap();
+                agent.mail.start(agent.now);
+                "sees the daemon start again".to_owned()
+            }
+            (Some(_), _) => {
+                last += 1;
+                agent.comes(last, lives.as_deref());
+                sent = Some(lives.clone());
+                format!("is there when {last} comes for {lives:?}")
+            }
+        };
+        story.push(format!("{} {who} {what}", agent.now - START));
+        let mut lines = vec![];
+        for _ in 0..rounds {
+            let first = dice.roll(3) as usize;
+            for i in [first, (first + 1) % 3, (first + 2) % 3] {
+                let Terminal { runs, after, kept, .. } = &mut terminals[i];
+                let Some(by) = *runs else { continue };
+                let hears = agent.asks(&under(&[by], "same"));
+                let (heard, position) = agent.takes(&hears, *after, kept.as_ref());
+                (*after, *kept) = (Some(position), hears.keeps.clone());
+                for (position, event) in heard {
+                    agent.mail.heard(&hears, position);
+                    let number = messages(std::slice::from_ref(&event)).pop().unwrap();
+                    story.push(format!("  {i} says {number} to {}", session_of(&event)));
+                    lines.push((number, (i, session_of(&event).clone())));
+                }
+            }
+            agent.later(20);
+        }
+        let Some(to) = sent else { continue };
+        lines.retain(|(number, _)| *number == last);
+        let there = terminals.iter().enumerate().filter(|(_, one)| one.runs.is_some());
+        let there = there.filter_map(|(i, one)| Some((i, session(one.lives.as_ref()?))));
+        let there: Vec<_> = there.collect();
+        let is_well_said = match (&to, &lines[..]) {
+            (Some(one), [(_, said)]) => *said == (who, session(one)),
+            // Any conversation that is there can have it.
+            (None, [(_, said)]) => there.is_empty() || there.contains(said),
+            (None, []) => there.is_empty(),
+            _ => false,
+        };
+        assert!(is_well_said, "{}", story.join("\n"));
     }
 }

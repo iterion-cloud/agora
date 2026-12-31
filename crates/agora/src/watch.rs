@@ -6,11 +6,7 @@ use crate::{
     server::Heard,
     wire::{HAND_OVER, NEXT, Next, WAIT},
 };
-use agora_contract::{
-    harness::Refusal,
-    ids::{Number, Session},
-    relay::read,
-};
+use agora_contract::{harness::Refusal, ids::Session, relay::read};
 use serde_json::value::to_raw_value;
 use std::{
     io::{self, ErrorKind, Write},
@@ -28,7 +24,7 @@ const MOST: Duration = Duration::from_secs(2);
 const PAUSES: (Duration, Duration) = (Duration::from_millis(100), Duration::from_secs(5));
 
 pub struct Watch {
-    /// Without one: every session that this program joined from this folder.
+    /// Without one: every session of the program that started this watch.
     pub session: Option<Session>,
     /// The event as JSON, for an adapter, and not the line for an agent.
     pub json: bool,
@@ -54,14 +50,14 @@ impl Watch {
     /// Writes each event once, in order. It goes on from the last one it wrote, so
     /// a daemon that starts again repeats nothing and skips nothing.
     pub fn run(&self, link: &Link, out: &mut impl Write) -> End {
-        let mut after = None;
+        let mut last = None;
         let mut away: Option<Instant> = None;
         let mut pause = PAUSES.0;
         let mut first: Option<Instant> = None;
         loop {
             // What came with the first event wakes the program once.
             let rest = self.once && first.is_some();
-            match self.next(link, after, rest) {
+            match self.next(link, last.as_ref(), rest) {
                 Ok(Ok((heard, by))) => {
                     if let Some(event) = &heard.event {
                         let line = match self.json {
@@ -82,7 +78,7 @@ impl Watch {
                     } else if rest {
                         return End::Once;
                     }
-                    after = Some(heard.position);
+                    last = Some(heard);
                     (away, pause) = (None, PAUSES.0);
                 }
                 Ok(Err(_)) | Err(_) if rest => return End::Once,
@@ -104,11 +100,13 @@ impl Watch {
     fn next(
         &self,
         link: &Link,
-        after: Option<Number>,
+        last: Option<&Heard>,
         rest: bool,
     ) -> Result<Result<(Heard, By), Refusal>, Broken> {
         let unreadable = |e: String| Broken::Lost(io::Error::new(ErrorKind::InvalidData, e));
-        let next = Next { session: self.session.clone(), after, rest };
+        let after = last.map(|last| last.position);
+        let kept = last.and_then(|last| last.keeps.clone());
+        let next = Next { session: self.session.clone(), after, kept, rest };
         let next = to_raw_value(&next).map_err(|e| unreadable(e.to_string()))?;
         let patience = if rest { HAND_OVER } else { WAIT + Duration::from_secs(10) };
         let (document, by) = match link.ask(NEXT, next, patience)? {

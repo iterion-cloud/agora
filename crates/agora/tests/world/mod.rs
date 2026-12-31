@@ -856,8 +856,9 @@ impl World {
         let mut after = None;
         let mut events = vec![];
         loop {
-            let watch =
-                self.act(|book, given| book.watch(&caller, Some(of), after, given)).unwrap();
+            let watch = self
+                .act(|book, given| book.watch(&caller, Some(of), after, Some(of), given))
+                .unwrap();
             after = Some(watch.1.position);
             let Some(event) = watch.1.event else { return events };
             self.act(|book, given| book.heard(&caller, Some(of), after.unwrap(), given));
@@ -878,7 +879,8 @@ impl World {
 }
 
 pub fn caller(folder: &str) -> Caller {
-    Caller { folder: folder.into(), program: Some("claude-code".try_into().unwrap()) }
+    let program = Some("claude-code".try_into().unwrap());
+    Caller { folder: folder.into(), program, above: vec![] }
 }
 /// The letter that a test gave to this session.
 pub fn letter(session: &Session) -> &str {

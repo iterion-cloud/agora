@@ -123,7 +123,8 @@ in its place, and one alone wakes when the message names none. Among those that 
    three times;
 2. then those that an `agora watch` hears: nothing wakes the others;
 3. then by program: in the order of `prefer`, and the other programs after;
-4. then the one that wrote last in this channel, or else the one that was busy last.
+4. then those that have [a watch of their own](daemon.md#sessions): nobody may be there for the others;
+5. then the one that wrote last in this channel, or else the one that was busy last.
 
 It keeps the message until it is [over](daemon.md#sessions).
 

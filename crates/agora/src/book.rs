@@ -1078,7 +1078,7 @@ impl Book {
             n,
             Wrote { key: send.key.clone(), call, waited: false, held: false, end: None },
         );
-        self.mail.wrote(session, &log, given.now);
+        self.mail.wrote(session, &log);
         // Before the home is read, nobody knows whether the owner has to be asked.
         if matches!(verdict, Verdict::Hold { .. }) && self.is_current(reading) {
             self.hold(n, verdict, &message, given);
@@ -1322,7 +1322,7 @@ impl Book {
             n,
             Wrote { key: None, call: Some(call), waited: false, held: false, end: None },
         );
-        self.mail.wrote(session, &at.channel, given.now);
+        self.mail.wrote(session, &at.channel);
         self.settle(given);
         Ok(n)
     }
@@ -1333,18 +1333,19 @@ impl Book {
         caller: &Caller,
         session: Option<&Session>,
         after: Option<Number>,
+        kept: Option<&Session>,
         given: &Given,
     ) -> Result<(Hears, Heard), Fault> {
         let hears = self.mail.watch(caller, session, given.now);
         let hears = hears.map_err(|_| no(Error::UnknownSession, NO_SESSION))?;
         self.settle(given);
-        let heard = self.mail.next(&hears, after);
+        let heard = self.mail.next(&hears, after, kept);
         Ok((hears, heard))
     }
 
     /// Whether this watch has something to hear since the position that it was told.
     pub fn hears(&mut self, hears: &Hears, after: Number) -> Heard {
-        self.mail.next(hears, Some(after))
+        self.mail.next(hears, Some(after), hears.keeps.as_ref())
     }
 
     /// The watch has printed the event of this position.

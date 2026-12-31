@@ -31,7 +31,7 @@ usage: agora mcp [--agent <name>] [--program <name>]
        agora disconnect <harness> [--yes]
 
   mcp        the tools of Agora, as an MCP server on the standard input and output
-  watch      one line for each event, for this session or for those of this folder;
+  watch      one line for each event, for this session or for those of the program;
              it ends with its reader, or with the process that --until names
   connect    gives the tools to claude-code or codex, and wakes claude-code; it shows
              what it writes, and asks

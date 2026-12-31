@@ -5,7 +5,7 @@
 //! the time, in seconds since 1970, and saves it whole in one transaction with the entry
 //! that changed it.
 
-use crate::server::{Caller, Heard};
+use crate::server::{Caller, Heard, Process};
 use agora_contract::{
     harness::{Asked, Envelope, Event, Letter, Outcome, Standing},
     ids::{ChannelLabel, EntryNumber, LogId, MessageName, Number, Program, Session},
@@ -45,27 +45,64 @@ pub struct At {
 /// One session of the agent.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Seat {
+    /// Where its last call came from. The limits look at it.
     pub folder: PathBuf,
     pub program: Option<Program>,
+    /// The process that started the tools of that call.
+    by: Option<Process>,
+    /// Where it joined.
+    joined: Place,
     /// Its last call.
     called: u64,
+    /// The place of this call among all of them. A clock can be set back.
+    turn: u64,
     /// The last time that a watch asked, and kept it open.
     heard: Option<u64>,
-    /// The watches of its folder that name nobody keep this one.
-    here: bool,
+    /// The watch of its own. Nothing once one that only shares its folder hears it.
+    own: Option<Own>,
     /// It was told that the owner stopped every agent, and not that they let them go on.
     stopped: bool,
-    /// When it wrote last in each channel.
+    /// The call by which it wrote last in each channel.
     wrote: BTreeMap<LogId, u64>,
 }
 
-impl Seat {
+/// Where a session joined.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct Place {
+    folder: PathBuf,
+    program: Option<Program>,
+    /// The process that started its tools, and that starts its watch.
+    by: Option<Process>,
+}
+
+/// A watch that is there for one session, or for those of one program.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct Own {
+    /// The last time that it asked.
+    at: u64,
+    /// The process of this program. Nothing when every watch that asked named the session.
+    by: Option<Process>,
+}
+
+impl From<&Caller> for Place {
+    fn from(Caller { folder, program, above }: &Caller) -> Self {
+        Self { folder: folder.clone(), program: program.clone(), by: above.first().copied() }
+    }
+}
+
+/// Whether a watch asked so little ago that it still runs.
+fn is_heard(asked: Option<u64>, now: u64) -> bool {
     // A clock that was set back makes nothing last longer.
-    fn is_heard(&self, now: u64) -> bool {
-        self.heard.is_some_and(|heard| now.abs_diff(heard) < HEARD)
+    asked.is_some_and(|asked| now.abs_diff(asked) < HEARD)
+}
+
+impl Seat {
+    /// Whether a watch of its own hears it.
+    fn is_owned(&self, now: u64) -> bool {
+        is_heard(self.own.map(|own| own.at), now)
     }
     fn is_watched(&self, now: u64) -> bool {
-        self.is_heard(now) && now.abs_diff(self.called) < KEPT
+        is_heard(self.heard, now) && now.abs_diff(self.called) < KEPT
     }
     fn is_open(&self, now: u64) -> bool {
         now.abs_diff(self.called) < OPEN || self.is_watched(now)
@@ -206,6 +243,8 @@ pub struct Mail {
     events: VecDeque<Stored>,
     /// The last position that was given to an event.
     last: u64,
+    /// How many times a session called.
+    turns: u64,
     /// The owner stopped every agent.
     stopped: bool,
     /// The last time that it was given.
@@ -220,6 +259,7 @@ impl Mail {
             letters: VecDeque::new(),
             events: VecDeque::new(),
             last: clock,
+            turns: 0,
             stopped: false,
             now: 0,
         }
@@ -229,9 +269,14 @@ impl Mail {
     /// it kept open when the daemon ended stays open.
     pub fn start(&mut self, now: u64) {
         let then = self.now;
-        self.seats.values_mut().filter(|seat| seat.is_watched(then)).for_each(|seat| {
-            seat.heard = Some(now);
-        });
+        for seat in self.seats.values_mut() {
+            if seat.is_watched(then) {
+                seat.heard = Some(now);
+            }
+            if seat.is_owned(then) {
+                seat.own = seat.own.map(|own| Own { at: now, ..own });
+            }
+        }
     }
 
     pub fn seat(&self, session: &Session) -> Option<&Seat> {
@@ -241,14 +286,26 @@ impl Mail {
     /// `agora_join`, for a new session or for one that comes back. Answers the session that
     /// is forgotten to make room for it: its keys and its drafts go too.
     pub fn join(&mut self, session: &Session, caller: &Caller, now: u64) -> Option<Session> {
+        let joined = Place::from(caller);
         if self.call(session, caller, now).is_ok() {
+            self.seats.get_mut(session).expect("it has just called").joined = joined;
             return None;
         }
-        let Caller { folder, program } = caller.clone();
-        let (stopped, wrote) = (self.stopped, BTreeMap::new());
-        let seat = Seat { folder, program, called: now, heard: None, here: false, stopped, wrote };
+        self.turns += 1;
+        let seat = Seat {
+            folder: caller.folder.clone(),
+            program: caller.program.clone(),
+            by: joined.by,
+            joined,
+            called: now,
+            turn: self.turns,
+            heard: None,
+            own: None,
+            stopped: self.stopped,
+            wrote: BTreeMap::new(),
+        };
         let forgotten = (self.seats.len() >= SEATS).then(|| {
-            let by_age = |(_, seat): &(&Session, &Seat)| (seat.is_open(now), seat.called);
+            let by_age = |(_, seat): &(&Session, &Seat)| (seat.is_open(now), seat.turn);
             self.seats.iter().min_by_key(by_age).expect("there are some").0.clone()
         });
         self.seats.insert(session.clone(), seat);
@@ -264,16 +321,18 @@ impl Mail {
     pub fn call(&mut self, session: &Session, caller: &Caller, now: u64) -> Result<(), Unknown> {
         let seat = self.seats.get_mut(session).ok_or(Unknown)?;
         (seat.folder, seat.program) = (caller.folder.clone(), caller.program.clone());
-        seat.called = now;
+        seat.by = caller.above.first().copied();
+        self.turns += 1;
+        (seat.called, seat.turn) = (now, self.turns);
         // The answer says so.
         seat.stopped |= self.stopped;
         Ok(())
     }
 
-    /// It wrote in this channel: the next message there wakes it first.
-    pub fn wrote(&mut self, session: &Session, channel: &LogId, now: u64) {
+    /// Its last call writes in this channel: the next message there wakes it first.
+    pub fn wrote(&mut self, session: &Session, channel: &LogId) {
         if let Some(seat) = self.seats.get_mut(session) {
-            seat.wrote.insert(channel.clone(), now);
+            seat.wrote.insert(channel.clone(), seat.turn);
         }
     }
 
@@ -386,11 +445,12 @@ impl Mail {
             // Those that it names have a share of their own.
             let others =
                 reached.iter().filter(|(session, _)| !held.names(session) && !held.is_of(session));
-            // Nothing wakes a session that no watch hears.
+            // Nothing wakes a session that no watch hears. One that has no watch of its own may be
+            // over, with a line that reaches another conversation.
             let other = others.max_by_key(|(session, seat)| {
+                let (watched, own) = (seat.is_watched(now), seat.is_owned(now));
                 let wrote = seat.wrote.get(&came.at.channel);
-                let watched = seat.is_watched(now);
-                (held.can_hear(session), watched, Reverse(rank(seat)), wrote, seat.called)
+                (held.can_hear(session), watched, Reverse(rank(seat)), own, wrote, seat.turn)
             });
             for (j, share) in held.shares.iter().enumerate().filter(|(_, share)| share.waits) {
                 let named = share.to.as_ref().and_then(find);
@@ -587,24 +647,46 @@ impl Mail {
         session: Option<&Session>,
         now: u64,
     ) -> Result<Hears, Unknown> {
-        let hears = |(one, seat): &(&Session, &mut Seat)| match session {
-            Some(session) => *one == session,
-            None => seat.folder == caller.folder && seat.program == caller.program,
+        // The sessions of a program are those that joined there. A conversation that is resumed goes
+        // on in another one: its session is there too, unless the watch of another program has it.
+        let is_of = |seat: &Seat, by: Process| {
+            let joined = (&seat.joined.program, seat.joined.by) == (&caller.program, Some(by));
+            let used = (&seat.program, seat.by) == (&caller.program, Some(by));
+            let is_free = !seat.is_owned(now) || seat.own.is_some_and(|own| own.by == Some(by));
+            joined || used && is_free
+        };
+        // A program starts its watch through a shell or two. An agent can start another such
+        // program: the nearest one that has a session counts.
+        let has_some = |by: &Process| self.seats.values().any(|seat| is_of(seat, *by));
+        let by = caller.above.iter().copied().find(has_some);
+        let hears = |(one, seat): &(&Session, &mut Seat)| match (session, by) {
+            (Some(session), _) => *one == session,
+            (None, Some(by)) => is_of(seat, by),
+            // Nothing says which program started this watch, or it has not called yet.
+            (None, None) => {
+                let Place { folder, program, .. } = &seat.joined;
+                (folder, program) == (&caller.folder, &caller.program) && !seat.is_owned(now)
+            }
         };
         let mut heard: Vec<_> = self.seats.iter_mut().filter(hears).collect();
         if session.is_some() && heard.is_empty() {
             return Err(Unknown);
         }
         // Nothing tells the others from conversations that are over.
-        let last = heard.iter().map(|(_, seat)| seat.called).enumerate().max_by_key(|one| one.1);
+        let last = heard.iter().map(|(_, seat)| seat.turn).enumerate().max_by_key(|one| one.1);
         let last = last.map(|(i, _)| i);
         let mut kept = None;
         for (i, (one, seat)) in heard.iter_mut().enumerate() {
-            let is_kept = last == Some(i);
-            // What was printed for another conversation did not reach this one.
-            let goes_on = session.is_some() || std::mem::replace(&mut seat.here, is_kept);
-            if is_kept {
+            let before = seat.own.map(|own| own.by);
+            seat.own = match session {
+                // The watch of its program goes on beside it.
+                Some(_) => Some(Own { at: now, by: before.flatten() }),
+                None => by.map(|by| Own { at: now, by: Some(by) }),
+            };
+            if last == Some(i) {
                 seat.heard = Some(now);
+                // What was printed for another program did not reach this one.
+                let goes_on = session.is_some() || before == seat.own.map(|own| own.by);
                 kept = Some(((*one).clone(), !goes_on));
             }
         }
@@ -631,19 +713,22 @@ impl Mail {
         its.into_iter().for_each(|event| self.store(event));
     }
 
-    /// The first event after this position for what this watch hears. Without one, a watch
-    /// begins: it is given what the session that it keeps still has to hear, and goes on
-    /// from the position that it is told, within the same question too.
-    pub fn next(&mut self, hears: &Hears, after: Option<Number>) -> Heard {
+    /// The first event after this position for what this watch hears. `kept` is the session that it
+    /// kept there: when it keeps another one by now, it went past what this one still has to hear,
+    /// and is given that as new. Without a position, a watch begins: it is given only what the
+    /// session that it keeps still has to hear, and goes on from the position that it is told,
+    /// within the same question too.
+    pub fn next(&mut self, hears: &Hears, after: Option<Number>, kept: Option<&Session>) -> Heard {
         let after = after.filter(|after| after.get() < FAR);
         let number = |n: u64| n.try_into().expect("positions stay below 2^53");
-        let kept: Vec<_> = hears.keeps.iter().cloned().collect();
+        let keeps = hears.keeps.as_ref();
+        if let Some(one) = keeps.filter(|one| after.is_none() || kept != Some(*one)) {
+            self.again(one);
+        }
+        let only: Vec<_> = hears.keeps.iter().cloned().collect();
         let (after, all) = match after {
             Some(after) => (after.get(), &hears.all),
-            None => {
-                kept.iter().for_each(|one| self.again(one));
-                (0, &kept)
-            }
+            None => (0, &only),
         };
         if after > self.last {
             // It comes from a store that was lost, and only goes forward.
@@ -665,12 +750,11 @@ impl Mail {
         let found = self.events.iter().find(|Stored { position, event }| {
             *position > after && all.contains(session(event)) && !is_said_twice(event)
         });
-        match found {
-            Some(stored) => {
-                Heard { position: number(stored.position), event: Some(stored.event.clone()) }
-            }
-            None => Heard { position: number(self.last), event: None },
-        }
+        let (position, event) = match found {
+            Some(stored) => (stored.position, Some(stored.event.clone())),
+            None => (self.last, None),
+        };
+        Heard { position: number(position), keeps: hears.keeps.clone(), event }
     }
 
     /// This watch has printed the event of this position. It is not said again, unless it

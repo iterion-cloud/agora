@@ -59,6 +59,9 @@ pub(crate) struct Next {
     pub session: Option<Session>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub after: Option<Number>,
+    /// The session that the watch kept there, as the last answer said.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kept: Option<Session>,
     /// The watch ends once nothing more waits.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub rest: bool,

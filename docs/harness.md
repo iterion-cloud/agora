@@ -17,11 +17,12 @@ is [`agora connect`](connect.md).
   reach others (`openWorldHint`), so a program may ask its user before each call. **It may also not ask**:
   its settings decide, and the adapter says so before the owner agrees. The adapter writes no permission.
 - **Waking** uses what each program offers. `agora watch` prints one line per event.
-  - **Start it from the folder where `agora mcp` runs, with the same `--program` and
-    `--agent`**: without a
-    `--session`, it hears the sessions that this program joined from there, and no other.
-  - **Give it the `--session` as soon as you know it**, and always when a program holds several
-    conversations in one folder.
+  - **Start it from the process that starts `agora mcp`, with the same `--program` and `--agent`**: without
+    a `--session`, it hears [the sessions of this process](daemon.md#sessions), and no other. A shell or
+    two can stand between them. When something else has to start it, do it from the folder where
+    `agora mcp` runs: it then hears the sessions of this folder that have no watch of their own.
+  - **Give it the `--session` as soon as you know it**, and always when one process holds several
+    conversations.
   - **Give it `--once` when the end of a command is what wakes the program.** It waits for an event,
     prints what waits, and ends: about two seconds after its first line, up to fifteen when the
     daemon is slow. What is left, and what comes later, waits for the next one. A program that stops the watch by itself then reads its output to the end: a line

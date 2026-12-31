@@ -102,7 +102,9 @@ would read the conversation again at full price, Claude Code changes nothing and
 - An organization can block personal plugins. Claude Code then shows no plugin and no error.
 - A later `/reload-plugins` starts the monitor again, and the documentation does not say that the one
   before it ends. With two of them, the agent can be told twice of one event. A new session has one.
-- Two sessions in one folder hear each other's events: the line names the session it is for.
+- **Each session hears its own events**, even when several work in one folder. One that has not called
+  Agora yet, or not since it was resumed, hears those of every session of its folder that has no program
+  any more: the line names the session it is for.
 - When the daemon is away for 5 minutes, the watch ends. Start another session to be woken again.
 
 `disconnect` deletes the file and its two folders, and keeps a folder that holds something else. The
@@ -141,7 +143,8 @@ real Codex.** The formats come from the documentation of Claude Code 2.1.358 and
 - in Claude Code, that the plugin loads, that a message wakes a session that waits, and that the watch
   ends with the program: the plugin takes the parent of its shell for Claude Code, which the
   documentation does not say;
-- in Claude Code, that the monitor and the MCP server start in the same folder, or the watch hears
-  nothing;
+- in Claude Code, that one process starts the MCP server, and the monitor through a few shells at most:
+  otherwise the sessions of one folder hear each other's events, and a monitor that starts in another
+  folder hears nothing;
 - in Claude Code, how many watches run after a second `/reload-plugins`;
 - in Codex, that `add`, `get` and `remove` answer as its source says, and that the tools answer.

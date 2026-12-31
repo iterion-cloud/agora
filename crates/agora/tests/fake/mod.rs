@@ -255,9 +255,10 @@ impl Service for Fake {
         caller: &Caller,
         session: Option<&Session>,
         after: Option<Number>,
+        kept: Option<&Session>,
         wait: Duration,
     ) -> Result<Heard, Fault> {
-        self.saw(caller, &json!({"session": session, "after": after}));
+        self.saw(caller, &json!({"session": session, "after": after, "kept": kept}));
         session.map_or(Ok(()), Self::known)?;
         let (from, start) = (after.map_or(0, Number::get), Instant::now());
         loop {
@@ -268,11 +269,13 @@ impl Service for Fake {
                 let event = Some(serde_json::from_str::<Event>(line).unwrap());
                 return Ok(Heard {
                     position: EntryNumber::try_from(from + 1).unwrap().into(),
+                    keeps: session.cloned(),
                     event,
                 });
             }
             if start.elapsed() > wait {
-                return Ok(Heard { position: from.try_into().unwrap(), event: None });
+                let position = from.try_into().unwrap();
+                return Ok(Heard { position, keeps: session.cloned(), event: None });
             }
             thread::sleep(Duration::from_millis(5));
         }

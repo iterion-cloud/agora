@@ -30,6 +30,9 @@ says that it has what it was given. `crates/agora/tests/fake` holds a service wi
 - **Both sides check that the other runs under the same account**, as the kernel says it.
 - **`Caller.folder` is the working directory of the process that asks**, without links, as the
   kernel gives it. A program whose folder is gone, or is another one here, is refused.
+- **`Caller.above` holds the processes above it**, the nearest first and four at most, as the kernel
+  gives them. The first one started it. Each has its number and the time when it began, since a number
+  serves again.
 - **`Caller.program` comes from `--program`**, that the adapter writes in the settings of the
   program: `claude-code`. It is what `prefer` and `deliver_to` name. Without it, the daemon does
   not know the program, and a session that says `harness` proves nothing.
@@ -70,8 +73,8 @@ a second call has to hold after a restart.
 
 ## Events
 
-`next(caller, session, after, wait)` gives the first event after the position `after`. Without one,
-it waits up to `wait`, then answers the position reached and no event. `agora watch` calls it in a
+`next(caller, session, after, kept, wait)` gives the first event after the position `after`. Without
+one, it waits up to `wait`, then answers the position reached and no event. `agora watch` calls it in a
 loop.
 
 - **Store an event and its position before giving them.** Positions grow by one or more for each
@@ -89,9 +92,13 @@ loop.
   found by the second.
 - **Without `after`, a watch begins**: give first [what still has to be heard](#sessions), then what
   comes.
-- **Without a `session`, give the events of the sessions that this program joined from this
-  folder.** Otherwise a message for one project would wake the agent of another. A watch that begins
-  is first given only those of the session that it keeps: the others are conversations of the past.
+- **Without a `session`, give the events of [the sessions of the program that started the
+  watch](#sessions).** Otherwise a message for one conversation would wake the agent of another. A watch
+  that begins is first given only those of the session that it keeps: the others are conversations of the
+  past.
+- **Answer which session the watch keeps**, in `keeps`: [its agent reads what the watch
+  prints](#sessions). The next question says it back, in `kept`. When the watch keeps another one by then,
+  it went past what this one still has to hear: give that as new.
 - An `after` that is beyond the last position comes from a store that was lost. Begin, with
   positions above it: the watch never prints an event that does not move forward.
 - While the owner has every agent stopped, `next` still answers. A refusal ends the watch, and
@@ -117,6 +124,18 @@ starts.
   one that called last among those that it hears.
 - **What a watch kept open when the daemon ended stays open for a minute** when it starts again: the
   watch needs a few seconds to come back.
+- **A watch that names no session hears those of the process that started it**: the sessions that joined
+  through this process, with its `--program`. It also hears one that this process was the last to use,
+  unless a watch of another process hears it: a conversation that is resumed elsewhere may not call
+  `agora_join` again. That process is the nearest of `Caller.above` that has a session so: a shell can
+  stand between a program and its watch, and an agent can start a second program.
+- **When none of them has any, it hears the sessions that joined from its folder, with its `--program`,
+  and that had no watch of their own for a minute**: one that names them, or that their process started.
+  So it takes no line from a program whose watch runs. Nothing tells it which conversation goes on: it
+  keeps the last one that called.
+- **Only `agora_join` takes a session away from the process where it was.** Its limits follow each call.
+  Any member of a channel sees the name of a session, and one call under this name from elsewhere would
+  leave it without a watch.
 - [One session wakes](config.md#which-session-wakes) for a message, or each of those that it names.
   When none is open, the message wakes the next one that opens.
 - **A session that is over gives back what woke it and that it did not read**: it goes to another
@@ -139,7 +158,8 @@ starts.
   that was printed in the conversation of another session does not count either.
 - **A message is told three times at most to one session**, once for each watch that begins, whatever
   happens between: a session that is over and comes back, others that speak, a daemon that starts again.
-  A program that one line wakes would otherwise turn for ever. Once its inbox showed the message, a
+  A program that one line wakes would otherwise turn for ever. A line that came while the watch kept
+  another session is not one of the three: a terminal can show four. Once its inbox showed the message, a
   session hears no more of it until it is over. The message stays in the inbox, and another session can
   still hear of it.
 - **`agora_inbox` gives 50 messages, the oldest first, and leaves out what matters least.** The words of
@@ -304,7 +324,7 @@ reads another `format` says which one it speaks, and the program has to be start
   while the relay takes nothing in a room, 100 notes in hand come back as often: more than the
   [1,000](client.md#limits) that the others can miss there. The keeper, that encrypts them, has to stop first.
 - A program that changes folder after it started `agora mcp` is still known by the first one.
-- On macOS, the account and the folder come from other calls of the system. That code compiles,
-  and has not run yet.
+- On macOS, the account, the folder and the processes above come from other calls of the system. The test
+  of two real programs passed there once, by hand: the checks of a change run on Linux.
 - A program that ends just after `agora_inbox` showed it a message is not woken for it again while
   its session is open. The message stays in the inbox.

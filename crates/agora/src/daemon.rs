@@ -351,10 +351,11 @@ impl<S: Store, M: Machine, F: Fn(&LogId) + Send + Sync + 'static> Service for Da
         caller: &Caller,
         session: Option<&Session>,
         after: Option<Number>,
+        kept: Option<&Session>,
         wait: Duration,
     ) -> Result<Heard, Fault> {
         let (hears, heard) =
-            self.tool(caller, |book, given| book.watch(caller, session, after, given))?;
+            self.tool(caller, |book, given| book.watch(caller, session, after, kept, given))?;
         if heard.event.is_some() {
             return Ok(heard);
         }

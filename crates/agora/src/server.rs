@@ -47,6 +47,16 @@ pub struct Caller {
     pub folder: PathBuf,
     /// As its adapter calls it. Nothing when the adapter does not say.
     pub program: Option<Program>,
+    /// The processes above it, that the kernel gives. The first one started it.
+    pub above: Vec<Process>,
+}
+
+/// A process. Another one can have its number once it ended, and starts later.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Process {
+    pub id: u32,
+    /// Counted as the system does, and only compared.
+    pub start: u64,
 }
 
 /// Why nothing was done.
@@ -70,6 +80,9 @@ impl From<Refusal> for Fault {
 pub struct Heard {
     /// Where to go on from.
     pub position: Number,
+    /// The session whose agent reads what this watch prints. The next question says it back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keeps: Option<Session>,
     /// Nothing when none came in time.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub event: Option<Event>,
@@ -92,13 +105,15 @@ pub trait Service: Sync {
     fn claim(&self, caller: &Caller, claim: Claim) -> Result<Claimed, Fault>;
     fn done(&self, caller: &Caller, done: Done) -> Result<Outcome, Fault>;
 
-    /// The first event after `after`, of this session, or of every session that
-    /// this program joined from this folder. It waits for one, up to `wait`.
+    /// The first event after `after`, of this session, or of every session of the
+    /// program that started this watch. It waits for one, up to `wait`. `kept` is what the answer
+    /// that gave this position said in `keeps`.
     fn next(
         &self,
         caller: &Caller,
         session: Option<&Session>,
         after: Option<Number>,
+        kept: Option<&Session>,
         wait: Duration,
     ) -> Result<Heard, Fault>;
 }
@@ -214,7 +229,7 @@ fn serve(stream: &UnixStream, service: &impl Service) {
 /// program will say that it has, once this answer reached it.
 fn answer(stream: &UnixStream, service: &impl Service, held: &mut Option<Held>) -> Option<Reply> {
     peer::same_account(stream).ok()?;
-    let folder = peer::folder(stream);
+    let (folder, above) = (peer::folder(stream), peer::above(stream));
     let line = match wire::receive(stream, REQUEST_BYTES, Instant::now() + HAND_OVER) {
         Err(e) if e.kind() == ErrorKind::InvalidData => {
             return Some(Reply::Failed("this question is too long".into()));
@@ -237,7 +252,7 @@ fn answer(stream: &UnixStream, service: &impl Service, held: &mut Option<Held>) 
         Ok(folder) => folder,
         Err(e) => return failed(format!("it cannot tell in which folder this program works: {e}")),
     };
-    let caller = &Caller { folder, program: ask.program };
+    let caller = &Caller { folder, program: ask.program, above };
     let given = &ask.arguments;
     let reply = match ask.ask.as_str() {
         "agora_join" => tool(given, |r| service.join(caller, r).map(shown)),
@@ -253,8 +268,9 @@ fn answer(stream: &UnixStream, service: &impl Service, held: &mut Option<Held>) 
         NEXT => match relay::read::<Next>(given.get().as_bytes()) {
             Ok(next) => {
                 let wait = if next.rest { REST } else { WAIT };
-                let heard = service.next(caller, next.session.as_ref(), next.after, wait);
-                if let Ok(Heard { position, event: Some(_) }) = &heard {
+                let (session, kept) = (next.session.as_ref(), next.kept.as_ref());
+                let heard = service.next(caller, session, next.after, kept, wait);
+                if let Ok(Heard { position, event: Some(_), .. }) = &heard {
                     *held = Some(Held::Event(caller.clone(), next.session, *position));
                 }
                 reply(heard)

@@ -1,12 +1,13 @@
 //! The daemon: several calls at once, a store that can fail, and answers that wait.
 
+mod fake;
 mod world;
 
 use agora::{
     book::{Carried, Machine, Stands, Unreadable, inside},
     daemon::{Daemon, Store},
     room::{Came, Desk, Order, Standing},
-    server::{Caller, Fault, Service},
+    server::{Caller, Fault, Server, Service},
 };
 use agora_contract::{
     harness::{self, Error, Event, Held, Outcome},
@@ -16,9 +17,11 @@ use agora_contract::{
 };
 use serde_json::{Value, json};
 use std::{
-    fs, io,
+    fs,
+    io::{self, BufRead, BufReader},
     os::unix::fs::{PermissionsExt, symlink},
-    path::Path,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
     sync::{
         Arc, Condvar, Mutex, OnceLock,
         atomic::{AtomicBool, Ordering::SeqCst},
@@ -203,13 +206,16 @@ fn a_watch_hears_what_comes_while_it_waits() {
     let daemon = keepers.daemon.clone();
     let a = joins(&daemon);
     let place = caller("/work/a");
-    let nothing = Service::next(&*daemon, &place, Some(&a), None, Duration::ZERO).unwrap();
-    assert_eq!(nothing.event, None);
+    let asks = |after: Option<Number>, kept: Option<&Session>, wait| {
+        Service::next(&*daemon, &place, Some(&a), after, kept, wait).unwrap()
+    };
+    let nothing = asks(None, None, Duration::ZERO);
+    assert_eq!((&nothing.keeps, &nothing.event), (&Some(a.clone()), &None));
     let (watch, one) = (daemon.clone(), a.clone());
     let waits = thread::spawn(move || {
-        let after = Some(nothing.position);
-        Service::next(&*watch, &caller("/work/a"), Some(&one), after, Duration::from_secs(20))
-            .unwrap()
+        let (after, kept) = (Some(nothing.position), nothing.keeps.as_ref());
+        let (place, wait) = (caller("/work/a"), Duration::from_secs(20));
+        Service::next(&*watch, &place, Some(&one), after, kept, wait).unwrap()
     });
     keepers.logs.says(ROOM, OTHER, Content::Note, "hello", vec![to(ME, None)]);
     keepers.turn(ROOM);
@@ -217,20 +223,19 @@ fn a_watch_hears_what_comes_while_it_waits() {
     assert!(matches!(heard.event, Some(Event::Message { .. })), "{heard:?}");
     // What is there already does not wait.
     let start = Instant::now();
-    let there = Service::next(&*daemon, &place, Some(&a), None, Duration::from_secs(20)).unwrap();
+    let there = asks(None, None, Duration::from_secs(20));
     assert!(there.event == heard.event && start.elapsed() < Duration::from_secs(10));
     // It is said again until it was heard.
-    assert_eq!(
-        Service::next(&*daemon, &place, Some(&a), None, Duration::ZERO).unwrap().event,
-        heard.event
-    );
-    let again = Service::next(&*daemon, &place, Some(&a), None, Duration::ZERO).unwrap();
+    assert_eq!(asks(None, None, Duration::ZERO).event, heard.event);
+    let again = asks(None, None, Duration::ZERO);
     daemon.heard(&place, Some(&a), again.position);
     let start = Instant::now();
     let wait = Duration::from_millis(50);
-    let after: Option<Number> = Some(again.position);
-    assert_eq!(Service::next(&*daemon, &place, Some(&a), after, wait).unwrap().event, None);
+    assert_eq!(asks(Some(again.position), again.keeps.as_ref(), wait).event, None);
     assert!(start.elapsed() >= wait);
+    // It kept another session until now.
+    let other = session("other-0000");
+    assert_eq!(asks(Some(again.position), Some(&other), Duration::ZERO).event, heard.event);
 }
 
 #[test]
@@ -631,7 +636,7 @@ fn a_folder_that_is_no_text_is_refused() {
     use std::os::unix::ffi::OsStrExt;
     let bench = Bench::new();
     let folder = std::ffi::OsStr::from_bytes(b"/work/caf\xe9").to_owned().into();
-    let caller = Caller { folder, program: None };
+    let caller = Caller { folder, program: None, above: vec![] };
     let join = of(json!({"role": "tests"}));
     assert_eq!(error(bench.daemon.join(&caller, join)), harness::Error::NotAllowed);
 }
@@ -652,4 +657,84 @@ fn a_text_of_a_session_that_is_forgotten_is_queued() {
 }
 fn joins_in(daemon: &Steps, folder: &str) -> Session {
     daemon.join(&caller(folder), of(json!({"role": "tests"}))).unwrap().session
+}
+
+/// Claude Code, as far as Agora sees it: one process, that starts what the plugin of `agora connect`
+/// says.
+struct Terminal {
+    tools: fake::Program,
+    /// The monitor starts once this file is there.
+    begins: PathBuf,
+    lines: Receiver<String>,
+}
+impl Terminal {
+    fn open(home: &fake::Home, name: &str) -> Self {
+        let plugin = home.path().join(".claude/skills/agora/.claude-plugin/plugin.json");
+        let plugin: Value = serde_json::from_slice(&fs::read(plugin).unwrap()).unwrap();
+        let server = &plugin["mcpServers"]["agora"];
+        let monitor = &plugin["experimental"]["monitors"][0]["command"];
+        let word = |value: &Value| value.as_str().unwrap().to_owned();
+        let begins = home.path().join(name);
+        // One more shell stands between the program and its monitor.
+        let line = "(until [ -e \"$0\" ]; do /bin/sleep 0.05; done; /bin/sh -c \"$1\" >&2; :) & \
+                    shift; \"$@\"; wait";
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", line]).arg(&begins).args([monitor, &server["command"]].map(word));
+        command.args(server["args"].as_array().unwrap().iter().map(word));
+        command.env_clear().env("HOME", home.path()).current_dir(home.path());
+        command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        let mut tools = fake::Program::start(command);
+        let said = BufReader::new(tools.child.stderr.take().unwrap());
+        let (tell, lines) = channel();
+        thread::spawn(move || {
+            said.lines().map_while(Result::ok).all(|line| tell.send(line).is_ok());
+        });
+        Self { tools, begins, lines }
+    }
+    fn joins(&mut self) -> Session {
+        let joined = self.tools.call("agora_join", r#"{"role":"tests"}"#);
+        joined["structuredContent"]["session"].as_str().unwrap().try_into().unwrap()
+    }
+    fn finds(&mut self, of: &Session) -> usize {
+        let inbox = self.tools.call("agora_inbox", &json!({"session": of}).to_string());
+        inbox["structuredContent"]["messages"].as_array().unwrap().len()
+    }
+    fn says(&self, line: &str) {
+        assert_eq!(self.lines.recv_timeout(fake::SOON).expect(line), line);
+    }
+}
+
+/// Two programs work in one folder. One waits for an answer, and the other one goes on.
+#[test]
+fn each_program_says_the_lines_of_its_own_conversation() {
+    let home = fake::Home::new();
+    let connected = home.agora(&["connect", "claude-code", "--yes"]).output().unwrap();
+    assert!(connected.status.success(), "{connected:?}");
+    let mut bench = Bench::new();
+    let (server, service) = (Server::open(&home.socket()).unwrap(), bench.daemon.clone());
+    thread::spawn(move || server.run(&*service));
+    let [mut first, mut second] = ["first", "second"].map(|name| Terminal::open(&home, name));
+    let a = first.joins();
+    bench.later(1);
+    let b = second.joins();
+    // Each word of the owner makes both watches ask again.
+    bench.world.says(HOME, OWNER, Content::Stop, "Stop.", vec![]);
+    bench.reads(HOME);
+    for (terminal, one) in [(&first, &a), (&second, &b)] {
+        fs::write(&terminal.begins, "").unwrap();
+        let line = "Agora: your owner stopped every agent";
+        terminal.says(&format!("{line}, {one} included. Send nothing."));
+    }
+    bench.later(31 * MINUTE);
+    bench.world.configure(free());
+    bench.reads(HOME);
+    for (terminal, one) in [(&first, &a), (&second, &b)] {
+        terminal.says(&format!("Agora: your owner lets agents go on, {one} included."));
+    }
+    assert_eq!(second.finds(&b), 0);
+    bench.world.says(ROOM, HELPER, Content::Note, "no, keep it", vec![to(ME, Some(&a))]);
+    bench.reads(ROOM);
+    first.says(&format!("Agora: a note for {a}. See it with agora_inbox."));
+    assert_eq!((first.finds(&a), second.finds(&b)), (1, 0));
+    assert_eq!(second.lines.try_recv().ok().or(first.lines.try_recv().ok()), None);
 }
