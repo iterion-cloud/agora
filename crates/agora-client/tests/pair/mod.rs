@@ -2,7 +2,7 @@
 //! real log and has no store.
 #![allow(dead_code, reason = "each test file takes its part")]
 pub mod lie;
-use crate::common::{Grown, clock, kept, request};
+use crate::common::{Grown, at, clock, kept, request};
 use agora_awslc::AwsLc;
 use agora_client::{Client, Error, Provider, Read, Transport};
 use agora_contract::{
@@ -10,7 +10,7 @@ use agora_contract::{
     frame::{Detail, Envelope, Header, Point},
     ids::{DeviceId, LogId, RequestId},
     policy::{Class, Policy, Writers},
-    relay::{Appended, Chain, Code, Entry, Page, Position, Progress, Relay, Slot},
+    relay::{Appended, Chain, Code, Entry, Kind, Page, Position, Progress, Relay, Slot},
 };
 use agora_core::{
     directory::{By, Ledger, Sight},
@@ -164,6 +164,15 @@ pub fn another_directory(g: &Grown, tip: &Ledger) -> Ledger {
         }
         _ = ledger.read(&line, &AwsLc);
     }
+    ledger
+}
+/// One more line, that counts for nothing: any account can post one.
+pub fn longer(g: &Grown, ledger: &Ledger) -> Ledger {
+    let (mut ledger, cites) = (ledger.clone(), ledger.position());
+    let (number, device) = (at(cites.number.get() + 1), g.member.id.clone());
+    let (time, request, payload) = (1_u8.into(), request(), vec![1].try_into().unwrap());
+    let line = Entry { number, time, device, request, kind: Kind::Statement, cites, payload };
+    ledger.read(&line, &AwsLc).unwrap_err();
     ledger
 }
 pub fn only_group(error: Error) -> group::Error {
@@ -380,10 +389,6 @@ impl Host<'_> {
     }
     pub fn reopen(&mut self) {
         self.client = Some(self.open().unwrap());
-    }
-    /// The owner says that the directory of this host is the right one.
-    pub fn choose_directory(&mut self) -> Result<(), Error> {
-        self.client.as_mut().unwrap().change_directory(now(&self.ledger))
     }
     pub fn queue(&mut self, text: &[u8]) -> Result<RequestId, Error> {
         self.client.as_mut().unwrap().queue(&self.id, now(&self.ledger), text)

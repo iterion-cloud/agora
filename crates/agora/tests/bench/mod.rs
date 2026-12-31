@@ -589,7 +589,8 @@ impl<'a> Player<'a> {
                     self.arrivals = None;
                     return;
                 }
-                Ok(Arrival::Waits(Progress::More)) => (),
+                // One of an earlier stay may come first.
+                Ok(Arrival::Waits(Progress::More) | Arrival::Refused { .. }) => (),
                 Ok(Arrival::Waits(Progress::CaughtUp)) => {
                     self.tried = there;
                     return;

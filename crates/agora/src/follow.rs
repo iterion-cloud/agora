@@ -180,6 +180,8 @@ impl Ends {
 /// serves.
 #[derive(Serialize, Deserialize)]
 struct Kept {
+    /// Where the owner said that this series is the right one. Its first file has it.
+    approved: Option<Point>,
     entries: Vec<Entry>,
     /// The log up to there. A byte that a disk changed would only make a line count for nothing.
     at: Position,
@@ -193,7 +195,7 @@ pub struct Follow {
     /// unless its owner chose it.
     before: Vec<Vec<Payload>>,
     /// What every keeper goes by. It is replaced whole.
-    held: Mutex<Arc<Ledger>>,
+    held: Mutex<Held>,
     /// It is read to its end once it went as far as that.
     told: Arc<Told>,
     /// One at a time asks the relay, for all those who wait meanwhile.
@@ -202,6 +204,11 @@ pub struct Follow {
     begun: AtomicU64,
     /// Where the log ended in the last page.
     shown: Told,
+}
+struct Held {
+    ledger: Arc<Ledger>,
+    /// Up to there, its owner said that this is the right one.
+    approved: Option<Point>,
 }
 #[derive(Default)]
 struct Reading {
@@ -233,30 +240,38 @@ impl Follow {
         })?;
         // A name may come from a rename that was never made durable.
         lock.sync_all()?;
-        let (series, ledger) = load(&root, organisation, &log)?;
+        let (series, held) = load(&root, organisation, &log)?;
         let mut before = vec![];
         for other in fs::read_dir(folders)? {
             let name = other?.file_name().into_string().ok();
             let other = name.and_then(|name| LogId::try_from(name).ok());
             if let Some(other) = other.filter(|other| series == 0 && *other != log) {
-                let (_, ledger) = load(&folders.join(other.as_str()), organisation, &other)?;
-                before.push(ledger.earlier().to_vec());
+                let (_, held) = load(&folders.join(other.as_str()), organisation, &other)?;
+                before.push(held.ledger.earlier().to_vec());
             }
         }
         let (told, shown) = (Arc::new(Told::default()), Told::default());
-        told.set(ledger.position().number);
+        told.set(held.ledger.position().number);
         let reading = Mutex::new(Reading { series, ..Reading::default() });
-        let (held, begun) = (Mutex::new(Arc::new(ledger)), AtomicU64::default());
+        let (held, begun) = (Mutex::new(held), AtomicU64::default());
         Ok(Self { root, lock, before, held, told, reading, begun, shown })
     }
 
-    fn held(&self) -> MutexGuard<'_, Arc<Ledger>> {
+    fn held(&self) -> MutexGuard<'_, Held> {
         self.held.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// As far as it was read.
     pub fn ledger(&self) -> Arc<Ledger> {
-        self.held().clone()
+        self.held().ledger.clone()
+    }
+
+    /// Whether the directory that the owner approved has something else at this point. Whatever
+    /// went by it went by a false one, for good.
+    pub fn denies(&self, point: Point) -> bool {
+        let held = self.held();
+        held.approved.is_some_and(|approved| point.number <= approved.number)
+            && matches!(held.ledger.sight(point), Sight::Another { .. })
     }
 
     /// What the relay says of its end. Whoever hears of it elsewhere says it here, and only
@@ -311,8 +326,8 @@ impl Follow {
         // Until it is over.
         reading.ended = Ended::Otherwise;
         let mut read = self.read_on(t, self.ledger(), &self.told, |ledger, entries| {
-            self.keep(reading.series, entries.to_vec(), ledger.position())?;
-            *self.held() = ledger.clone();
+            self.keep(reading.series, None, entries.to_vec(), ledger.position())?;
+            self.held().ledger = ledger.clone();
             Ok(())
         });
         let has_all =
@@ -329,16 +344,13 @@ impl Follow {
         read
     }
 
-    /// The owner approved this point. When the directory held here does not go by it, or when
-    /// the relay shows less than that, read it again from its first line, and hold the one that
-    /// goes by it. An error changes nothing.
+    /// The owner approved this point. Read the directory again from its first line, and hold the
+    /// one that goes by it. An error changes nothing.
     pub fn change(&self, t: &impl Transport, to: Point) -> Result<Arc<Ledger>, Error> {
         let mut reading = self.reading();
-        match self.go_on(t, &mut reading) {
-            Ok(held) if held.sight(to) == Sight::There => return Ok(held),
-            Ok(_) | Err(Error::Less) => (),
-            Err(why) => return Err(why),
-        }
+        reading.last = self.begun.fetch_add(1, SeqCst) + 1;
+        // Until it is over.
+        reading.ended = Ended::Otherwise;
         let held = self.ledger();
         let new = Arc::new(Ledger::new(*held.organisation(), held.log().clone()));
         // What was said of the other one does not count here.
@@ -350,11 +362,11 @@ impl Follow {
         if new.sight(to) != Sight::There {
             return Err(Error::Less);
         }
-        self.keep(reading.series + 1, all, new.position())?;
+        self.keep(reading.series + 1, Some(to), all, new.position())?;
         reading.series += 1;
         reading.ended = Ended::Well;
         self.told.set(told.last());
-        *self.held() = new.clone();
+        *self.held() = Held { ledger: new.clone(), approved: Some(to) };
         Ok(new)
     }
 
@@ -395,7 +407,13 @@ impl Follow {
     }
 
     /// An error changes nothing, for the next start either.
-    fn keep(&self, series: u64, entries: Vec<Entry>, at: Position) -> io::Result<()> {
+    fn keep(
+        &self,
+        series: u64,
+        approved: Option<Point>,
+        entries: Vec<Entry>,
+        at: Position,
+    ) -> io::Result<()> {
         let (here, locked) = (fs::metadata(&self.root)?, self.lock.metadata()?);
         if (here.dev(), here.ino()) != (locked.dev(), locked.ino()) {
             // The lock holds nobody back from this one.
@@ -404,7 +422,7 @@ impl Follow {
         let (next, first) = (self.root.join(NEXT), at.number.get() + 1 - entries.len() as u64);
         let mut file =
             OpenOptions::new().create(true).truncate(true).write(true).mode(0o600).open(&next)?;
-        file.write_all(&serde_json::to_vec(&Kept { entries, at })?)?;
+        file.write_all(&serde_json::to_vec(&Kept { approved, entries, at })?)?;
         file.sync_all()?;
         let name = self.root.join(format!("{series}-{first}"));
         fs::rename(next, &name)?;
@@ -420,7 +438,7 @@ impl Drop for Follow {
 }
 
 /// The last series of a folder.
-fn load(root: &Path, organisation: Digest, log: &LogId) -> Result<(u64, Ledger), Error> {
+fn load(root: &Path, organisation: Digest, log: &LogId) -> Result<(u64, Held), Error> {
     let mut names = vec![];
     for file in fs::read_dir(root)? {
         // Whatever else is there is none of its business.
@@ -432,16 +450,17 @@ fn load(root: &Path, organisation: Digest, log: &LogId) -> Result<(u64, Ledger),
     }
     names.sort();
     let series = names.last().map_or(0, |((series, _), _)| *series);
-    let mut ledger = Ledger::new(organisation, log.clone());
+    let (mut ledger, mut approved) = (Ledger::new(organisation, log.clone()), None);
     for (_, name) in names.iter().filter(|((one, _), _)| *one == series) {
         let kept: Result<Kept, _> = serde_json::from_slice(&fs::read(root.join(name))?);
-        let Kept { entries, at } = kept.map_err(|_| Error::Damaged)?;
+        let Kept { approved: point, entries, at } = kept.map_err(|_| Error::Damaged)?;
         take(&mut ledger, &entries)?;
-        if ledger.position() != at {
+        if ledger.position() != at || point.is_some_and(|one| ledger.sight(one) != Sight::There) {
             return Err(Error::Damaged);
         }
+        approved = approved.or(point);
     }
-    Ok((series, ledger))
+    Ok((series, Held { ledger: Arc::new(ledger), approved }))
 }
 
 /// A line that counts for nothing takes its number all the same, and changes nothing.
@@ -500,7 +519,7 @@ mod tests {
         let mut follow = open(&dir);
         let at = follow.ledger().position();
         follow.lock = OpenOptions::new().read(true).custom_flags(PATH).open(&follow.root).unwrap();
-        assert!(follow.keep(1, vec![], at).is_err());
+        assert!(follow.keep(1, None, vec![], at).is_err());
         assert_eq!(fs::read_dir(&follow.root).unwrap().count(), 0);
     }
 

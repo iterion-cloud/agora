@@ -9,6 +9,7 @@ use crate::{
 use agora_awslc::AwsLc;
 use agora_client::{Arrival, Arrivals, Error, Look, Transport, logs};
 use agora_contract::{
+    frame::Point,
     ids::{DeviceId, Digest, LogId, Number},
     relay::{Audience, Log, Progress, Ready, WAIT_LOGS, Wait},
 };
@@ -235,7 +236,10 @@ struct Rung {
     moved: bool,
     stop: bool,
     asked: Vec<Asked>,
+    /// For the door alone.
+    chosen: Vec<Chosen>,
 }
+type Chosen = (Point, Sender<Result<(), follow::Error>>);
 /// Wakes one thread.
 #[derive(Default)]
 struct Bell {
@@ -253,8 +257,10 @@ impl Bell {
     }
     /// Until something rings, up to that long. A stop stays.
     fn wait(&self, up_to: Duration) -> Rung {
-        let quiet =
-            |rung: &mut Rung| !rung.news && !rung.moved && !rung.stop && rung.asked.is_empty();
+        let quiet = |rung: &mut Rung| {
+            let is_asked = !rung.asked.is_empty() || !rung.chosen.is_empty();
+            !rung.news && !rung.moved && !rung.stop && !is_asked
+        };
         let held = self.moved.wait_timeout_while(lock(&self.rung), up_to, quiet);
         let mut held = held.unwrap_or_else(PoisonError::into_inner).0;
         let stop = held.stop;
@@ -340,6 +346,17 @@ impl Control {
     pub fn decide(&self, log: &LogId, decision: Decision) -> Receiver<Result<(), Error>> {
         let (answer, answered) = channel();
         self.give((log.clone(), decision, answer));
+        answered
+    }
+    /// The owner says that the directory that goes by this point is the right one, whatever this
+    /// machine went by. It is said once, for all the channels: each of them then goes on, or is
+    /// over when a false one decided something there. An error changes nothing.
+    pub fn approve(&self, point: Point) -> Receiver<Result<(), follow::Error>> {
+        let (answer, answered) = channel();
+        let shared = lock(&self.shared);
+        if !shared.stopped {
+            self.door.ring(|rung| rung.chosen.push((point, answer)));
+        }
         answered
     }
     /// To the keeper of this channel, or to the door when there is none.
@@ -765,8 +782,13 @@ impl<'s, T: Relay> Door<'s, '_, T> {
             if rung.moved {
                 next = next.min(last + CALM);
             }
-            if rung.news || !rung.asked.is_empty() {
+            if rung.news || !rung.asked.is_empty() || !rung.chosen.is_empty() {
                 next = Instant::now();
+            }
+            for (point, answer) in rung.chosen {
+                let Ways { relay, follow, .. } = self.ways;
+                let done = follow.change(relay, point).map(|_| control.directory(follow, true));
+                _ = answer.send(done);
             }
             for (log, decision, answer) in rung.asked {
                 // Whoever asked may be gone.
@@ -804,15 +826,6 @@ impl<'s, T: Relay> Door<'s, '_, T> {
     /// For a channel without a keeper: only a welcome can be waiting there.
     fn decide(&mut self, log: &LogId, decision: Decision) -> Result<(), Error> {
         match (decision, &mut self.arrivals) {
-            (Decision::Directory(to), _) => match self.ways.follow.change(self.ways.relay, to) {
-                Ok(_) => {
-                    self.ways.control.directory(self.ways.follow, true);
-                    Ok(())
-                }
-                Err(follow::Error::Relay(why)) => Err(why),
-                Err(follow::Error::Store(why)) => Err(why.into()),
-                Err(_) => Err(Error::NotWaiting),
-            },
             (Decision::Skip(number), Some(arrivals)) => arrivals.skip(log, number),
             _ => Err(Error::NotWaiting),
         }
@@ -1086,10 +1099,8 @@ fn keep<T: Relay>(ways: Ways<'_, T>, bell: &Bell, mut keeper: Keeper<'_>, rest: 
         let is_due = moved || rung.news || !rung.asked.is_empty() || Instant::now() >= next;
         for (_, decision, answer) in rung.asked {
             let done = keeper.decide(ways.relay, ways.desk, decision);
-            match decision {
-                Decision::Forget => ways.control.forget(keeper.log()),
-                Decision::Directory(_) if done.is_ok() => ways.control.directory(ways.follow, true),
-                _ => (),
+            if let Decision::Forget = decision {
+                ways.control.forget(keeper.log());
             }
             // Whoever asked may be gone.
             _ = answer.send(done);

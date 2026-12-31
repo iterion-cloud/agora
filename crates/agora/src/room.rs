@@ -96,9 +96,10 @@ pub enum Standing {
     Away,
     /// Nothing leaves before the owner or the relay does something. It can pass on its own.
     Paused(Words),
-    /// This device is no longer in it, or nobody can write there any more. The notes that waited
-    /// were given back before, by [`Desk::dropped`]. Not when this device was revoked: it reads
-    /// nothing more, so a note that waited may have left, and nobody will say.
+    /// This device is no longer in it or went by a false directory there, or nobody can write
+    /// there any more. The notes that waited were given back before, by [`Desk::dropped`]. Not
+    /// when this device was revoked: it reads nothing more, so a note that waited may have left,
+    /// and nobody will say.
     Over(Words),
 }
 

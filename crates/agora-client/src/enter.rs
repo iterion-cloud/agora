@@ -214,14 +214,13 @@ impl Arrivals {
         let door = state.doors.entry(log.clone()).or_default();
         if let Some((at, by)) = door.came_in.clone() {
             match Client::open(root, key, self.device.clone(), log.clone()) {
-                Ok(mut client) if client.position()? == at => {
+                Ok(client) if client.position()? == at => {
                     if ledger.revoked(&by).is_some() {
                         // Since then. Nothing left from there yet, and nothing will.
                         (door.came_in, door.refused) = (None, true);
                         self.commit(&mut state)?;
                         return Ok(Arrival::Refused { by, why: group::Error::Revoked });
                     }
-                    client.follow(Snapshot::last(ledger)?)?;
                     return Ok(Arrival::In { client: client.into(), by });
                 }
                 // It went on from there, or the host has it, or this is a place for another
@@ -268,9 +267,7 @@ impl Arrivals {
                 match id.join(&p, log, ledger, &entry, at, &welcome) {
                     Ok(group) => {
                         let (p, group) = alone(p, &kept.storage, log, &group)?;
-                        let mut client = self.settle(root, key, (log, at), p, group, &by)?;
-                        // It may go further than the change that let this device in.
-                        client.follow(Snapshot::last(ledger)?)?;
+                        let client = self.settle(root, key, (log, at), p, group, &by)?;
                         if !kept.offer.last_resort {
                             state.kept.remove(i);
                         }

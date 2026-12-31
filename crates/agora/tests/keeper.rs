@@ -22,7 +22,9 @@ use agora_contract::{
     relay::{Entry, Kind, Page, Position, Slot},
 };
 use agora_core::{directory::By, group::Snapshot};
-use bench::{BEHIND, Death, HOSTILE, Heard, Home, Player, State, TestDesk, Way, homes, inside};
+use bench::{
+    BEHIND, Death, Draft, HOSTILE, Heard, Home, Player, State, TestDesk, Way, homes, inside,
+};
 use common::Grown;
 use crowd::{AGENT, CAROL, Crowd, LAPTOP};
 use pair::{
@@ -674,82 +676,125 @@ fn decide(player: &mut Player, decision: Decision) -> Result<(), agora_client::E
     player.keeper.as_mut().unwrap().decide(&player.way, &player.desk, decision)
 }
 
+/// The relay showed Bob a false directory, and his owner approves the right one. What he read
+/// there decided nothing: the channel goes on. What he wrote by the false one is for nobody, and
+/// the others go by the right one: he has to come in again.
 #[test]
-fn the_owner_says_which_directory_is_the_right_one() {
-    let crowd = Crowd::new();
-    let [a, b] = homes(&crowd);
-    let (mut alice, mut bob) = (inside(&crowd.g, &a), inside(&crowd.g, &b));
-    alice.settle();
-    bob.settle();
-    revoke(&crowd.g, crowd.id(CAROL).device);
-    mislead(&bob);
-    let right = tip(&bob);
-    bob.desk.say("mine");
-    bob.way.refuse("POST", 503, "draining");
-    bob.turn();
-    let queued = bob.desk.book().drafts[0].state.clone();
-    assert!(matches!(queued, State::Queued(_)));
-    bob.way.heal();
-    alice.desk.say("yours");
-    alice.settle();
-    // What it had written has not left yet, and what it reads goes by another directory.
-    bob.way.refuse("POST", 503, "draining");
-    assert!(matches!(bob.settle(), Next::Wait(_)));
-    let said = bob.why();
-    assert!(said.starts_with("two directories of the organisation exist"), "{said}");
-    let mine = bob.home.follow.ledger().position();
-    assert_ne!(mine.digest, right.digest);
-    // Those that the owner compares: his, and the one that the entry of Alice cites.
-    assert!(
-        [mine.digest, right.digest].iter().all(|one| said.contains(&one.to_string())),
-        "{said}"
-    );
-    bob.way.heal();
-    // Nobody shows this one, and nothing changes.
-    let nobody = Point { digest: mine.digest, number: common::at(1) };
-    assert!(decide(&mut bob, Decision::Directory(nobody)).is_err());
-    assert_eq!(bob.home.follow.ledger().position(), mine);
-    decide(&mut bob, Decision::Directory(right)).unwrap();
-    assert_eq!(bob.settle(), Next::Wait(REREAD));
-    assert!(follows(&bob) && bob.desk.book().is_done());
-    assert_eq!(bob.desk.book().notes(), ["yours"]);
-    alice.settle();
-    assert_eq!(alice.desk.book().notes(), ["mine"]);
-    // The first request did not leave: the others would have stopped at it.
-    let State::Queued(first) = queued else { unreachable!() };
-    let all = crowd.g.world.page(alice.device(), &a.place.log, 0).unwrap();
-    assert!(all.iter().all(|entry| entry.request != first));
+fn the_owner_says_once_which_directory_is_the_right_one() {
+    for wrote in [false, true] {
+        let crowd = Crowd::new();
+        let [a, b] = homes(&crowd);
+        let (mut alice, mut bob) = (inside(&crowd.g, &a), inside(&crowd.g, &b));
+        alice.settle();
+        // Bob can be invited again.
+        drop(Player::outside(&crowd.g, &b));
+        bob.settle();
+        revoke(&crowd.g, crowd.id(CAROL).device);
+        mislead(&bob);
+        let right = tip(&alice);
+        if wrote {
+            bob.desk.say("mine");
+            bob.way.refuse("POST", 503, "draining");
+        }
+        bob.turn();
+        let is_queued = |draft: &Draft| matches!(draft.state, State::Queued(_));
+        assert_eq!(bob.desk.book().drafts.iter().any(is_queued), wrote);
+        bob.way.heal();
+        alice.desk.say("yours");
+        alice.settle();
+        bob.way.refuse("POST", 503, "draining");
+        assert!(matches!(bob.settle(), Next::Wait(_)));
+        let said = bob.why();
+        assert!(said.starts_with("two directories of the organisation exist"), "{said}");
+        let mine = Grown::point(&bob.home.follow.ledger());
+        assert_ne!(mine.digest, right.digest);
+        // Those that the owner compares: his, and the one that the entry of Alice cites.
+        assert!([mine, right].iter().all(|one| said.contains(&one.digest.to_string())), "{said}");
+        bob.way.heal();
+        // Nobody shows this one, and nothing changes.
+        let follow = &bob.home.follow;
+        let nobody = Point { digest: mine.digest, number: common::at(1) };
+        assert!(follow.change(&bob.way, nobody).is_err());
+        assert_eq!(Grown::point(&follow.ledger()), mine);
+        follow.change(&bob.way, right).unwrap();
+        if !wrote {
+            bob.desk.say("mine");
+            assert_eq!(bob.settle(), Next::Wait(REREAD));
+            assert!(follows(&bob) && bob.desk.book().is_done());
+            assert_eq!(bob.desk.book().notes(), ["yours"]);
+            alice.settle();
+            assert_eq!(alice.desk.book().notes(), ["mine"]);
+            continue;
+        }
+        let posts = bob.way.posts();
+        assert_eq!(bob.settle(), Next::Stop);
+        assert!(bob.desk.book().is_over());
+        let said = bob.why();
+        assert!(
+            said.starts_with("this device went by a false directory in this channel"),
+            "{said}"
+        );
+        assert_eq!(bob.way.posts(), posts);
+        // The next start says the same.
+        bob.start();
+        assert_eq!((bob.settle(), bob.why()), (Next::Stop, said));
+        // The same device, in another store.
+        let id = alice.id();
+        by_hand(&mut alice, |client, at| client.remove(&id, at, bob.device()).unwrap());
+        alice.settle();
+        bob.outside_again(root());
+        let_in(&mut alice, &mut bob);
+        bob.settle();
+        alice.settle();
+        assert!(follows(&bob) && bob.desk.book().is_done());
+        assert_eq!(alice.desk.book().notes(), ["mine"]);
+    }
 }
 
+/// The folder of the directory is lost, then the relay shows less, or something else.
 #[test]
-fn a_directory_that_goes_back_stops_the_writing_and_not_the_reading() {
-    let crowd = Crowd::new();
-    let [a, b] = homes(&crowd);
-    let organisation = crowd.g.organisation.0.key.fingerprint();
-    let follow = Follow::open(&root(), organisation, crowd.g.log.clone()).unwrap();
-    let (mut alice, mut bob) = (inside(&crowd.g, &a), inside(&crowd.g, &b));
-    alice.settle();
-    revoke(&crowd.g, crowd.id(CAROL).device);
-    bob.settle();
-    // The folder of the directory is lost, and the relay shows less.
-    bob.keeper = Some(Keeper::new(&b.machine, &follow, b.place.clone()));
-    hide(&alice);
-    hide(&bob);
-    alice.desk.say("yours");
-    alice.settle();
-    bob.desk.say("mine");
-    let posts = bob.way.posts();
-    for _ in 0..4 {
-        assert!(matches!(bob.settle(), Next::Wait(_)));
+fn a_channel_waits_for_the_lines_that_it_went_by() {
+    for hides in [true, false] {
+        let crowd = Crowd::new();
+        let [a, b] = homes(&crowd);
+        let organisation = crowd.g.organisation.0.key.fingerprint();
+        let follow = Follow::open(&root(), organisation, crowd.g.log.clone()).unwrap();
+        let (mut alice, mut bob) = (inside(&crowd.g, &a), inside(&crowd.g, &b));
+        alice.settle();
+        revoke(&crowd.g, crowd.id(CAROL).device);
+        bob.desk.say("before");
+        bob.settle();
+        bob.keeper = Some(Keeper::new(&b.machine, &follow, b.place.clone()));
+        if hides {
+            hide(&bob)
+        } else {
+            mislead(&bob)
+        }
+        alice.desk.say("yours");
+        alice.settle();
+        bob.desk.say("mine");
+        let posts = bob.way.posts();
+        for _ in 0..4 {
+            assert!(matches!(bob.settle(), Next::Wait(_)));
+        }
+        let words = if hides {
+            "the relay shows less of the directory"
+        } else {
+            "two directories of the organisation exist"
+        };
+        let said = bob.why();
+        assert!(said.starts_with(words), "{said}");
+        assert!(bob.desk.book().notes().is_empty());
+        assert_eq!(bob.way.posts(), posts);
+        bob.way.heal();
+        if !hides {
+            // Its owner approves the one that the channel goes by.
+            follow.change(&bob.way, tip(&alice)).unwrap();
+        }
+        bob.settle();
+        assert!(follows(&bob) && bob.desk.book().is_done());
+        assert_eq!(bob.desk.book().notes(), ["yours"]);
     }
-    let said = bob.why();
-    assert!(said.starts_with("the relay shows less of the directory"), "{said}");
-    assert_eq!(bob.desk.book().notes(), ["yours"]);
-    assert_eq!(bob.way.posts(), posts);
-    // It goes on by itself.
-    bob.way.heal();
-    bob.settle();
-    assert!(follows(&bob) && bob.desk.book().is_done());
 }
 
 /// The relay lied to Bob once, twice alike: it showed one line too many.
@@ -786,45 +831,11 @@ fn a_directory_that_went_too_far_serves_to_read_until_its_owner_decides() {
     for Point { number, digest } in [mine, right] {
         assert!(said.contains(&format!("line {}, {digest}", number.get())), "{said}");
     }
-    decide(&mut bob, Decision::Directory(right)).unwrap();
+    bob.home.follow.change(&bob.way, right).unwrap();
     bob.settle();
     assert!(follows(&bob) && bob.desk.book().is_done());
     alice.settle();
     assert_eq!(alice.desk.book().notes(), ["mine"]);
-}
-
-/// Its change may have counted for the others, and it can no longer send it again.
-#[test]
-fn a_change_that_nobody_can_place_sends_its_author_back() {
-    let crowd = Crowd::new();
-    let [a, b] = homes(&crowd);
-    let (mut alice, mut bob) = (inside(&crowd.g, &a), inside(&crowd.g, &b));
-    alice.settle();
-    bob.settle();
-    revoke(&crowd.g, crowd.id(CAROL).device);
-    let right = tip(&alice);
-    mislead(&alice);
-    hide(&bob);
-    alice.settle();
-    let (id, target) = (alice.id(), bob.device());
-    by_hand(&mut alice, |client, at| client.remove(&id, at, target).unwrap());
-    let cited = kinds(&alice).len() as u64;
-    ["one", "two"].iter().for_each(|text| bob.desk.say(*text));
-    bob.settle();
-    *alice.way.rule.borrow_mut() = Some(Box::new(move |method, path| {
-        let answer = format!(r#"{{"number":{},"time":1}}"#, cited + 1);
-        (method == "POST" && path.ends_with("/entries")).then_some((200, answer))
-    }));
-    alice.settle();
-    assert_eq!(alice.why(), "the relay gave an entry a number that had already served");
-    alice.way.heal();
-    alice.restart();
-    decide(&mut alice, Decision::Directory(right)).unwrap();
-    let posts = alice.way.posts();
-    assert!(matches!(alice.settle(), Next::Wait(_)));
-    let said = alice.why();
-    assert!(said.starts_with("a change of this device may count for the others"), "{said}");
-    assert_eq!(alice.way.posts(), posts);
 }
 
 /// One of those that a change lets in is revoked before their welcome leaves.
@@ -1328,6 +1339,10 @@ fn what_is_over_is_still_over_after_a_start() {
         let (mut alice, mut bob) = (inside(&crowd.g, &a), inside(&crowd.g, &b));
         alice.settle();
         bob.settle();
+        bob.desk.say("mine");
+        bob.way.refuse("POST", 503, "draining");
+        bob.turn();
+        bob.way.heal();
         if ends == "removed" {
             let id = alice.id();
             by_hand(&mut alice, |client, at| client.remove(&id, at, &b.machine.id).unwrap());
@@ -1337,6 +1352,9 @@ fn what_is_over_is_still_over_after_a_start() {
         }
         assert_eq!(bob.settle(), Next::Stop);
         let said = bob.why();
+        // Nobody knows what left before a revocation.
+        let is_queued = matches!(bob.desk.book().drafts[0].state, State::Queued(_));
+        assert_eq!(is_queued, ends == "revoked");
         bob.start();
         bob.way.refuse("", 401, "token_refused");
         assert_eq!(bob.settle(), Next::Stop, "{ends}");

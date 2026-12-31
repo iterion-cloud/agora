@@ -9,6 +9,7 @@ members = [
     "crates/agora-core",
     "crates/agora-desk",
     "crates/agora-kem",
+    "crates/agora-setup",
     "crates/agora-transport",
     "crates/agora-vault",
 ]

@@ -461,20 +461,25 @@ fn a_change_that_brings_a_key_that_is_not_one_counts_for_nobody() {
 fn a_change_that_repeats_a_key_of_the_tree_counts_for_nobody() {
     let mut g = Grown::new();
     let own = [more(&mut g), more(&mut g)];
-    let mut worthless = 0;
     // Her own, the two above it, and the last one, that is not in the tree.
-    for copies in 0..4 {
-        for his in 1.. {
-            let lie = Lie { his, copies: Some(copies), ..Lie::default() };
-            let Told { judged, came, lied } = lets_in(&g, own.each_ref(), &lie);
-            // A change that counts lets in the one that it names.
-            assert!(judged.is_err() || came.is_ok(), "{copies}, {his}: {came:?}");
-            worthless += usize::from(judged == Err(Error::Identity));
-            if !lied {
-                break;
+    let try_all = || {
+        let mut worthless = 0;
+        for copies in 0..4 {
+            for his in 1.. {
+                let lie = Lie { his, copies: Some(copies), ..Lie::default() };
+                let Told { judged, came, lied } = lets_in(&g, own.each_ref(), &lie);
+                // A change that counts lets in the one that it names.
+                assert!(judged.is_err() || came.is_ok(), "{copies}, {his}: {came:?}");
+                worthless += usize::from(judged == Err(Error::Identity));
+                if !lied {
+                    break;
+                }
             }
         }
-    }
-    // Alice sees nothing wrong but that.
-    assert!(worthless > 0);
+        worthless > 0
+    };
+    // Alice then sees nothing wrong but that, when the key that he shows is still in the tree, and
+    // where he puts it is not above her. Threads draw those above a leaf in any order, so this
+    // may take more than one time.
+    assert!((0..20).any(|_| try_all()));
 }

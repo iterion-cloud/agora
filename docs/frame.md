@@ -107,6 +107,10 @@ count: another client may not have read it. The directories of two keys can shar
 its digests: the group [names the key](#the-group) it was made under, and a client judges it
 with no other.
 
+**What counted by a false directory is never let go of**, nor what was written by it. The others
+passed it, and judge what follows without it. So the client that finds out goes on no more in
+this channel: a member removes its device, and [lets it in again](#asking-to-come-in).
+
 **The signature.** The key is the one [the directory](directory.md) gives to the device, at
 that position. An unknown or revoked device signs nothing.
 
@@ -149,9 +153,9 @@ and comes back as a new device. Ignoring the change would split the group in sil
 
 **Its own change.** A device neither replaces nor withdraws a change it has prepared, until
 the log has settled the epoch, or shows that this change counts for nothing. It also lets go
-of one that the relay refused for good, or that cites a directory its owner has let go of,
-once the log, read to its end since then, does not show it. One that finds in the log an entry of its own that it does not remember was
-restored from an old state: it stops sending, and comes back as a new device.
+of one that the relay refused for good, once the log, read to its end since then, does not show
+it. One that finds in the log an entry of its own that it does not remember was restored from an
+old state: it stops sending, and comes back as a new device.
 
 **A revocation** counts when the line it names revokes, by the directory's own rules. Anyone
 can post it. From then on, any member can remove the devices that this line shut out, whatever
@@ -174,6 +178,12 @@ in line see who waits, and one of them lets it in if [the policy](policy.md) all
   nothing. So does one from a device that is in the group.
 - **Members who answer at once spend a key package each.** So a client waits for a moment drawn
   at random, up to 10 seconds, and reads the log again before it takes one.
+
+**The log of a [deposit](setup.md#the-deposit) is no channel.** Its audience is `members`, and its
+first entry is a `join` whose payload starts with `{`, where the one of a frame starts with a length.
+A client posts nothing there, neither a `join` nor anything else, and shows no channel for it. Both
+signs are needed: anyone can write first in a log that is open to the organisation. **A log without
+any entry is neither yet**: wait for its first one.
 
 ## Coming in
 

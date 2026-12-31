@@ -67,9 +67,6 @@ pub enum Next {
 pub enum Decision {
     /// What the relay announced and does not show was false: believe it again.
     Forget,
-    /// The directory that goes up to this point is the right one, whatever this device or this
-    /// channel went by. Whoever was revoked only in the lines that go can read again.
-    Directory(Point),
     /// Go past the entry that stops this device, unread. It is final.
     Skip(EntryNumber),
 }
@@ -86,8 +83,6 @@ enum Halt {
     TooLarge,
     /// The relay gave an entry a number that had served.
     Misplaced,
-    /// The same of a change that can no longer be sent.
-    Astray,
     /// The relay says that the log is closed. It can still be wrong.
     Closing,
     /// It has said so for long enough, and the log is read to its end.
@@ -164,6 +159,11 @@ fn later(say: Say) -> Told {
     Told(say, true)
 }
 
+const FALSE: Two = (
+    "this device went by a false directory in this channel: it has to be removed there, and \
+     invited again",
+    "cet appareil a suivi un faux annuaire dans ce canal : il faut l'en retirer, puis le réinviter",
+);
 const LEFT: Two = (
     "a device that this one let in reads nothing: an administrator has to take it out, \
                     then it can be invited again",
@@ -200,8 +200,8 @@ enum Refused {
     Code(Code),
     /// The relay put it in the wrong place.
     Misplaced,
-    /// It was made for another directory, or for a device that is out.
-    Outdated,
+    /// It lets in a device that is out.
+    Unwelcome,
 }
 
 /// `machine` is this device, with the key that signs its entries.
@@ -322,15 +322,12 @@ impl<'a> Keeper<'a> {
             Say::Paused(why) => Standing::Paused(self.locate(&halt, why)),
             Say::Over(why) => Standing::Over(why.into()),
         };
-        let removed = matches!(
-            halt,
-            Halt::Client(
-                Error::Group(group::Error::Removed) | Error::Stopped(group::Error::Removed)
-            )
-        );
+        // The directory that revokes this device can be read before the log: nobody knows what left.
+        let gives_back = matches!(standing, Standing::Over(_))
+            && !matches!(halt, Halt::Client(Error::Group(group::Error::Revoked)));
         // What was not stored is told again by the next turn.
         let told =
-            (!removed || self.let_all_go(desk).is_ok()) && self.stand(desk, standing).is_ok();
+            (!gives_back || self.let_all_go(desk).is_ok()) && self.stand(desk, standing).is_ok();
         if ends && told { Next::Stop } else { wait }
     }
 
@@ -350,17 +347,9 @@ impl<'a> Keeper<'a> {
         decision: Decision,
     ) -> Result<(), Error> {
         self.open()?;
-        let ledger = self.follow.ledger();
-        let client = self.client.as_mut().ok_or(Error::Reopen)?;
         match decision {
-            Decision::Forget => client.forget(),
-            Decision::Directory(to) => {
-                let ledger = self.follow.change(t, to).map_err(of_follow)?;
-                client.change_directory(Snapshot::new(&ledger, to)?)
-            }
+            Decision::Forget => self.client.as_mut().ok_or(Error::Reopen)?.forget(),
             Decision::Skip(number) => {
-                // A revocation that counted here goes by another directory: no entry is to blame.
-                Snapshot::new(&ledger, client.directory()?)?;
                 // The owner may answer hours later: what stopped it may be mended.
                 let mut ledger = self.follow.read(t).map_err(of_follow)?;
                 match self.consume(t, desk, &mut ledger) {
@@ -494,7 +483,6 @@ impl<'a> Keeper<'a> {
             if now.saturating_duration_since(since) < REREAD {
                 return Err(Halt::Closing);
             }
-            self.let_all_go(desk)?;
             self.client.as_mut().ok_or(Error::Reopen)?.end()?;
             return Err(Halt::Closed);
         }
@@ -633,8 +621,8 @@ impl<'a> Keeper<'a> {
         }
         match (client.withdraw(&request), why) {
             (Err(Error::NotWaiting), _) => return Ok(()),
-            // The directory was read further since: it may leave after all.
-            (Err(Error::NotRefused), Refused::Outdated) => return Ok(()),
+            // The directory changed since: it may leave after all.
+            (Err(Error::NotRefused), Refused::Unwelcome) => return Ok(()),
             // The others may read it where this device will never see it.
             (Err(Error::NotRefused), Refused::Misplaced) => {
                 match client.abandon(&request, Dropped::Behind) {
@@ -646,7 +634,7 @@ impl<'a> Keeper<'a> {
             (done, _) => done?,
         }
         match why {
-            Refused::Outdated | Refused::Code(Code::LogClosed) => Ok(()),
+            Refused::Unwelcome | Refused::Code(Code::LogClosed) => Ok(()),
             Refused::Misplaced => Err(Halt::Misplaced),
             Refused::Code(_) => Err(Halt::TooLarge),
         }
@@ -763,11 +751,8 @@ impl<'a> Keeper<'a> {
                     self.refused = Some((request, Refused::Misplaced));
                     return Ok(true);
                 }
-                Err(Error::OtherDirectory(request)) if client.is_misplaced(&request)? => {
-                    return Err(Halt::Astray);
-                }
-                Err(Error::OtherDirectory(request) | Error::Unwelcome(request)) => {
-                    self.refused = Some((request, Refused::Outdated));
+                Err(Error::Unwelcome(request)) => {
+                    self.refused = Some((request, Refused::Unwelcome));
                     return Ok(true);
                 }
                 Err(other) => other,
@@ -791,6 +776,11 @@ impl<'a> Keeper<'a> {
                     "le relais n'a pas l'annuaire de cette organisation",
                 )))
             }
+            Halt::Client(Error::Group(group::Error::Directory(Sight::Another { .. })))
+                if self.went_astray() =>
+            {
+                now(Over(FALSE))
+            }
             Halt::Directory(follow::Error::Relay(e)) | Halt::Client(e) => of_client(e),
             Halt::Directory(follow::Error::Less) => later(Paused(LESS)),
             Halt::Directory(follow::Error::Store(_)) => later(Paused(STORE)),
@@ -810,10 +800,6 @@ impl<'a> Keeper<'a> {
                 "the relay does not take an entry of that size",
                 "le relais ne prend pas une entrée de cette taille",
             ))),
-            Halt::Astray => now(Paused((
-                "a change of this device may count for the others: it has to come back as a new one",
-                "un changement de cet appareil compte peut-être pour les autres : il doit revenir comme un nouvel appareil",
-            ))),
             Halt::Closing => now(Paused((
                 "the relay says that this channel is closed: nothing leaves",
                 "le relais dit que ce canal est fermé : rien ne part",
@@ -831,6 +817,13 @@ impl<'a> Keeper<'a> {
                 "le relais a donné à une entrée un numéro qui avait déjà servi",
             ))),
         }
+    }
+
+    /// This channel went by a directory, and its owner approved another one. The keepers share
+    /// it: the one of now decides, not the one of this turn.
+    fn went_astray(&self) -> bool {
+        let point = self.client.as_ref().and_then(|client| client.directory().ok());
+        point.is_some_and(|point| self.follow.denies(point))
     }
 
     /// What the owner has to compare: the entry that stops this device, or the two directories.
@@ -992,7 +985,6 @@ fn of_client(e: &Error) -> Told {
         | Error::Stale(_)
         | Error::Declined(..)
         | Error::Misplaced(_)
-        | Error::OtherDirectory(_)
         | Error::Unwelcome(_)
         | Error::Held
         | Error::Pending
