@@ -686,20 +686,22 @@ fn a_channel_whose_keeper_cannot_start_answers_why() {
     let state = tempfile::tempdir().unwrap();
     let page = Machine::new(&crowd, enrol(&crowd, 0, state.path()), Desks::default());
     let to = Wish::Invite(vec![page.setup.device.clone()]);
-    let log = page.run(|c| {
+    let (log, opens) = page.run(|c| {
         until("the packages", || stock(&page).last_resort);
         let asked = Instant::now();
-        let log = wait(c.make(&request(), Class::Internal)).unwrap();
+        let once = request();
+        let [log, _] = [(); 2].map(|()| wait(c.make(&once, Class::Internal)).unwrap());
         assert!(asked.elapsed() < Duration::from_secs(5), "it waits for no round");
-        wait(c.ask(&log, Wish::Open(first(&crowd.g, &log, |_| ())))).unwrap();
-        log
+        let opens = Wish::Open(first(&crowd.g, &log, |_| ()));
+        wait(c.ask(&log, opens.clone())).unwrap();
+        (log, opens)
     });
     let store = state.path().join("channels").join(log.as_str()).join("1");
     let set_mode = |mode| fs::set_permissions(&store, fs::Permissions::from_mode(mode)).unwrap();
     set_mode(0o750);
     let control = page.run(|c| {
-        let nowhere = [wait(c.ask(&log, to.clone())), wait(c.rules(&log)).map(|_| ())];
-        for done in nowhere {
+        let nowhere = [&to, &opens].map(|wish| wait(c.ask(&log, wish.clone())));
+        for done in nowhere.into_iter().chain([wait(c.rules(&log)).map(|_| ())]) {
             let Err(Undone::Stopped(why)) = done else { panic!("{done:?}") };
             assert!(why.en.starts_with("no keeper starts there: "), "{why:?}");
             bench::assert_two(&why);
