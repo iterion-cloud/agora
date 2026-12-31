@@ -141,8 +141,7 @@ impl Arrivals {
         let door = state.doors.entry(log.clone()).or_default();
         if let Some((at, by)) = &door.came_in {
             match Client::open(root, key, self.device.clone(), log.clone()) {
-                Ok(mut client) if client.position()? == *at => {
-                    client.follow(Snapshot::last(ledger)?)?;
+                Ok(client) if client.position()? == *at => {
                     return Ok(Arrival::In { client: client.into(), by: by.clone() });
                 }
                 // It went on from there, or the host has it, or this is a place for another
@@ -213,9 +212,7 @@ impl Arrivals {
                 match id.join(&p, log, ledger, &entry, at, &welcome) {
                     Ok(group) => {
                         let (p, group) = alone(p, &kept.storage, log, &group)?;
-                        let mut client = self.settle(root, key, log, at, p, group)?;
-                        // It may go further than the change that let this device in.
-                        client.follow(Snapshot::last(ledger)?)?;
+                        let client = self.settle(root, key, log, at, p, group)?;
                         if !kept.offer.last_resort {
                             state.kept.remove(i);
                         }

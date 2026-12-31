@@ -97,8 +97,12 @@ a theft, they leave the old channels: the thief can still revoke devices there.
 ## What a line that counts for nothing costs
 
 It stays in the log, since nothing there is emptied, and everyone reads it once. It uses up no
-identifier and no key, and does not change the digest. The relay limits what one account can
-add: see [`agora.relay/0`](relay.md).
+identifier and no key, and does not change the digest of the lines. The one of
+[the log](relay.md#the-digest-of-a-log), which entries cite, goes by it as by any other. The
+relay limits what one account can add: see [`agora.relay/0`](relay.md).
+
+A client posts one on purpose, `Ledger::blank`, before it lets pass an entry of a channel that
+cites [a line that is not there](client.md#a-line-that-is-not-there).
 
 ## After a restore
 

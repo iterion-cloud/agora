@@ -1,7 +1,7 @@
 //! Two people in one channel. The host has the client under test. The peer reads the
 //! real log and has no store.
 #![allow(dead_code, reason = "each test file takes its part")]
-use crate::common::{Grown, clock, kept, request};
+use crate::common::{Grown, at, clock, kept, request};
 use agora_awslc::AwsLc;
 use agora_client::{Client, Error, Provider, Read, Transport};
 use agora_contract::{
@@ -9,7 +9,7 @@ use agora_contract::{
     frame::{Detail, Envelope, Header, Point},
     ids::{DeviceId, LogId, RequestId},
     policy::{Class, Policy, Writers},
-    relay::{Appended, Chain, Code, Entry, Page, Position, Progress, Relay, Slot},
+    relay::{Append, Appended, Chain, Code, Entry, Page, Position, Progress, Relay, Slot},
 };
 use agora_core::{
     directory::{By, Ledger, Sight},
@@ -163,6 +163,20 @@ pub fn another_directory(g: &Grown, tip: &Ledger) -> Ledger {
         }
         _ = ledger.read(&line, &AwsLc);
     }
+    ledger
+}
+/// The next line of the directory, at a time that whoever prepared it knew.
+pub fn add(ledger: &mut Ledger, by: &DeviceId, line: &Append) {
+    let (number, device) = (at(ledger.position().number.get() + 1), by.clone());
+    let Append { request, kind, cites, payload } = line.clone();
+    let entry = Entry { number, time: 1_u8.into(), device, request, kind, cites, payload };
+    _ = ledger.read(&entry, &AwsLc);
+}
+/// One more line, that counts for nothing: any account can post one.
+pub fn longer(g: &Grown, ledger: &Ledger) -> Ledger {
+    let mut ledger = ledger.clone();
+    let line = ledger.blank(&AwsLc).unwrap();
+    add(&mut ledger, &g.member.id, &line);
     ledger
 }
 pub fn only_group(error: Error) -> group::Error {
