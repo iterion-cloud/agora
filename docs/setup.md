@@ -181,6 +181,7 @@ A gesture of a person takes several steps: something is signed, sent, and answer
 - **One value holds it all**, replaced whole at each change, and durable before anything is sent. After `Error::Vault`, drop the notebook and open the vault again.
 - **It holds no private key, no token and no code on paper.** It holds public keys, names, the text that was read, and signed lines, policies and configurations. A signed piece can still be sent by whoever reads it.
 - **There is a limit.** A gesture that begins has the room to end. Beyond that, `begin` and `confirm` answer `Full`, and those under way go on.
+- **It keeps neither the mark nor the lines of the directory.** Whoever gives `World` writes them, by [the rules of `post` and `follow`](#sending-a-line-of-the-directory), those of a restore included. **After a restore of the relay, forget the gestures under way**: what they signed names logs that are gone.
 - **An older copy**, from a backup, adds nothing for an agent: the directory shows its machine, and the same requests give the same home. The relay refuses a request that comes with another content. A gesture that had ended may show again: let it end, or forget it. For a channel, a device that was taken out since would be let in again: **after a backup is put back, forget the gestures of channels.**
 
 ### What the person confirms

@@ -178,7 +178,7 @@ pub trait World {
     /// The public keys of the machine of the agent of that name, the same ones each time. The
     /// token is there too, for the account that is expected. See `docs/setup.md` for the order.
     fn machine(&self, name: &Nickname) -> Result<Deposit, Next<Self::Why>>;
-    /// `enrol::follow`.
+    /// `enrol::follow`. The mark and the lines that counted are kept there, not in the notebook.
     fn directory(&self) -> Result<Ledger, Next<Self::Why>>;
     /// `enrol::post`.
     fn post(&self, line: &Append) -> Result<Ledger, Next<Self::Why>>;
@@ -382,9 +382,10 @@ fn write(gestures: &[Gesture]) -> Vec<u8> {
     serde_json::to_vec(&file).expect("a notebook is JSON")
 }
 
-/// Whatever starts has the room to end: nothing that a gesture signs is refused for its size.
+/// Whatever starts has the room to end: nothing that a gesture signs is refused for its size. Its
+/// room comes from its goal and its text alone, so it stays the same while the pages fill.
 fn fits(gestures: Vec<Gesture>) -> Result<Vec<Gesture>, Error> {
-    let room = |g: &Gesture| 3 * write(std::slice::from_ref(g)).len() + SIGNED;
+    let room = |g: &Gesture| 3 * write(&[Gesture { pages: vec![], ..g.clone() }]).len() + SIGNED;
     let room: usize = gestures.iter().map(room).sum();
     if room > ROOM { Err(Error::Full) } else { Ok(gestures) }
 }

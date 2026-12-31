@@ -802,6 +802,10 @@ fn what_begins_has_the_room_to_end() {
             assert_eq!(town.go(&mut book, id, 0), Next::Later);
         }
         assert!(book.gestures().iter().all(|g| g.steps()[5].1 == State::Asked));
+        // With the same text, a confirmation takes no more room.
+        for id in &begun {
+            town.confirm(&mut book, id, 0);
+        }
         town.mute.set(false);
         for id in &begun[1..] {
             assert_eq!(town.go(&mut book, id, 0), Next::Done);
