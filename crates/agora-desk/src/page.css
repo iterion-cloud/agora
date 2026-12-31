@@ -25,9 +25,6 @@
 }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
-/* What is brought in sight stays below the header, also when that one holds an error. */
-html { scroll-padding-top: 9rem; }
-@media (max-width: 45rem) { html { scroll-padding-top: 14.5rem; } }
 body {
   margin: 0;
   min-height: 100vh;
@@ -53,8 +50,14 @@ header {
   background: var(--raised);
   border-bottom: 1px solid var(--line);
 }
-/* What stops every agent stays in sight, unless it would take most of a small window. */
-@media (min-height: 30rem) { header { position: sticky; top: 0; z-index: 1; } }
+/* What stops every agent stays in sight, unless it would take most of a small window. What is brought
+ * in sight then stays below it, also when it holds an error. */
+@media (min-height: 30rem) {
+  header { position: sticky; top: 0; z-index: 1; }
+  html { scroll-padding-top: calc(9rem + var(--stopped, 0rem)); }
+  html:has(#stopped:not(:empty)) { --stopped: 5rem; }
+}
+@media (min-height: 30rem) and (max-width: 45rem) { html { scroll-padding-top: calc(14.5rem + var(--stopped, 0rem)); } }
 .name { font-weight: 700; }
 #link { flex: 1; color: var(--quiet); }
 /* A full disc when linked, a ring when cut off: the shape says it as well as the word. */
@@ -73,6 +76,8 @@ header {
 #link.wrong { max-height: 4.5rem; overflow: auto; color: var(--wrong); overflow-wrap: anywhere; }
 @media (max-width: 45rem) { #link.wrong { flex-basis: 100%; } }
 #link.wrong::before { border-color: var(--wrong); }
+#stopped { flex-basis: 100%; max-height: 4.5rem; overflow: auto; overflow-wrap: anywhere; }
+#stopped:empty { display: none; }
 
 button {
   min-height: 2.75rem;
@@ -124,6 +129,7 @@ input[aria-invalid="true"] { border-color: var(--wrong); }
 #tabs a { display: block; padding: 0.625rem 0; color: inherit; text-decoration: none; border-bottom: 3px solid transparent; }
 #tabs a:hover { border-color: var(--edge); }
 #tabs a[aria-current] { font-weight: 600; border-color: var(--act); }
+.alerted { color: var(--wrong); }
 #stop { border-color: var(--wrong); color: var(--wrong); }
 #note:not(:empty) { padding-inline-start: 0.75rem; border-inline-start: 3px solid var(--act); }
 
@@ -138,6 +144,7 @@ article ul { padding-inline-start: 1.25rem; }
 .sign { width: 100%; }
 .line { display: block; padding-inline-start: 1.5rem; text-indent: -1.5rem; }
 .line:first-child { font-weight: 600; margin-bottom: 0.5rem; }
+.others { border-inline-start: 2px solid var(--edge); }
 .theirs { padding: 0 0.25rem; border: 1px dashed var(--edge); border-radius: 0.25rem; overflow-wrap: anywhere; }
 .aside { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 mark { padding: 0 0.125rem; background: none; border: 1px solid var(--wrong); color: var(--wrong); font: 0.8125rem ui-monospace, monospace; }

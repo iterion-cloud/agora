@@ -5,7 +5,7 @@
 //! authenticates the 16 bytes before it, which are the seal of the previous one.
 use crate::{
     Error, Secret,
-    dir::Dir,
+    dir::{Dir, durable},
     random,
     seal::{derive, number, take},
     secret, step,
@@ -16,7 +16,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fmt,
     fs::File,
-    io::ErrorKind,
+    io::{self, ErrorKind},
     mem,
     os::unix::fs::FileExt,
     path::Path,
@@ -36,6 +36,9 @@ const KEY: usize = 128;
 const SPARE: u64 = 1 << 20;
 /// What a block can hold, its seal included. The first one holds every piece.
 const MOST: u64 = u32::MAX as u64;
+/// Too many open files, on the machine and in the program.
+const ENFILE: i32 = 23;
+const EMFILE: i32 = 24;
 /// How many times `MOST` a file can take: more than any that is not on a full disk.
 const LONGEST: u64 = 4;
 
@@ -61,12 +64,17 @@ struct State {
     most: u64,
     /// After a new file that found no room, the next one is tried beyond this length.
     patience: u64,
+    /// Or as soon as the pieces take half of this, which they took then.
+    short: u64,
 }
 /// The end of the file in place.
 struct Log {
     file: File,
     key: Secret,
     end: u64,
+    /// One byte follows the end, since the file that was opened had an end that nobody could
+    /// read. So the next opening says it again, until a block takes this place.
+    torn: bool,
     /// The number of the next block.
     next: u64,
     last: [u8; SEAL],
@@ -108,15 +116,15 @@ impl Pieces {
         pieces: &Map,
         torn: bool,
     ) -> Result<Self, Error> {
-        let log = Log::begin(&mut dir, name, &secret, pieces)?;
+        let log = Log::begin(&mut dir, name, &secret, pieces, torn)?;
         let sizes = pieces.iter().map(|(key, piece)| (key.clone(), size(key, piece))).collect();
         let name = name.into();
-        let state = State { dir, name, secret, log, sizes, most: MOST, patience: 0 };
+        let state = State { dir, name, secret, log, sizes, most: MOST, patience: 0, short: 0 };
         Ok(Self { torn, state: Mutex::new(state) })
     }
     /// Whether the file that was opened ended with something unreadable, which is gone. It is a
     /// change that was cut before `store` answered, or one or more that were altered since: nothing
-    /// tells which. The next opening does not say it again, so tell the owner.
+    /// tells which, so tell the owner. Each opening says it again, until a change is stored.
     pub fn torn(&self) -> bool {
         self.torn
     }
@@ -145,14 +153,14 @@ impl State {
     fn read(&self) -> Result<Map, Error> {
         let found = read(&self.dir.read(FORMAT, LONGEST * MOST)?, &self.name, &self.secret)?;
         // The file has to end where this program left it.
-        if found.torn || found.last != self.log.last {
+        if found.torn != self.log.torn || found.last != self.log.last {
             return Err(Error::Damaged);
         }
         Ok(found.pieces)
     }
     fn store(&mut self, changes: &[Change]) -> Result<(), Error> {
         self.dir.check()?;
-        self.dir.holds(&self.log.file, self.log.end)?;
+        self.dir.holds(&self.log.file, self.log.len())?;
         let mut sizes = self.sizes.clone();
         for (key, piece) in changes {
             match piece {
@@ -166,28 +174,32 @@ impl State {
         }
         let block = self.log.block(changes)?;
         let end = self.log.end + block.len() as u64;
-        let large = end > (2 * live + SPARE).max(self.patience);
-        if !(large && self.renew(changes, end)?) {
+        let patient = end <= self.patience && 2 * live >= self.short;
+        let large = end > 2 * live + SPARE && !patient;
+        if !(large && self.renew(changes, end, live)?) {
             self.append(&block)?;
         }
         self.sizes = sizes;
         Ok(())
     }
-    /// Write a new file with these changes. Answers false when the disk has no room for it: the
+    /// Write a new file with these changes. Answers false when the system has no room for it: the
     /// one in place can still take them, and end there.
-    fn renew(&mut self, changes: &[Change], end: u64) -> Result<bool, Error> {
-        let mut pieces = self.read()?;
-        let copies =
-            changes.iter().map(|(key, piece)| (key.clone(), piece.clone().map(Piece::new)));
-        apply(&mut pieces, copies);
-        match Log::begin(&mut self.dir, &self.name, &self.secret, &pieces) {
-            Err(Error::Io(e)) if no_room(e.kind()) && end <= LONGEST * self.most => {
-                self.patience = (2 * end).min(LONGEST * self.most);
+    fn renew(&mut self, changes: &[Change], end: u64, live: u64) -> Result<bool, Error> {
+        let log = self.read().and_then(|mut pieces| {
+            let copies = changes.iter().cloned();
+            apply(&mut pieces, copies.map(|(key, piece)| (key, piece.map(Piece::new))));
+            Log::begin(&mut self.dir, &self.name, &self.secret, &pieces, false)
+        });
+        match log {
+            Err(Error::Io(e)) if no_room(&e) && end <= LONGEST * self.most => {
+                // A rename that finds no room leaves the new file there, and its room taken.
+                self.dir.discard()?;
+                (self.patience, self.short) = ((2 * end).min(LONGEST * self.most), live);
                 Ok(false)
             }
             log => {
                 self.log = log?;
-                self.patience = 0;
+                (self.patience, self.short) = (0, 0);
                 Ok(true)
             }
         }
@@ -197,16 +209,17 @@ impl State {
         let Log { file, end, .. } = &self.log;
         if let Err(e) = step("appended", || file.write_all_at(block, *end)) {
             // The next block takes this place. Without this, a longer rest would follow it.
-            file.set_len(*end).map_err(|_| Error::Reopen)?;
+            file.set_len(self.log.len()).map_err(|_| Error::Reopen)?;
             self.dir.uncertain = false;
             return Err(e.into());
         }
         // After a refusal, the system may keep in memory what the disk does not have, and a
         // second try would answer that all is well.
-        step("stored", || file.sync_data()).map_err(|_| Error::Reopen)?;
+        durable("stored", file, true).map_err(|_| Error::Reopen)?;
         self.log.end += block.len() as u64;
         self.log.next += 1;
         self.log.last = last(block);
+        self.log.torn = false;
         self.dir.uncertain = false;
         Ok(())
     }
@@ -214,15 +227,27 @@ impl State {
 
 impl Log {
     /// Put a new file in place, with a key of its own and every piece in its first block.
-    fn begin(dir: &mut Dir, name: &str, secret: &Secret, pieces: &Map) -> Result<Self, Error> {
+    fn begin(
+        dir: &mut Dir,
+        name: &str,
+        secret: &Secret,
+        pieces: &Map,
+        torn: bool,
+    ) -> Result<Self, Error> {
         let salt: [u8; 32] = random()?;
         let key = file_key(secret, &salt, name)?;
         let mut bytes = [FORMAT, &salt].concat();
         let all = pieces.iter().map(|(key, piece)| (key.as_str(), Some(piece.as_slice())));
         seal(&mut bytes, &key, 0, &encode(all)?)?;
+        let (end, last) = (bytes.len() as u64, last(&bytes));
+        bytes.extend(torn.then_some(0));
         let file = dir.write_next(&bytes)?;
         dir.swap()?;
-        Ok(Self { file, key, end: bytes.len() as u64, next: 1, last: last(&bytes) })
+        Ok(Self { file, key, end, torn, next: 1, last })
+    }
+    /// How long the file is.
+    fn len(&self) -> u64 {
+        self.end + u64::from(self.torn)
     }
     fn block(&self, changes: &[Change]) -> Result<Vec<u8>, Error> {
         let mut bytes = self.last.to_vec();
@@ -235,15 +260,18 @@ impl Log {
 fn file_key(secret: &Secret, salt: &[u8], name: &str) -> Result<Secret, Error> {
     derive(secret, salt, &[b"agora.pieces/0 ", name.as_bytes()].concat())
 }
-fn no_room(why: ErrorKind) -> bool {
-    matches!(why, ErrorKind::StorageFull | ErrorKind::QuotaExceeded)
+/// The disk has no room for a new file, or the system has no descriptor for it.
+fn no_room(why: &io::Error) -> bool {
+    matches!(why.kind(), ErrorKind::StorageFull | ErrorKind::QuotaExceeded)
+        || matches!(why.raw_os_error(), Some(ENFILE | EMFILE))
 }
 fn last(bytes: &[u8]) -> [u8; SEAL] {
     *bytes.last_chunk().expect("a block ends with its seal")
 }
 
-/// Add a block to these bytes, which end with what comes before it in the file.
-fn seal(bytes: &mut Vec<u8>, key: &Secret, number: u64, body: &[u8]) -> Result<(), Error> {
+/// Add a block to these bytes, which end with what comes before it in the file. What it seals is
+/// wiped: the type asks for it.
+fn seal(bytes: &mut Vec<u8>, key: &Secret, number: u64, body: &Piece) -> Result<(), Error> {
     let before = bytes.len() - SEAL;
     let len = u32::try_from(body.len() + SEAL).map_err(|_| Error::TooLarge)?;
     bytes.extend(len.to_be_bytes());
@@ -286,7 +314,7 @@ fn read(file: &[u8], name: &str, secret: &Secret) -> Result<Found, Error> {
             let (nonce, sealed) = file[at + 12..at + HEAD + len].split_at(12);
             let before = &file[at - SEAL..at + 12];
             let open = AwsLc.aead_decrypt(AeadType::Aes256Gcm, &key[..], sealed, nonce, before);
-            Some((len, Zeroizing::new(open.ok()?)))
+            Some((len, Piece::new(open.ok()?)))
         });
         let Some((len, body)) = body else {
             // The first block was whole before the file took its place.
@@ -325,10 +353,10 @@ fn size(key: &str, piece: &[u8]) -> u64 {
 /// length of the piece and the piece.
 fn encode<'a>(
     changes: impl Iterator<Item = (&'a str, Option<&'a [u8]>)> + Clone,
-) -> Result<Zeroizing<Vec<u8>>, Error> {
+) -> Result<Piece, Error> {
     let room =
         changes.clone().map(|(key, piece)| size(key, piece.unwrap_or_default())).sum::<u64>();
-    let mut out = Zeroizing::new(Vec::with_capacity(room as usize));
+    let mut out = Piece::new(Vec::with_capacity(room as usize));
     for (key, piece) in changes {
         out.push(piece.is_some().into());
         out.push(u8::try_from(key.len()).map_err(|_| Error::Key)?);

@@ -204,8 +204,8 @@ impl Vault {
         vault.read()?;
         Ok(vault)
     }
-    /// After a `rekey` that answers `Reopen`, this is still the way of before, and the file
-    /// has the new one.
+    /// After a `rekey` that answers `Reopen`, this is still the way of before, and the file may
+    /// have the new one.
     pub fn way(&self) -> Way {
         self.lid.header.way
     }
@@ -231,9 +231,9 @@ impl Vault {
         Ok(found)
     }
     /// Open with this key from now on, and no longer with the one of before. The way may
-    /// stay the same. After `OldKeyKept` and `Reopen`, the new key opens it, and the old one
-    /// stays in the keyring. After any other error, the vault keeps the key it had. Keep both keys
-    /// until it has opened again: on a network, a disk can say what is not so.
+    /// stay the same. After `OldKeyKept`, the new key opens it. After `Reopen`, it is the new key
+    /// or the old one. Both times, the old one stays in the keyring. After any other error, the
+    /// vault keeps the key it had. Keep both keys until it has opened again.
     pub fn rekey(&mut self, key: Key) -> Result<(), Error> {
         let entries = self.read()?;
         let lid = install(&mut self.dir, &self.name, key, &entries, self.keyring)?;
