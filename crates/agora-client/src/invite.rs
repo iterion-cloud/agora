@@ -191,7 +191,7 @@ impl Client {
         }
         let request = append.request.clone();
         state.invitations.staged = Some(Staged { request, to: to.to_vec(), welcome, change: None });
-        self.keep(state, snapshot, append, &p, &group)
+        self.keep(state, snapshot, append, &p, group)
     }
     /// Sign the welcome of the last invitation, once `consume` settled its change, and keep
     /// it until the log shows it. Nothing when none is owed. The same one is given again.
@@ -211,7 +211,7 @@ impl Client {
         };
         let detail = Detail::Welcome { to, change };
         let append = self.sign(id, snapshot, state.settled, detail, welcome)?;
-        self.keep(state, snapshot, append, &p, &group).map(Some)
+        self.keep(state, snapshot, append, &p, group).map(Some)
     }
     /// The devices that asked to come in, that are not in, and that this directory does not
     /// revoke. A request that came before this device did is not among them.

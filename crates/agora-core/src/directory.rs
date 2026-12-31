@@ -463,4 +463,12 @@ impl Ledger {
         let request = ids::request(p).map_err(Error::Drawn)?;
         Ok(Append { request, kind: Kind::Statement, cites: self.position(), payload: line.clone() })
     }
+
+    /// A line that counts for nothing. Its request is drawn at random, and each digest goes by all
+    /// that came before: once it is there, no line that someone prepared in advance can have the
+    /// digest that they foretold.
+    pub fn blank<P: OpenMlsRand>(&self, p: &P) -> Result<Append, Error> {
+        // Too short for a list of fields, in any version of the format.
+        self.again(p, &vec![0].try_into().expect("one byte is a payload"))
+    }
 }
