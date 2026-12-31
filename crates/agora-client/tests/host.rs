@@ -18,7 +18,7 @@ use agora_core::{
     directory::{By, Ledger, Sight},
     group,
 };
-use common::Grown;
+use common::{Grown, at};
 use crowd::{AGENT, CAROL, Crowd, Judged, Member, TABLET};
 use pair::{Host, Link, Pair, add, longer, only_group, pair, revoke, turned};
 
@@ -27,6 +27,8 @@ use pair::{Host, Link, Pair, add, longer, only_group, pair, revoke, turned};
 enum Cited {
     /// It revokes the tablet. Carol has it ready, and has not posted it.
     Ready,
+    /// The same, right after the line that Bob has posted for the entry before.
+    Next,
     /// The same, right after the line that she expects from Bob.
     AfterHis,
     /// It says nothing, and she has it ready. The tablet is revoked already.
@@ -36,8 +38,8 @@ enum Cited {
     /// It is there. The relay shows another one to Bob, and his owner believes it.
     Another,
 }
-/// The tablet lets someone in right after the announcement. What Bob then says of the notes of the
-/// others, and what they say of his.
+/// The tablet lets a guest in right after the announcement. What Bob then says of the notes that he
+/// did not write, and what the two others say of his.
 struct Heard {
     bob: Vec<Read>,
     others: Vec<Judged>,
@@ -60,7 +62,22 @@ fn play(cited: Cited, asks: bool) -> Heard {
     }
     bob.read(&link);
 
-    let before = &g.ledger;
+    let mut before = g.ledger.clone();
+    if cited == Cited::Next {
+        // Nobody has this line either.
+        let last = Grown::point(&before);
+        let next = Point { number: at(last.number.get() + 1), ..last };
+        carol.post(&carol.sign_at(next, Detail::Checkpoint, vec![]));
+        bob.fetch(&link);
+        assert!(is_ahead(bob.consume()));
+        let own = bob.ledger.blank(&AwsLc).unwrap();
+        add(&mut before, his, &own);
+        bob.ledger = before.clone();
+        assert!(!is_ahead(bob.consume()));
+        let entry = bob.client().oldest().unwrap().unwrap();
+        bob.client().skip(entry.number).unwrap();
+    }
+    let before = &before;
     let with = |ledger: &Ledger, by, line| {
         let mut ledger = ledger.clone();
         add(&mut ledger, by, line);
@@ -73,7 +90,7 @@ fn play(cited: Cited, asks: bool) -> Heard {
     let blank = before.blank(&AwsLc).unwrap();
     // What the relay has, what it shows to Bob, and the directory that Carol foretells.
     let (mut right, shown, foretold) = match cited {
-        Cited::Ready => (before.clone(), before.clone(), revoked),
+        Cited::Ready | Cited::Next => (before.clone(), before.clone(), revoked),
         Cited::AfterHis => {
             (before.clone(), before.clone(), with(&with(before, his, &blank), hers, &line))
         }
@@ -84,8 +101,16 @@ fn play(cited: Cited, asks: bool) -> Heard {
     let statement = foretold.revoked(out).unwrap();
     let announced = Detail::Revocation { statement };
     carol.post(&carol.sign_at(Grown::point(&foretold), announced, vec![]));
-    let change = tablet.try_invite(crowd.id(AGENT)).unwrap().change;
-    tablet.post(&tablet.sign(Detail::Change, change));
+    let invited = tablet.try_invite(crowd.id(AGENT)).unwrap();
+    let change = tablet.post(&tablet.sign(Detail::Change, invited.change.clone()));
+    let read = tablet.chain.position().number.get();
+    for entry in g.world.page(out, &tablet.log, read).unwrap() {
+        if entry.number < change.number {
+            tablet.pass(&entry);
+        }
+    }
+    assert_eq!(tablet.settle(&change), Judged::Counts(None));
+    let mut guest = tablet.welcome(invited, &change, &g.ledger).unwrap();
 
     bob.ledger = shown;
     bob.fetch(&link);
@@ -109,7 +134,7 @@ fn play(cited: Cited, asks: bool) -> Heard {
 
     // What she kept comes now.
     match cited {
-        Cited::Ready | Cited::AfterHis => add(&mut right, hers, &line),
+        Cited::Ready | Cited::Next | Cited::AfterHis => add(&mut right, hers, &line),
         Cited::Blank => add(&mut right, hers, &blank),
         Cited::Hidden | Cited::Another => (),
     }
@@ -132,6 +157,11 @@ fn play(cited: Cited, asks: bool) -> Heard {
     }
     bob.queue(b"from Bob").unwrap();
     bob.flush(&link);
+    if !asks {
+        guest.ledger = bob.ledger.clone();
+        guest.read();
+        guest.say("from the guest");
+    }
     let mut others = vec![];
     for (one, text) in [(&mut alice, "from Alice"), (&mut carol, "from Carol")] {
         others.push(reads(one, his));
@@ -179,13 +209,16 @@ fn reads(one: &mut Member<'_>, whose: &DeviceId) -> Judged {
     note.unwrap()
 }
 
+fn note(text: &str) -> Read {
+    Read::Note(text.as_bytes().to_vec())
+}
+
 /// Nobody can post it after his: its digest would go by the request of his line, that nobody
 /// could foretell. If it is there already, he has read it.
 #[test]
 fn an_entry_let_pass_after_a_line_of_ones_own_leaves_nobody_alone() {
-    for cited in [Cited::Ready, Cited::AfterHis, Cited::Blank, Cited::Hidden] {
+    for cited in [Cited::Ready, Cited::Next, Cited::AfterHis, Cited::Blank, Cited::Hidden] {
         let Heard { bob, others, is_right } = play(cited, true);
-        let note = |text: &str| Read::Note(text.as_bytes().to_vec());
         assert_eq!(bob, [note("from Alice"), note("from Carol")], "{cited:?}");
         let his = Judged::Counts(Some("from Bob".to_owned()));
         assert_eq!(others, [his.clone(), his], "{cited:?}");
@@ -193,10 +226,11 @@ fn an_entry_let_pass_after_a_line_of_ones_own_leaves_nobody_alone() {
     }
 }
 
-/// The others count that entry. Nothing says so but their notes, and all of them do.
+/// The others count that entry. Nothing says so but their notes, and he still reads those of the
+/// guest of the tablet.
 #[test]
-fn whoever_lets_an_entry_pass_too_soon_is_alone_and_each_note_tells_it() {
-    for cited in [Cited::Ready, Cited::Blank, Cited::Hidden, Cited::Another] {
+fn whoever_lets_an_entry_pass_too_soon_is_alone_and_the_notes_of_the_others_tell_it() {
+    for cited in [Cited::Ready, Cited::Next, Cited::Blank, Cited::Hidden, Cited::Another] {
         let Heard { bob, others, is_right } = play(cited, false);
         assert!(others.iter().all(|one| matches!(one, Judged::Worthless(_))), "{others:?}");
         // He counted as many changes as the others, which differ from his, or more than they did.
@@ -205,8 +239,8 @@ fn whoever_lets_an_entry_pass_too_soon_is_alone_and_each_note_tells_it() {
             Read::Worthless(group::Error::PastEpoch) => cited != Cited::Hidden,
             _ => false,
         };
-        assert_eq!(bob.len(), 2);
-        assert!(bob.iter().all(tells), "{cited:?}: {bob:?}");
+        assert_eq!((bob.len(), &bob[0]), (3, &note("from the guest")), "{cited:?}");
+        assert!(bob[1..].iter().all(tells), "{cited:?}: {bob:?}");
         // His owner took a false directory for the right one.
         assert_eq!(is_right, cited != Cited::Another);
     }

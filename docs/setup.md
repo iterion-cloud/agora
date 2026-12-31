@@ -63,7 +63,7 @@ One file for each device, beside its vault. A program reads it first, since the 
 
 1. It checks that the relay names this log as its directory (`Moved`).
 2. It reads the directory from its first line, each part twice, and checks that it goes on from the mark: the position in this log, the number of lines that counted and their digest (`Less`, `Another`).
-3. When the line is there and counts, it answers the directory, **whoever posted the line**: after a restore, another device posts it again. **It counted, and may have been undone since**: before a screen says that someone is in, look for their device in the directory that comes with the answer. When the line counts for nothing, the answer is `Worthless`, with the reason of the reader.
+3. When the line is there and counts, it answers the directory, **whoever posted the line**: after a restore, another device posts it again. **It counted, and may have been undone since**: before a screen says that someone is in, look for their device in the directory that comes with the answer. When the line counts for nothing, the answer is `Worthless`, with the reason of the reader. A [blank line](client.md#a-line-that-is-not-there) never counts: for that one, `post` answers the directory as soon as the line is there.
 4. Otherwise it checks that the line was signed for this directory (`Elsewhere`, or `Unsettled` during a restore), sends it, and reads up to the number that the relay gave.
 
 `enrol::follow` only reads. It answers `Stranger` when the log holds something and no first line of this organisation. The holder of the key can still open theirs there: sign the first line on `Ledger::new`, and `post` it.
