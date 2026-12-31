@@ -1,6 +1,6 @@
 use super::*;
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     collections::BTreeMap,
     fs::{self, DirBuilder, File, Permissions},
     io::ErrorKind,
@@ -16,15 +16,37 @@ const GIVEN: [u8; 32] = [7; 32];
 const NAME: &str = "device-of-the-test";
 const SEED: &[u8] = b"a seed that nobody else may read";
 
-thread_local!(static STOP: Cell<Option<&'static str>> = const { Cell::new(None) });
+thread_local! {
+    static STOP: Cell<Option<&'static str>> = const { Cell::new(None) };
+    static FAIL: Cell<Option<(&'static str, i32)>> = const { Cell::new(None) };
+    static STEPS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+}
 pub fn cut(here: &str) {
     if STOP.get() == Some(here) {
         STOP.set(None);
         panic!("the test stops the program at `{here}`");
     }
 }
+/// Does it, writes it down, then stops or fails there when a test asks.
+pub fn step(here: &str, run: impl FnOnce() -> std::io::Result<()>) -> std::io::Result<()> {
+    run()?;
+    STEPS.with_borrow_mut(|steps| steps.push(here.into()));
+    cut(here);
+    match FAIL.get() {
+        Some((point, code)) if point == here => Err(std::io::Error::from_raw_os_error(code)),
+        _ => Ok(()),
+    }
+}
+/// Every step of this name is done, and answers this error of the system.
+pub fn fail(how: Option<(&'static str, i32)>) {
+    FAIL.set(how);
+}
+/// The steps since the last call.
+pub fn steps() -> Vec<String> {
+    STEPS.take()
+}
 /// Run this until it reaches the point, and drop what it held, as the end of a process does.
-fn stop_at(point: &'static str, run: impl FnOnce()) {
+pub fn stop_at(point: &'static str, run: impl FnOnce()) {
     STOP.set(Some(point));
     assert!(catch_unwind(AssertUnwindSafe(run)).is_err(), "never reached {point}");
 }
@@ -106,7 +128,7 @@ impl Keyring for Fake {
 }
 
 /// A new private directory of the build tree.
-fn root() -> PathBuf {
+pub fn root() -> PathBuf {
     let name = u128::from_be_bytes(random().unwrap());
     let root = std::env::current_exe().unwrap().with_file_name(format!("vault-{name:032x}"));
     DirBuilder::new().mode(0o700).create(&root).unwrap();
@@ -127,7 +149,7 @@ fn open(root: &Path, key: Key, keyring: &'static Fake) -> Result<Vault, Error> {
 fn seed(vault: &Vault) -> Vec<u8> {
     vault.get("seed").unwrap().unwrap().to_vec()
 }
-fn listed(root: &Path) -> Vec<String> {
+pub fn listed(root: &Path) -> Vec<String> {
     let mut names: Vec<_> = fs::read_dir(root)
         .unwrap()
         .map(|f| f.unwrap().file_name().into_string().unwrap())
@@ -488,7 +510,7 @@ fn a_key_whose_file_is_in_place_stays() {
     let [next, file] = ["vault.next", "vault"].map(|name| root.join(name));
     let renames = move || fs::rename(next, file).unwrap();
     *keyring.meanwhile.lock().unwrap() = Some(Box::new(renames));
-    assert!(matches!(vault.rekey(Key::Keyring), Err(Error::Io(_))));
+    assert!(matches!(vault.rekey(Key::Keyring), Err(Error::Reopen)));
     drop(vault);
     assert_eq!(seed(&open(&root, Key::Keyring, keyring).unwrap()), SEED);
 }
@@ -690,11 +712,11 @@ fn a_directory_put_in_its_place_is_refused() {
 #[test]
 fn only_a_file_of_a_bounded_size_is_read() {
     let (root, mut vault) = given();
-    let most = seal::MAX - fs::metadata(root.join("vault")).unwrap().len() as usize;
+    let most = seal::MAX as usize - fs::metadata(root.join("vault")).unwrap().len() as usize;
     assert!(matches!(vault.put("more", &vec![0; most]), Err(Error::TooLarge)));
-    assert!(matches!(vault.put("more", &vec![0; seal::MAX + 1]), Err(Error::TooLarge)));
+    assert!(matches!(vault.put("more", &vec![0; seal::MAX as usize + 1]), Err(Error::TooLarge)));
     vault.put("more", &vec![0; most - 12]).unwrap();
-    assert_eq!(fs::metadata(root.join("vault")).unwrap().len(), seal::MAX as u64);
+    assert_eq!(fs::metadata(root.join("vault")).unwrap().len(), seal::MAX);
     assert_eq!(seed(&vault), SEED);
     drop(vault);
     let away = root.with_extension("away");
@@ -709,7 +731,7 @@ fn only_a_file_of_a_bounded_size_is_read() {
         .and_then(|file| file.set_len(1 << 40))
         .unwrap();
     fs::set_permissions(root.join("vault"), Permissions::from_mode(0o600)).unwrap();
-    assert!(matches!(dir::read(&root), Err(Error::Format)));
+    assert!(matches!(dir::read(&root, FILE, FORMAT, MAX), Err(Error::Format)));
 }
 
 #[test]
