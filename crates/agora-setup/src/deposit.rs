@@ -75,6 +75,42 @@ impl Deposit {
         let (Self::Person { device, .. } | Self::Machine { device, .. }) = self;
         device
     }
+
+    /// `host` is the person who invites.
+    fn entered(&self, ledger: &Ledger, host: &PersonId) -> Result<Option<Entered>, Error> {
+        let last = EntryNumber::try_from(ledger.position().number.get()).ok();
+        let Some(found) = last.and_then(|last| ledger.enrolled(self.device(), last)) else {
+            return Ok(None);
+        };
+        // A line of a restore that is not over may be gone in the next one.
+        if !ledger.settled() {
+            return Err(Error::Unsettled);
+        }
+        let mut code_replaced = false;
+        let asked = match (self, &found.owner) {
+            (Self::Person { level, key, authority, recovery, .. }, Owner::Person(person)) => {
+                let person = ledger.person(person).ok_or(Error::Misnamed)?;
+                code_replaced = person.recovery != *recovery;
+                found.key == key.as_bytes()
+                    && found.authority.as_deref() == Some(authority.as_bytes())
+                    && found.level == Some(*level)
+                    && person.first_recovery == *recovery
+                    // Not one more device of someone who was there.
+                    && person.at == found.enrolled
+            }
+            (Self::Machine { key, .. }, Owner::Agent(_, person)) => {
+                found.key == key.as_bytes() && person == host
+            }
+            _ => false,
+        };
+        if !asked {
+            return Err(Error::Misnamed);
+        }
+        if found.revoked.is_some() {
+            return Err(Error::Revoked);
+        }
+        Ok(Some(Entered { owner: found.owner.clone(), code_replaced }))
+    }
 }
 
 fn digest(deposited: &Payload) -> Digest {
@@ -155,38 +191,7 @@ impl Presentation {
     /// long as it is not there. Any member can have a line written about a device whose public key
     /// they know, so only this tells that the newcomer is in.
     pub fn entered(&self, ledger: &Ledger) -> Result<Option<Entered>, Error> {
-        let deposit = Deposit::read(&self.deposit)?;
-        let last = EntryNumber::try_from(ledger.position().number.get()).ok();
-        let Some(found) = last.and_then(|last| ledger.enrolled(deposit.device(), last)) else {
-            return Ok(None);
-        };
-        let mut code_replaced = false;
-        let asked = match (&deposit, &found.owner) {
-            (Deposit::Person { level, key, authority, recovery, .. }, Owner::Person(person)) => {
-                let person = ledger.person(person).ok_or(Error::Misnamed)?;
-                code_replaced = person.recovery != *recovery;
-                found.key == key.as_bytes()
-                    && found.authority.as_deref() == Some(authority.as_bytes())
-                    && found.level == Some(*level)
-                    && person.first_recovery == *recovery
-                    // Not one more device of someone who was there.
-                    && person.at == found.enrolled
-            }
-            (Deposit::Machine { key, .. }, Owner::Agent(_, person)) => {
-                found.key == key.as_bytes() && *person == self.invitation.person
-            }
-            _ => false,
-        };
-        if !asked {
-            return Err(Error::Misnamed);
-        }
-        if found.revoked.is_some() {
-            return Err(Error::Revoked);
-        }
-        if !ledger.settled() {
-            return Err(Error::Unsettled);
-        }
-        Ok(Some(Entered { owner: found.owner.clone(), code_replaced }))
+        Deposit::read(&self.deposit)?.entered(ledger, &self.invitation.person)
     }
 }
 
@@ -234,13 +239,20 @@ impl Opened {
         &self.deposit
     }
 
-    /// What to compare aloud, with the invitation that this device kept when it sent it. Between
-    /// two people, sign nothing before they agree. `ledger` is the directory of the host.
+    /// What to compare with the screen of the newcomer, before anything is signed: aloud between
+    /// two people, from one screen to the other for a machine of one's own. `sent` is the
+    /// invitation that this device kept when it sent it, and `ledger` the directory of the host.
     pub fn call_code(&self, sent: &Invitation, ledger: &Ledger) -> Result<String, Error> {
         if sent.organisation != *ledger.organisation() {
             return Err(Error::OtherInvitation);
         }
         Ok(call_code(sent, &self.digest))
+    }
+
+    /// As `Presentation::entered`, for the screen of the host, who is this person: before it says
+    /// that the newcomer is in, and when a line is refused as `taken`.
+    pub fn entered(&self, ledger: &Ledger, host: &PersonId) -> Result<Option<Entered>, Error> {
+        self.deposit.entered(ledger, host)
     }
 
     /// The line that lets this person in, to give to `enrol::post`.
@@ -267,7 +279,8 @@ impl Opened {
         let statement = Statement::Person { person: person.clone(), own, recovery: *recovery };
         let line = Line { statement, by: vec![Signer::Organisation] };
         let by = [By::Organisation(organisation)];
-        ledger.post(&AwsLc, poster, &line, &[&day, &authority], &by).map_err(Error::unsigned)
+        let line = ledger.post(&AwsLc, poster, &line, &[&day, &authority], &by);
+        line.map_err(|why| Error::unsigned(ledger, why))
     }
 
     /// The line that lets this machine run an agent of `person`, signed by one of their devices.
@@ -289,6 +302,7 @@ impl Opened {
             key: day.fingerprint(),
         };
         let line = Line { statement, by: vec![Signer::Device(by.id.clone())] };
-        ledger.post(&AwsLc, &by.id, &line, &[&day], &[By::Device(by)]).map_err(Error::unsigned)
+        let line = ledger.post(&AwsLc, &by.id, &line, &[&day], &[By::Device(by)]);
+        line.map_err(|why| Error::unsigned(ledger, why))
     }
 }

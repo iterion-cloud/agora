@@ -26,7 +26,7 @@ That one is the recovery code of a seed of zeros. It is an example: use it for n
 | `Other` | A good code, of the other kind |
 | `Check` | A sign is wrong, or two are swapped. Nothing tells which |
 
-The check has 24 bits: one wrong code in 16 million passes. The line it signs then counts for nothing, since its key is not in the directory. **The paper of another organisation is a good code**: `Opened::enrol` answers `OtherPaper`. [The detector of secrets](core.md) knows a code when an agent writes one, whole or with a part missing, but for about one damaged code in a hundred. It also holds back two call codes one under the other. No error repeats a sign. Each one has its words in English (`Display`) and in French (`french`).
+The check has 24 bits: one wrong code in 16 million passes. The line it signs then counts for nothing, since its key is not in the directory. **The paper of another organisation is a good code**: `Opened::enrol` answers `OtherPaper`. [The detector of secrets](core.md) knows a code when an agent writes one, whole, or with a sign, a dash or a group missing. It misses about one damaged code in a hundred, and one in twenty when a dash is missing. **It does not see** the groups joined two by two, the two halves without dashes, or a group cut by a line break, and often not a code that lacks two dashes. `paper::read` takes all four. **It holds back for nothing** two call codes one under the other, and often a single one next to a word with a digit, such as a time. No error repeats a sign. Each one has its words in English (`Display`) and in French (`french`).
 
 **What you have to do**: show a code once, clear it, and have it typed or pasted again whole before anything is sent. **Compare it with the one you showed**: an older sheet is a good code too. Or make the deposit with the code that was typed again. Erase the text that the person typed. What this crate returns erases itself when dropped.
 
@@ -53,10 +53,11 @@ One file for each device, beside its vault. A program reads it first, since the 
 
 ## Sending a line of the directory
 
-`Ledger` [signs a line](core.md), and `enrol::post` sends it. Keep two things on the disk:
+`Ledger` [signs a line](core.md), and `enrol::post` sends it. Keep three things on the disk:
 
-- **The `Mark` first, then the line that was signed on that directory.** The mark says which directory this device follows, how far it has read, and which lines counted. A new device starts from `Mark::new`, with the two values of its invitation. `post` and `follow` take the mark and give the next one: write it in the place of the old one, before you sign anything on the directory that came with it. A program without it believes a relay that hides the last lines, a revocation for instance.
-- **The signed line, before the first call.** Whatever stops the program, call `post` again with the same one. Throw the line away once `post` answered with the directory, or with an error for which the table below says so.
+- **The `Mark` first, then the line that was signed on that directory.** The mark says which directory this device follows, how far it has read, and which lines counted. A new device starts from `Mark::new`, with the two values of its invitation. `post` and `follow` take the mark and give the next one: write it in the place of the old one, before you sign anything on the directory that came with it. A program without it believes a relay that hides the last lines, a revocation for instance. One program of a device writes it at a time: an older mark written last forgets what the newer one knew.
+- **The lines that counted**: `Ledger::earlier`, beside the mark, each time the directory that comes with it is `settled`. During a restore, keep those of before, and [put both aside](#after-a-restore). The relay loses them all when it is restored, and this device may be the only one that knows the last one.
+- **The signed line, before the first call.** Whatever stops the program, call `post` again with the same one. Throw the line away once `post` answered with a directory that is `settled`, or with an error for which the table below says so.
 
 `post` does this:
 
@@ -67,7 +68,34 @@ One file for each device, beside its vault. A program reads it first, since the 
 
 `enrol::follow` only reads. It answers `Stranger` when the log holds something and no first line of this organisation. The holder of the key can still open theirs there: sign the first line on `Ledger::new`, and `post` it.
 
-**After a restore**, the directory has another log. Compare the new log with a person, write it as `directory` in `setup.json`, and go on with `Mark::moved`: it keeps the lines that this device knew, and the relay has to show them all. **Only the device in charge of the restore starts from `Mark::new`**, since it posts them. The deposits are gone with the old relay: a newcomer who is not in makes a new `Presentation` and sends the new line.
+### After a restore
+
+The directory has another log, and [its lines are posted again](directory.md#after-a-restore). The deposits are gone with the old relay: a newcomer who is not in makes a new `Presentation` and sends the new line.
+
+**Every device but the one in charge** compares the new log with a person, writes it as `directory` in `setup.json`, and goes on with `Mark::moved`. That mark keeps the lines that this device knew, and the relay has to show them all. Until the checkpoint, the marks that `follow` and `post` give still remember the lines of before: a restore that fails leaves nothing in them.
+
+**A wrong line** is one that the device in charge had not kept, and that nobody gave to it. Compare `Ledger::earlier` with the list that it posts: nothing else tells. The answer of another device does not: it may have missed the restore before this one, or have been shown another directory.
+
+**The device in charge**, in this order:
+
+1. Put the old mark **and the lines that were kept** aside, once: when this starts again, take those that are aside. They serve until the checkpoint counts, and what is read meanwhile never takes their place.
+2. Look at the new log with `follow` and `Mark::new`. A restored log has no first line of this organisation: the answer is an empty directory, or `Stranger` when someone posted before you.
+   - **It is `restoring`**: this restore has begun. Go on with step 3, without the first line.
+   - **It is `settled`**: call `follow` with the old mark, `moved` to this log. When it passes, the restore is over. Otherwise stop, and keep what is aside: the relay shows an old log, or the restore lost a line that this device knew, as at the end of this section.
+3. Post the first line, then each line that was kept and is not back, in their order, with `Ledger::again` and `post`. `post` reads the whole directory for each line, so a long one takes a while.
+4. Ask the others to look, each with their own mark. `Less` means that they know a line that is missing: they give it, it joins the list on the disk, then you post it. **Take only a line of the last directory that was open**, the one that `directory` named in their `setup.json` before they changed it: any other waits for the checkpoint. `Another` tells you to look for a wrong line. If there is one, [this log is over](directory.md#after-a-restore). **If there is none, go on**: that member follows the last part of this section after the checkpoint.
+5. Before the holder signs the checkpoint, `Ledger::earlier` is the list, and `follow` with the old mark, `moved` to this log, has to pass. A holder who uses another device does the same there with its own mark.
+
+**A holder who is not in charge** signs the first line on `Ledger::new` with this log, and gives it to the device in charge, which posts it. `post` refuses it from a mark that remembers lines: `Less`.
+
+**When a device still gets `Less` or `Another` after the checkpoint**, the restore lost a line that it knew, or put the lines in another order. Calling again changes nothing. Both hold what the relay shows. Its owner compares it with a person: the number of lines and their digest. **When they differ, stop**: the relay hides a line from one of the two. If this is the directory that everyone follows now:
+
+1. Put the old mark and the lines that this device had kept aside, once.
+2. Start from `Mark::new` with this log, and `follow`. **What it shows has to be what was compared.** Write nothing of it in the place of the old ones yet.
+3. Post again, with `Ledger::again` and `post`, each line that this device had kept and that the new `Ledger::earlier` does not have. **Do it soon**: when the lost line is a revocation, the device that it took out counts again for everyone.
+4. Once each of them is there, or refused for good (`Worthless`), write the new mark and the new lines, and throw away what was aside.
+
+`Mark::new` forgets all that the device knew, so never do this before the comparison.
 
 ## Letting someone in
 
@@ -76,11 +104,13 @@ One file for each device, beside its vault. A program reads it first, since the 
 | The host | Sends the line `agora-invite:…`, **and keeps it on this device** | `Invitation::write` |
 | The newcomer | Pastes it, gets a token for their device, draws their keys, **puts them in the vault**, and sends back `agora-request:…` | `Invitation::read`, then `Presentation::new` and `send` |
 | The host | Pastes the answer, and keeps it | `Request::read`, then `Opened::read` |
-| Both | Read the call code aloud, all of it | `call_code`, on each side |
-| The host | Accepts, and keeps that they agreed | `Opened::enrol` for a person, `Opened::add_machine` for the machine of an agent, then `post` |
+| Both | Compare the call code, all of it | `call_code`, on each side |
+| The host | Accepts, and keeps that they agreed | `Opened::enrol` for a person, `Opened::add_machine` for the machine of an agent, then `post`, then `Opened::entered` |
 | The newcomer | Waits for their own line | `follow`, then `entered`, then `close` |
 
-**Between two people, nobody goes on before both agree on the call code.** The host signs nothing. The newcomer installs nothing and follows no directory: their program could be in the organisation of someone else. One person who carries both lines between their own machines does not need the call.
+**Between two people, nobody goes on before both agree on the call code.** The host signs nothing. The newcomer installs nothing and follows no directory: their program could be in the organisation of someone else.
+
+**Compare the code for every device whose line went through a messenger or a clipboard**, your own machine too: aloud between two people, from one screen to the other for a machine of your own. Someone else may have written a line in the same place, and a selection that misses the first sign of yours leaves theirs alone: it reads well, and nothing else tells whose it is. **Whoever calls this crate asks for the answer before `enrol` and `add_machine`.** An agent on the same machine as the page has no line to carry, so nothing to compare.
 
 **When the codes differ**, the newcomer closes the log of the deposit and throws away the keys, `setup.json`, the mark, the presentation and the sheet of their recovery code. The token is revoked at the server that gave it. Both start again with a new invitation, sent another way.
 
@@ -92,9 +122,11 @@ One file for each device, beside its vault. A program reads it first, since the 
 - the device was not revoked since (`Revoked`);
 - the directory is open: no restore is under way.
 
-It also says whether the recovery code was replaced since. Ask the person: "Your recovery code was replaced. Was it you?" If not, someone has their old sheet.
+It also says whether the recovery code was replaced since. No code is replaced without a new device in the name of the person. Show it, and ask: "A device came in under your name. Was it you?" If not, **the host revokes the person, and lets them in again as a new one**, with a new device, new keys and a new sheet. Revoking that device is not enough: whoever used the old sheet chose the next code, and can come back with it. `Ledger::devices` gives the devices of a person, and the machines of their agents.
 
-`Misnamed` means that the line is not the one that this presentation asked for: someone else had the device written, or the person started again with other keys. This presentation is over. Start again with a new device and new keys, and tell the host.
+**The host asks the same before a screen says that someone is in**: `Opened::entered`, with the directory that `post` gives.
+
+`Misnamed` means that the line is not the one that this presentation asked for: someone else had the device written, or the person started again with other keys. This presentation is over. Start again with a new device, new keys and a new sheet, and tell the host.
 
 **Show the address before you open the browser.** The call comes later than the sign-in, so an invitation that was changed can lead to a false page. Show the address that the invitation gives, and ask the person whether it is the server of their organisation.
 
@@ -111,7 +143,7 @@ A name, the version `0`, then the bytes in the signs of the codes, in small lett
 
 - **Neither holds a secret.** Whoever changes one on its way is heard on the call: the code covers every field of the invitation, and the digest of the deposit. The `log` of the answer is not in it: another log with the same deposit gives the same keys.
 - Line breaks, spaces, capitals, what a messenger slips in a long word, the text before the line and the quote after it do not count. Words after it do: `Damaged`.
-- **Two places that begin like the line and differ are refused: `Several`.** One of them may come from someone else. The person pastes only the line that they expect. A sentence that holds the name of the line changes nothing.
+- **Two places that begin like the line and differ are refused: `Several`.** One of them may come from someone else. The person pastes only the line that they expect. It is a help and no proof, since a line without its first sign is not counted. A sentence that holds the name of the line changes nothing, unless a digit comes right after the name.
 - `Misread` tells an empty text, the other line, another version and a damaged line apart, in English and in French.
 
 ### The deposit
@@ -147,13 +179,13 @@ The first 20 bytes of the SHA-384 of a list of fields: the text `agora.call/0`, 
 | `Relay`, `Version` | The relay speaks other versions, which are shown | Update this program, or the relay |
 | `Relay`, `WrongDevice` | The token is the one of another device | Take the token of this device |
 | `Relay`, `Protocol` or `BadPage` | What answers is no relay, or a relay with a fault | Check the address, then tell whoever runs the relay |
-| `Unsteady`, `Less` | A server of the relay is behind, or lies. After a restore, some lines are not back yet | Call again. When it lasts, tell the owner |
+| `Unsteady`, `Less` | A server of the relay is behind, or lies. After a restore, some lines are not back yet. `Less` holds the number of lines that the relay shows, and their digest | Call again. When it lasts after the checkpoint of a restore, see [there](#after-a-restore). Otherwise tell the owner |
 | `Late` | The relay took the line, and this server does not show it yet | Call again with the same line |
 | `Hidden` | The relay shows something else under the number that it gave | Keep the line, tell the owner, and compare the directory with another member |
-| `Another` | The lines that this device had read have changed. It holds the number of lines that the relay shows, and their digest | Stop. Compare these two and those of `Mark::read` with what another member has |
+| `Another` | The lines that this device had read have changed. It holds the number of lines that the relay shows, and their digest | Stop. Compare these two and those of `Mark::read` with what another member has. After a restore, see [there](#after-a-restore). **When both are equal, the lines are the same and only the log differs**, such as the time of an entry: once a member has compared them, `Mark::moved` to this same log lets the device go on. The same when a member has the lines that the relay shows now, and this device had been shown others |
 | `Moved` | The relay was restored, or the invitation names a log that someone else fills | Compare the log with a person. After a restore: `directory` in `setup.json`, `Mark::moved`, then the same call |
-| `Stranger` | No first line of this organisation is in the directory | A newcomer: the fingerprint of the invitation is wrong, ask for another one. The holder of the key: another organisation was opened here first, ask whether it is a colleague |
-| `Unsettled` | No first line yet, or a restore under way. A line that was signed before may still come back | Keep the line, and call again after the checkpoint |
+| `Stranger` | No first line of this organisation is in the directory | A newcomer: the fingerprint of the invitation is wrong, ask for another one. Or nobody has opened the directory yet after a restore: ask the holder. The holder of the key: another organisation was opened here first, ask whether it is a colleague |
+| `Unsettled` | No first line yet, or a restore under way. A line that was signed before may still come back | Keep the line, and call again after the checkpoint. **A first line or a checkpoint names its log**: signed before the restore, it never counts here. Throw it away |
 | `Elsewhere` | The line was signed before a restore, and is not in the directory that came out of it | Throw it away, and sign another, if it is still wanted |
 | `Worthless` | The line is there, and counts for nothing: the directory had changed since the signature | Throw it away, and read the reason: see below |
 | `Unsigned` | The same, seen before anything was sent | Read the reason: see below |
@@ -162,23 +194,24 @@ The first 20 bytes of the SHA-384 of a list of fields: the text `agora.call/0`, 
 | `Empty` | The log of the deposit has nothing yet | Call again |
 | `Swapped` | The deposit is not the one of the line | Accept nobody. Ask for the line again by another way |
 | `Emptied` | The relay dropped the deposit, which was too old. In the directory, it never may | The newcomer makes a new `Presentation` with the same keys, and sends the new line. For the directory, tell the owner |
-| `Misnamed` | The line about this device is not the one that was asked for | A new device, new keys, and tell the host |
-| `Revoked` | This device came in as it asked, and was revoked since | Ask the host. Coming back takes a new device and new keys |
+| `Misnamed` | The line about this device is not the one that was asked for | A new device, new keys, a new sheet, and tell the host |
+| `Revoked` | This device came in as it asked, and was revoked since | Ask the host. Coming back takes a new device, new keys and a new sheet. **The host revokes the person before they come back**: someone else may have chosen their last recovery code |
 | `Deposit`, `OtherDevice`, `Machine`, `Person` | The wrong thing was deposited or pasted | Start this step again |
 
 The reasons of `Worthless` and `Unsigned` are those of [the directory](directory.md#what-is-refused):
 
-- **`taken`**: this device, this key or this person is there already. **First look whether the device is in the directory with the keys of the deposit**: then all is done, and there is nothing to sign. Otherwise the newcomer started again on the same device, or a member took it: see `Misnamed`.
+- **`taken`**: this device, this key or this person is there already. **Ask `Opened::entered`, with the directory that `follow` gives.** An answer whose `owner` is the agent or the person that you wanted means that all is done, and that there is nothing to sign. Another agent: this machine serves that one already, so take another machine. A person under another identifier: an earlier signature let them in, so keep that identifier. `Misnamed` means that the device is there for someone else, **with the same keys**, since they are public: accept nobody, and tell the newcomer. It can also be there from an earlier try of the same person: see below. Nothing there: look for the person with `Ledger::devices`. If it finds any, this identifier has served, so draw another one and sign again. Otherwise the recovery code or a key has served already, so the newcomer needs a new sheet and new keys.
 - **`signer`**: this device may not sign this line, now or later: it was revoked, or it is `shared`, or it belongs to someone else. Another signature changes nothing. Use another device, or the recovery code.
 - **`absent`**: the person, the agent or the device was revoked since. Ask whether the line is still wanted.
 
-Three cases more:
+Four cases more:
 
 - **The host changes their mind after an answer was lost.** The line may still come, or count already. Read the directory with `follow`. If the line counts, revoke. If not, throw the line away and look again later: while it is not seen, it can still come.
-- **`taken` for a newcomer who starts again on the same device.** An identifier serves once. They take a new device identifier and new keys, the host lets them in as a new person, and revokes the old one if it is in.
+- **`taken` for a newcomer who starts again on the same device.** An identifier serves once. They take a new device identifier, new keys and a new sheet, since the recovery code has served too. The host lets them in as a new person, and revokes the old one if it is in.
 - **`send` after `close`** gives the same line, and nobody is added to the log.
+- **`close` after a restore** answers `UnknownLog`: the log is gone with the old relay, and nothing is left to close.
 
 ## Limits
 
-- **A device does not agree to the line that names it.** The format of [the directory](directory.md) asks for no signature of its own. So a member who knows its public key before it is in can take it for theirs. `entered` tells the newcomer. The host sees nothing when the relay hides that line from them: the newcomer has to tell.
+- **A device does not agree to the line that names it.** The format of [the directory](directory.md) asks for no signature of its own. So a member who knows its public key before it is in can take it for theirs. `entered` tells the newcomer. `Opened::entered` tells the host, unless the relay hides that line from them: then the newcomer has to tell.
 - A second device of a person is not let in by a deposit.

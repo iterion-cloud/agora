@@ -4,7 +4,7 @@ use crate::relay;
 use agora_awslc::AwsLc;
 use agora_client::{Error as Client, Transport};
 use agora_contract::{
-    directory::{Checkpoint, Rejected},
+    directory::Checkpoint,
     frame::Point,
     ids::{DeviceId, Digest, EntryNumber, LogId, Number},
     relay::{Append, Appended, Chain, Code, Position},
@@ -25,8 +25,9 @@ pub enum Error {
     Unsteady,
     /// The relay lost what an entry held.
     Emptied,
-    /// The relay shows less of the directory than this device has read.
-    Less,
+    /// The relay shows less of the directory than this device has read. This is what it shows:
+    /// after a restore, compare it with a person.
+    Less(Checkpoint),
     /// The relay shows another directory than the one this device has read. This is what it shows:
     /// compare it with the mark.
     Another(Checkpoint),
@@ -96,11 +97,18 @@ impl fmt::Display for Error {
                 let lines = lines.get();
                 return write!(f, "the relay shows another directory: {lines} lines, {digest}");
             }
+            Self::Less(now) => {
+                let Checkpoint { lines, digest } = now;
+                let lines = lines.get();
+                return write!(
+                    f,
+                    "the relay shows less of the directory than before: {lines} lines, {digest}"
+                );
+            }
             Self::Worthless(why) => return write!(f, "the line was sent, but {why}"),
             Self::Unsigned(why) => return write!(f, "nothing was signed: {why}"),
             Self::Unsteady => "the relay never says twice the same: try again",
             Self::Emptied => "the relay has lost a part of what it kept",
-            Self::Less => "the relay shows less of the directory than before",
             Self::Moved => "the directory of this relay is not the one that this device follows",
             Self::Elsewhere => "this line was signed for another directory, and is not in this one",
             Self::Late => "the relay took the line and does not show it yet: try again",
@@ -124,9 +132,11 @@ impl fmt::Display for Error {
 impl std::error::Error for Error {}
 
 impl Error {
-    pub(crate) fn unsigned(why: directory::Error) -> Self {
+    /// Before the first line and during a restore, the reason of the reader says nothing of the
+    /// line itself.
+    pub(crate) fn unsigned(ledger: &Ledger, why: directory::Error) -> Self {
         match why {
-            directory::Error::Line(Rejected::Early) => Self::Unsettled,
+            directory::Error::Line(_) if !ledger.settled() => Self::Unsettled,
             why => Self::Unsigned(why),
         }
     }
@@ -139,7 +149,7 @@ impl Error {
             Self::Relay(Client::Refused(why)) => {
                 matches!(why.error_code, Code::RateExceeded | Code::Draining)
             }
-            Self::Unsteady | Self::Less | Self::Late | Self::Empty | Self::Unsettled => true,
+            Self::Unsteady | Self::Less(_) | Self::Late | Self::Empty | Self::Unsettled => true,
             _ => false,
         }
     }
@@ -154,7 +164,10 @@ impl Error {
             Self::Unsigned(why) => format!("rien n'a été signé : {why}"),
             Self::Unsteady => "le relais ne dit jamais deux fois la même chose : réessaie".into(),
             Self::Emptied => "le relais a perdu une partie de ce qu'il gardait".into(),
-            Self::Less => "le relais montre moins de l'annuaire qu'avant".into(),
+            Self::Less(Checkpoint { lines, digest }) => {
+                let lines = lines.get();
+                format!("le relais montre moins de l'annuaire qu'avant : {lines} lignes, {digest}")
+            }
             Self::Another(Checkpoint { lines, digest }) => {
                 format!("le relais montre un autre annuaire : {} lignes, {digest}", lines.get())
             }
@@ -229,6 +242,13 @@ impl Mark {
         Checkpoint { lines: self.lines, digest: self.digest }
     }
 
+    /// What to keep after this reading. A restore that is not over may hold a line that the next
+    /// one leaves out: only the lines of an open directory are remembered.
+    fn after(&self, ledger: &Ledger) -> Self {
+        let now = Self::of(ledger);
+        if ledger.settled() { now } else { Self { lines: self.lines, digest: self.digest, ..now } }
+    }
+
     fn of(ledger: &Ledger) -> Self {
         let (organisation, log) = (*ledger.organisation(), ledger.log().clone());
         let Checkpoint { lines, digest } = ledger.checkpoint();
@@ -253,7 +273,7 @@ pub fn post(
         let (ledger, fate) = read(t, mark, Some((device, line)))?;
         match fate {
             Some(Ok(())) => {
-                let mark = Mark::of(&ledger);
+                let mark = mark.after(&ledger);
                 return Ok((ledger, mark));
             }
             Some(Err(why)) => return Err(Error::Worthless(why)),
@@ -287,7 +307,7 @@ pub fn follow(t: &impl Transport, device: &DeviceId, mark: &Mark) -> Result<(Led
     if ledger.position().number > Number::default() && !ledger.settled() && !ledger.restoring() {
         return Err(Error::Stranger);
     }
-    let mark = Mark::of(&ledger);
+    let mark = mark.after(&ledger);
     Ok((ledger, mark))
 }
 
@@ -341,7 +361,7 @@ fn read(
         return Err(Error::Another(ledger.checkpoint()));
     }
     if ledger.position().number < mark.position.number || digest.is_none() {
-        return Err(Error::Less);
+        return Err(Error::Less(ledger.checkpoint()));
     }
     Ok((ledger, fate))
 }

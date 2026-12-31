@@ -113,7 +113,8 @@ the holder signs a `checkpoint`.
   again after the checkpoint. The `organisation` lines and the checkpoints stay out too: they
   belong to their log.
 - **Before signing, the holder compares** the number of lines and their digest with the ones that
-  their own client remembers.
+  their own client remembers, and asks the others to look too: whoever knows a line that is missing
+  gives it. [The steps](setup.md#after-a-restore) are in another page.
 - **Until that checkpoint counts, clients let nobody in**, and the only lines of people, agents
   and devices that count are those that this device posts. A line between two earlier ones would
   change every digest after it, and an old line of a stolen device could come before the one
@@ -140,7 +141,8 @@ the holder signs a `checkpoint`.
 - A client that remembers the earlier directory compares its own digest at the same number of
   lines. It does not follow as long as it knew more lines. When the digests differ, it says so
   and does not follow either: nothing puts a wrong line right once it counts. Its owner
-  compares the new checkpoint with a person before it does, as for another key.
+  compares the new checkpoint with a person before it does, as for another key. Then the client
+  posts again the lines that it knew and that are not there.
 
 **The digest of the lines** starts at the SHA-384 of the list: the text `agora.directory/0`,
 the fingerprint of the organisation's key (48 bytes). Each line that counts gives the SHA-384
