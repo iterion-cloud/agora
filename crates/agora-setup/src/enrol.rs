@@ -9,7 +9,7 @@ use agora_contract::{
     ids::{DeviceId, Digest, EntryNumber, LogId, Number},
     relay::{Append, Appended, Chain, Code, Position},
 };
-use agora_core::directory::{self, Ledger, Sight};
+use agora_core::directory::{self, Ledger, Sight, is_blank};
 use serde::{Deserialize, Serialize};
 use std::{fmt, ops::ControlFlow};
 
@@ -256,8 +256,8 @@ impl Mark {
     }
 }
 
-/// Sends a line that was signed. Answers once the line counts: the directory, and the mark to keep
-/// in the place of the one that was given.
+/// Sends a line that was signed. Answers once the line counts, or once it is there for a blank one:
+/// the directory, and the mark to keep in the place of the one that was given.
 ///
 /// Keep `line` on the disk before the first call. Whatever stops this, call it again with the
 /// same one: it reads the directory before it sends.
@@ -272,11 +272,12 @@ pub fn post(
     for _ in 0..=REREAD {
         let (ledger, fate) = read(t, mark, Some((device, line)))?;
         match fate {
-            Some(Ok(())) => {
+            Some(Err(why)) if !is_blank(line) => return Err(Error::Worthless(why)),
+            // A blank line counts for nothing: it only has to be there.
+            Some(_) => {
                 let mark = mark.after(&ledger);
                 return Ok((ledger, mark));
             }
-            Some(Err(why)) => return Err(Error::Worthless(why)),
             None => {}
         }
         match taken {

@@ -74,6 +74,14 @@ pub enum Sight {
     Another { mine: Digest },
 }
 
+/// Too short for a list of fields, in any version of the format.
+const BLANK: [u8; 1] = [0];
+
+/// Whether `Ledger::blank` gave this line.
+pub fn is_blank(line: &Append) -> bool {
+    line.payload.as_bytes() == BLANK
+}
+
 /// Why an entry of the directory is not taken, or a line not signed.
 #[derive(Debug, PartialEq)]
 pub enum Error {
@@ -468,7 +476,6 @@ impl Ledger {
     /// that came before: once it is there, no line that someone prepared in advance can have the
     /// digest that they foretold.
     pub fn blank<P: OpenMlsRand>(&self, p: &P) -> Result<Append, Error> {
-        // Too short for a list of fields, in any version of the format.
-        self.again(p, &vec![0].try_into().expect("one byte is a payload"))
+        self.again(p, &BLANK.to_vec().try_into().expect("one byte is a payload"))
     }
 }
