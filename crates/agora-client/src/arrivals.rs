@@ -47,18 +47,25 @@ impl State {
         self.kept.push(Kept { offer, until, storage: p.save()?, published: false });
         Ok(())
     }
-    fn looked(&self) -> BTreeMap<LogId, Number> {
-        self.doors.iter().map(|(log, door)| (log.clone(), door.after)).collect()
+    fn seen(&self) -> BTreeMap<LogId, Seen> {
+        let seen = |door: &Door| Seen { after: door.after, refused: door.refused };
+        self.doors.iter().map(|(log, door)| (log.clone(), seen(door))).collect()
     }
+}
+/// What a host asks of each log, without the rest of the store.
+#[derive(Clone, Copy, Default)]
+struct Seen {
+    /// How far this device looked for a welcome.
+    after: Number,
+    refused: bool,
 }
 
 /// The store of one device, beside those of its channels.
 pub struct Arrivals {
     pub(crate) store: Store<State>,
     pub(crate) device: DeviceId,
-    /// How far this device looked for a welcome in each log.
-    looked: BTreeMap<LogId, Number>,
-    /// The store does not know all of it yet.
+    seen: BTreeMap<LogId, Seen>,
+    /// The store does not know yet how far this device looked.
     ahead: bool,
 }
 impl Arrivals {
@@ -71,31 +78,36 @@ impl Arrivals {
         if store.exists()? {
             return Err(Error::Exists);
         }
-        let mut arrivals = Self { store, device, looked: BTreeMap::new(), ahead: false };
+        let mut arrivals = Self { store, device, seen: BTreeMap::new(), ahead: false };
         arrivals.commit(&mut State::default())?;
         Ok(arrivals)
     }
     pub fn open(root: &Path, key: [u8; 32], device: DeviceId) -> Result<Self, Error> {
         let store = Self::lock(root, key, &device)?;
-        let looked = store.read()?.looked();
-        Ok(Self { store, device, looked, ahead: false })
+        let seen = store.read()?.seen();
+        Ok(Self { store, device, seen, ahead: false })
     }
     /// Every write also says how far this device looked meanwhile.
     pub(crate) fn commit(&mut self, state: &mut State) -> Result<(), Error> {
-        for (log, after) in &self.looked {
+        for (log, seen) in &self.seen {
             let door = state.doors.entry(log.clone()).or_default();
-            door.after = door.after.max(*after);
+            door.after = door.after.max(seen.after);
         }
         self.store.commit(state)?;
-        (self.looked, self.ahead) = (state.looked(), false);
+        (self.seen, self.ahead) = (state.seen(), false);
         Ok(())
     }
     /// How far this device looked for a welcome in this log: nothing there is for it any more.
     pub fn looked(&self, log: &LogId) -> Number {
-        self.looked.get(log).copied().unwrap_or_default()
+        self.seen.get(log).map(|seen| seen.after).unwrap_or_default()
+    }
+    /// Whether a welcome that named this device there was refused. It stays so until another one
+    /// lets it in: a member has to take it out of the group first.
+    pub fn refused(&self, log: &LogId) -> bool {
+        self.seen.get(log).is_some_and(|seen| seen.refused)
     }
     pub(crate) fn passed(&mut self, log: &LogId, number: Number) {
-        self.looked.insert(log.clone(), number);
+        self.seen.entry(log.clone()).or_default().after = number;
         self.ahead = true;
     }
     /// Write down how far this device looked. Without it, the next start looks there again.

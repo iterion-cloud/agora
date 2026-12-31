@@ -2,7 +2,7 @@
 //! keeper for each channel. See `docs/daemon.md`.
 
 use crate::{
-    follow::{self, Follow, Told, folder},
+    follow::{self, Ends, Follow, Told, folder},
     keeper::{Decision, Keeper, Next, Place, REREAD, identity, words},
     room::{Desk, Standing},
 };
@@ -12,18 +12,16 @@ use agora_contract::{
     ids::{DeviceId, Digest, LogId, Number},
     relay::{Audience, Log, Progress, Ready, WAIT_LOGS, Wait},
 };
-use agora_core::{
-    group,
-    keys::{Key as PublicKey, Machine, Pair, Seed},
-};
+use agora_core::keys::{Key as PublicKey, Machine, Pair, Seed};
 use agora_transport::{Https, Invalid, Token};
 use agora_vault::{Key, Vault};
 use openmls_traits::random::OpenMlsRand;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt,
-    fs::{self, File},
+    fs::{self, DirBuilder, File},
     io,
+    os::unix::fs::DirBuilderExt,
     panic::{AssertUnwindSafe, catch_unwind},
     path::{Path, PathBuf},
     sync::{
@@ -42,8 +40,8 @@ pub const TOKEN: &str = "token";
 /// The key of the store of the key packages. This module writes it.
 const ARRIVALS: &str = "arrivals";
 
-/// How often the relay is asked for its logs, and how far each one goes. That is also how late an
-/// entry is read, at most, when no wait tells of it.
+/// How often the relay is asked for its logs, and how far each one goes. That is also about how
+/// late an entry is read when no wait tells of it.
 const ROUND: Duration = Duration::from_secs(60);
 /// How long the round that follows a news waits: anyone can write in a public log, at any time.
 const CALM: Duration = Duration::from_secs(2);
@@ -56,6 +54,9 @@ const ASK: Duration = Duration::from_secs(60);
 /// How often a log is read while no wait names it yet: the one under way is not cut. How soon,
 /// too, one is read again that does not show yet all that the relay spoke of.
 const UNHEARD: Duration = Duration::from_secs(5);
+/// The members have this device in their group, and it cannot read there.
+const REFUSED: &str = "a member let this device in by a welcome that does not serve: it has to be \
+                       removed there, and invited again";
 /// How often the clocks are compared: one of them stops while the machine sleeps.
 const TICK: Duration = Duration::from_secs(10);
 const SLEPT: Duration = Duration::from_secs(30);
@@ -91,7 +92,7 @@ impl Relay for Https {
     }
 }
 
-/// Why nothing started, or why all of it stopped.
+/// Why nothing started, why all of it stopped, or what keeps this machine out for now.
 #[derive(Debug)]
 pub enum Down {
     Vault(agora_vault::Error),
@@ -99,9 +100,14 @@ pub enum Down {
     Entry(&'static str),
     Relay(Invalid),
     Directory(follow::Error),
+    /// The relay shows less of it than this device has read. The owner decides.
+    Less(Box<Ends>),
     /// The directory revoked this device.
     Revoked,
+    /// What this device keeps in front of the channels where it is not.
     Arrivals(Error),
+    /// What could not be done, and why.
+    Client(&'static str, Error),
     Io(io::Error),
 }
 impl fmt::Display for Down {
@@ -111,9 +117,15 @@ impl fmt::Display for Down {
             Self::Entry(name) => write!(f, "the vault does not hold a good `{name}`"),
             Self::Relay(why) => write!(f, "the relay cannot be used: {why}"),
             Self::Directory(why) => why.fmt(f),
+            Self::Less(ends) => write!(f, "{}. {ends}", follow::Error::Less),
             Self::Revoked => f.write_str("this device was revoked: enrol the machine again"),
-            Self::Arrivals(why) => write!(f, "the key packages of this device: {}", words(why)),
-            Self::Io(why) => write!(f, "the folder of the daemon: {why}"),
+            Self::Arrivals(Error::Authentication | Error::StorageFormat) => f.write_str(
+                "the key in the vault does not open the folder `arrivals`: this device comes in \
+                 no new channel",
+            ),
+            Self::Arrivals(why) => write!(f, "the folder `arrivals`: {}", words(why)),
+            Self::Client(what, why) => write!(f, "{what}: {}", words(why)),
+            Self::Io(why) => write!(f, "a folder or a thread that the daemon needs: {why}"),
         }
     }
 }
@@ -128,10 +140,8 @@ impl From<follow::Error> for Down {
         Self::Directory(e)
     }
 }
-impl From<Error> for Down {
-    fn from(e: Error) -> Self {
-        Self::Arrivals(e)
-    }
+fn of_welcome(why: Error) -> Down {
+    Down::Client("no welcome can be read there", why)
 }
 impl From<io::Error> for Down {
     fn from(e: io::Error) -> Self {
@@ -233,6 +243,10 @@ impl Control {
     fn stopped(&self) -> bool {
         lock(&self.shared).stopped
     }
+    /// The door answers no more: whoever asked it something hears that nobody is there.
+    fn hang_up(&self) {
+        drop(self.door.wait(Duration::ZERO));
+    }
     /// The desk has something new for this channel.
     pub fn news(&self, log: &LogId) {
         let bell = lock(&self.shared).keepers.get(log).cloned();
@@ -243,14 +257,21 @@ impl Control {
         let control = self.clone();
         move |log| control.news(log)
     }
-    /// The owner has decided. The answer comes once it is done. None comes when the daemon
-    /// stops first.
+    /// The owner has decided. The answer comes once it is done. When the daemon stops first, the
+    /// other end hangs up, and nobody knows: ask again at the next start.
     pub fn decide(&self, log: &LogId, decision: Decision) -> Receiver<Result<(), Error>> {
         let (answer, answered) = channel();
-        let bell = lock(&self.shared).keepers.get(log).cloned();
-        let asked = (log.clone(), decision, answer);
-        bell.as_deref().unwrap_or(&self.door).ring(|rung| rung.asked.push(asked));
+        self.give((log.clone(), decision, answer));
         answered
+    }
+    /// To the keeper of this channel, or to the door when there is none.
+    fn give(&self, asked: Asked) {
+        let shared = lock(&self.shared);
+        // Nobody takes it once all is stopping: whoever asked hears that at once.
+        if !shared.stopped {
+            let bell = shared.keepers.get(&asked.0).map_or(&self.door, Arc::as_ref);
+            bell.ring(|rung| rung.asked.push(asked));
+        }
     }
     /// What keeps this machine from coming in a channel, or in any when none is named. In a
     /// few words of this program.
@@ -287,6 +308,15 @@ impl Control {
     fn has(&self, log: &LogId) -> bool {
         lock(&self.shared).keepers.contains_key(log)
     }
+    /// This channel has no keeper any more. What it was told and asked is for the door.
+    fn leave(&self, log: &LogId) {
+        let bell = lock(&self.shared).keepers.remove(log);
+        let left = bell.map(|bell| std::mem::take(&mut *lock(&bell.rung))).unwrap_or_default();
+        if left.news {
+            self.door.ring(|rung| rung.news = true);
+        }
+        left.asked.into_iter().for_each(|asked| self.give(asked));
+    }
 
     /// The directory can be read, as far as that. `changed` when the owner has chosen it: its
     /// number may be lower.
@@ -299,16 +329,18 @@ impl Control {
             shared.wake(last);
         }
     }
-    /// The logs that the relay lists. It is asked every minute, so none stays unheard for longer,
-    /// whatever becomes of the waits. The door looks by itself at those without a keeper.
-    fn listed(&self, logs: &[Log]) {
+    /// The logs that the relay lists. It is asked every minute, so none stays unheard for long,
+    /// whatever becomes of the waits. The door looks by itself at those without a keeper. What
+    /// keeps the one of an `owed` channel from starting stays, even when the list lacks it.
+    fn listed(&self, logs: &[Log], owed: &BTreeMap<LogId, bool>) {
         let mut shared = lock(&self.shared);
         let shared = &mut *shared;
         let has = |one: &Log| shared.keepers.contains_key(&one.log);
         let logs: Vec<_> = logs.iter().filter(|one| !one.closed || has(one)).collect();
         let there: BTreeSet<_> = logs.iter().map(|one| &one.log).collect();
         shared.logs.retain(|log, _| there.contains(log));
-        shared.troubles.retain(|log, _| log.as_ref().is_none_or(|log| there.contains(log)));
+        let stays = |log: &LogId| there.contains(log) || owed.contains_key(log);
+        shared.troubles.retain(|log, _| log.as_ref().is_none_or(stays));
         for one in logs {
             let known = shared.logs.entry(one.log.clone()).or_default();
             known.listed = one.audience == Audience::Members;
@@ -372,19 +404,21 @@ impl Control {
             known.goes.set(Number::default());
         }
     }
-    /// How long a keeper leaves its log alone, once it has read as far as `last`. `late` counts
-    /// how many times in a row the relay did not show all that it spoke of.
-    fn patience(&self, log: &LogId, last: Number, late: &mut u32) -> Duration {
+    /// How long a keeper that asks for `wait` leaves its log alone, once it has read as far as
+    /// `last`. `late` counts how many times in a row the relay did not show all that it spoke of.
+    fn rest(&self, log: &LogId, wait: Duration, last: Option<Number>, late: &mut u32) -> Duration {
+        // Something stops it, and it chose how long to leave that alone.
+        let Some(last) = last else { return wait };
         let shared = lock(&self.shared);
         // No wait names it, and the list does not either.
-        let Some(known) = shared.logs.get(log) else { return UNHEARD };
+        let Some(known) = shared.logs.get(log) else { return wait.min(UNHEARD) };
         known.goes.hear(last);
         *late = if known.goes.last() > last { late.saturating_add(1) } else { 0 };
-        match *late {
+        wait.min(match *late {
             0 if shared.heard.contains(log) => REREAD,
             0 => UNHEARD,
             times => again(times),
-        }
+        })
     }
 }
 
@@ -400,7 +434,10 @@ pub fn up<T: Relay>(
     control: &Arc<Control>,
 ) -> Result<(), Down> {
     let Setup { state, device, organisation, directory } = setup;
-    folder(state)?;
+    // Whatever keeps it from starting, whoever asks something hears that nobody is there.
+    let _ends = Stops(control);
+    // Its caller chose where it is. What it holds is closed to others.
+    DirBuilder::new().recursive(true).mode(0o700).create(state)?;
     let vault = Vault::open(&state.join("vault"), &vault_name(device), key)?;
     let held = |name| vault.get(name)?.ok_or(Down::Entry(name));
     let seed = Seed::from_bytes(&held(SEED)?).map_err(|_| Down::Entry(SEED))?;
@@ -411,24 +448,23 @@ pub fn up<T: Relay>(
     let token = std::str::from_utf8(&token).map_err(|_| Down::Entry(TOKEN))?;
     let token = Token::new(token.to_owned()).map_err(|_| Down::Entry(TOKEN))?;
     let relay = Arc::new(connect(&token).map_err(Down::Relay)?);
-    let follow = Follow::open(&state.join("directory"), *organisation, directory.clone())?;
+    let directories = state.join("directory");
+    folder(&directories)?;
+    let follow = Follow::open(&directories, *organisation, directory.clone())?;
 
-    let mut stores = Stores { state, name: vault_name(device), key, vault: Some(vault) };
-    let arrivals = Some(stores.arrivals(device)?);
+    let stores = Stores { state, name: vault_name(device), key, vault: Some(vault) };
+    let way = Way { relay: &*relay, control };
     thread::scope(|scope| {
         // Whatever ends this thread, a panic too, ends the others: the scope waits for them.
         let _stops = Stops(control);
-        let (way, shared) = (relay.clone(), control.clone());
-        let (relay, machine, follow) = (&*relay, &machine, &follow);
-        let (running, next) = (BTreeMap::new(), BTreeMap::new());
-        let (done, late) = (None, Late::default());
-        let ways = Ways { relay, machine, follow, desk, control };
-        let mut door = Door { scope, ways, stores, arrivals, running, next, done, late };
-        door.begin()?;
+        let (relay, shared) = (relay.clone(), control.clone());
         // It holds nothing but the way to the relay, and a wait cannot be cut: nobody waits for
         // this one.
-        thread::Builder::new().spawn(move || listen(&*way, &shared))?;
-        door.run()
+        thread::Builder::new().spawn(move || listen(&*relay, &shared))?;
+        let ways = Ways { relay: &way, machine: &machine, follow: &follow, desk, control };
+        let (running, owed, next) = (BTreeMap::new(), BTreeMap::new(), BTreeMap::new());
+        let (arrivals, done, late) = (None, None, Late::default());
+        Door { scope, ways, stores, arrivals, running, owed, next, done, late }.run()
     })
 }
 
@@ -436,10 +472,13 @@ struct Stops<'a>(&'a Control);
 impl Drop for Stops<'_> {
     fn drop(&mut self) {
         self.0.stop();
+        self.0.hang_up();
     }
 }
 
 fn listen(relay: &impl Relay, control: &Control) {
+    // Until the door knows what to name.
+    control.listener.wait(ROUND);
     while !control.stopped() {
         let after = control.names();
         let quiet = if after.is_empty() {
@@ -493,10 +532,11 @@ impl Stores<'_> {
         let (key, root) = (self.key(ARRIVALS)?, self.state.join("arrivals"));
         folder(&root)?;
         // A store that is there is never made again, whatever its opening says.
-        Ok(match Arrivals::create(&root, key, device.clone()) {
-            Err(Error::Exists) => Arrivals::open(&root, key, device.clone())?,
-            made => made?,
-        })
+        match Arrivals::create(&root, key, device.clone()) {
+            Err(Error::Exists) => Arrivals::open(&root, key, device.clone()),
+            made => made,
+        }
+        .map_err(Down::Arrivals)
     }
     fn channels(&self) -> PathBuf {
         self.state.join("channels")
@@ -517,6 +557,7 @@ impl Stores<'_> {
     /// `nth` counts them.
     fn place(&mut self, log: &LogId, nth: u64, root: PathBuf) -> Result<Place, Down> {
         let key = self.key(&format!("channel {log} {nth}"))?;
+        folder(&self.channel(log))?;
         folder(&root)?;
         Ok(Place { log: log.clone(), root, key })
     }
@@ -541,9 +582,29 @@ impl Stores<'_> {
     }
 }
 
+/// The way to the relay, closed once all is stopping: a turn ends at its next request, however
+/// much the relay still has to show.
+struct Way<'e, T> {
+    relay: &'e T,
+    control: &'e Control,
+}
+impl<T: Transport> Transport for Way<'_, T> {
+    fn request(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<&[u8]>,
+    ) -> Result<(u16, Vec<u8>), Error> {
+        if self.control.stopped() {
+            return Err(Error::Transport);
+        }
+        self.relay.request(method, path, body)
+    }
+}
+
 /// What every keeper is given.
 struct Ways<'e, T> {
-    relay: &'e T,
+    relay: &'e Way<'e, T>,
     machine: &'e Machine,
     follow: &'e Follow,
     desk: &'e dyn Desk,
@@ -561,9 +622,11 @@ struct Door<'s, 'e, T> {
     scope: &'s Scope<'s, 'e>,
     ways: Ways<'e, T>,
     stores: Stores<'e>,
-    /// Nothing once it has to be opened again.
+    /// Nothing before it is needed, and once it has to be opened again. The keepers do without.
     arrivals: Option<Arrivals>,
     running: BTreeMap<LogId, ScopedJoinHandle<'s, ()>>,
+    /// The channels whose keeper has to start, and whether it failed before.
+    owed: BTreeMap<LogId, bool>,
     /// Which store of a channel the next arrival makes.
     next: BTreeMap<LogId, u64>,
     /// When the work of the day was done, in seconds since 1970: a clock that goes on while the
@@ -571,25 +634,35 @@ struct Door<'s, 'e, T> {
     done: Option<u64>,
     late: Late,
 }
-/// The logs that the last round left before their end, and where: a server may lag behind the one
-/// that gave the list, or the relay never says the same thing twice.
+/// The logs that the last round left before their end, and where: something stopped it there, or a
+/// server lags behind the one that gave the list.
 #[derive(Default)]
 struct Late {
     logs: BTreeMap<LogId, Number>,
     /// How many rounds in a row left the same ones at the same places.
     times: u32,
 }
-impl<T: Relay> Door<'_, '_, T> {
-    /// What is known already: the first wait names it.
+impl<'s, T: Relay> Door<'s, '_, T> {
+    /// What is known already.
     fn begin(&mut self) -> Result<(), Down> {
         self.ways.control.directory(self.ways.follow, false);
         for (log, nth) in self.stores.known()? {
             self.next.insert(log.clone(), nth + 1);
-            self.start(&log, Duration::ZERO)?;
+            self.owed.insert(log, false);
         }
+        self.start_owed();
+        self.ways.control.listener.ring(|rung| rung.news = true);
         Ok(())
     }
+    /// One that cannot start keeps nobody else from it.
+    fn start_owed(&mut self) {
+        for (log, failed) in self.owed.clone() {
+            let why = self.start(&log, failed).err();
+            self.ways.control.trouble(Some(&log), why);
+        }
+    }
     fn run(mut self) -> Result<(), Down> {
+        self.begin()?;
         let control = self.ways.control;
         let (mut last, mut clocks) = (Instant::now(), Clocks::now());
         let mut next = last;
@@ -617,8 +690,18 @@ impl<T: Relay> Door<'_, '_, T> {
                 _ = answer.send(self.decide(&log, decision));
             }
         }
-        // The next start looks from there.
-        Ok(self.arrivals()?.keep()?)
+        // First: a keeper may wait for whoever asked.
+        control.hang_up();
+        for (_, keeper) in std::mem::take(&mut self.running) {
+            // A panic that comes with the stop takes nothing from the others.
+            _ = keeper.join();
+        }
+        self.keep()
+    }
+    /// The next start looks from there.
+    fn keep(&mut self) -> Result<(), Down> {
+        let kept = self.arrivals.as_mut().map_or(Ok(()), Arrivals::keep);
+        self.settle(kept).map_err(Down::Arrivals)
     }
 
     fn arrivals(&mut self) -> Result<&mut Arrivals, Down> {
@@ -628,11 +711,11 @@ impl<T: Relay> Door<'_, '_, T> {
         self.arrivals.as_mut().ok_or(Down::Arrivals(Error::Reopen))
     }
     /// Its last change may not be durable: only another opening tells.
-    fn settle<R>(&mut self, done: Result<R, Error>) -> Result<R, Down> {
+    fn settle<R>(&mut self, done: Result<R, Error>) -> Result<R, Error> {
         if let Err(Error::Reopen) = done {
             self.arrivals = None;
         }
-        Ok(done?)
+        done
     }
 
     /// For a channel without a keeper: only a welcome can be waiting there.
@@ -653,18 +736,15 @@ impl<T: Relay> Door<'_, '_, T> {
     }
 
     fn round(&mut self) -> Result<(), Down> {
-        let Ways { relay, machine, follow, desk, control } = self.ways;
+        let Ways { relay, machine, follow, control, .. } = self.ways;
         let ended = self.running.keys().filter(|log| !control.has(log));
         let ended: Vec<_> = ended.cloned().collect();
         for log in ended {
-            let ended = self.running.remove(&log).map(ScopedJoinHandle::join);
-            if let Some(Err(_)) = ended {
-                // Its store is as its last transaction left it. It rests, or wakes with news.
-                self.start(&log, ROUND)?;
-                let why = "the keeper of this channel failed, and starts again".to_owned();
-                desk.stands(&log, Standing::Paused(why))?;
+            if let Some(Err(_)) = self.running.remove(&log).map(ScopedJoinHandle::join) {
+                self.owed.insert(log, true);
             }
         }
+        self.start_owed();
         // What one part of the work meets does not hold the others.
         let directory = follow.read(relay);
         if let Ok(ledger) = &directory {
@@ -673,10 +753,18 @@ impl<T: Relay> Door<'_, '_, T> {
                 return Err(Down::Revoked);
             }
         }
-        let daily = self.daily();
-        let logs = logs(relay, &machine.id).map_err(Down::from);
-        let looked = logs.and_then(|logs| self.look(logs));
-        directory?;
+        let (last, daily) = (self.done, self.daily());
+        let logs = logs(relay, &machine.id);
+        let logs = logs.map_err(|why| Down::Client("the relay does not list its channels", why));
+        let mut looked = logs.and_then(|logs| self.look(logs));
+        if self.done != last {
+            // A crash leaves the next start one day to look at again, at most.
+            looked = looked.and_then(|()| self.keep());
+        }
+        directory.map_err(|why| match why {
+            follow::Error::Less => Down::Less(follow.ends().into()),
+            why => why.into(),
+        })?;
         daily.and(looked)
     }
 
@@ -688,28 +776,41 @@ impl<T: Relay> Door<'_, '_, T> {
             return Ok(());
         }
         let done = self.arrivals()?.publish(relay, &identity(machine), now);
-        self.settle(done)?;
+        let refused = |why| Down::Client("others cannot take a key package of this device", why);
+        self.settle(done).map_err(refused)?;
         self.done = Some(now);
         Ok(())
     }
 
     /// Look for a welcome in each of these logs where no keeper is.
     fn look(&mut self, logs: Vec<Log>) -> Result<(), Down> {
-        let control = self.ways.control;
-        control.listed(&logs);
+        let Ways { follow, control, .. } = self.ways;
+        control.listed(&logs, &self.owed);
         let mut late = BTreeMap::new();
+        if follow.goes_on() {
+            // No list has the directory.
+            let ledger = follow.ledger();
+            late.insert(ledger.log().clone(), ledger.position().number);
+        }
         for one in logs {
+            let has = self.running.contains_key(&one.log) || self.owed.contains_key(&one.log);
             // Nobody is let in one that is closed.
-            if self.running.contains_key(&one.log) || one.closed || control.stopped() {
+            if has || one.closed || control.stopped() {
                 continue;
             }
-            let waits = self.stores.waits(&one.log, self.nth(&one.log));
+            let (waits, mut why) = (self.stores.waits(&one.log, self.nth(&one.log)), None);
             if waits || self.arrivals()?.looked(&one.log) < one.last {
                 let found = self.knock(&one.log);
-                let why = found.unwrap_or_else(|why| Some(why.to_string()));
-                control.trouble(Some(&one.log), why);
+                why = found.unwrap_or_else(|why| Some(why.to_string()));
             }
-            let looked = self.arrivals()?.looked(&one.log);
+            // The relay may have dropped the welcome of an arrival that a crash cut.
+            let waits = self.stores.waits(&one.log, self.nth(&one.log));
+            let arrivals = self.arrivals()?;
+            if waits || arrivals.refused(&one.log) {
+                why.get_or_insert_with(|| REFUSED.to_owned());
+            }
+            let looked = arrivals.looked(&one.log);
+            control.trouble(Some(&one.log), why);
             control.went(&one.log, looked);
             if looked < one.last && !control.has(&one.log) {
                 late.insert(one.log, looked);
@@ -734,31 +835,27 @@ impl<T: Relay> Door<'_, '_, T> {
     /// Look for a welcome in this log, to its end. It answers what keeps this device out.
     fn knock(&mut self, log: &LogId) -> Result<Option<String>, Down> {
         let Ways { relay, follow, control, .. } = self.ways;
-        let mut why = None;
         while !control.stopped() {
             let before = self.arrivals()?.looked(log);
             // A crash may have left the store of an arrival there: it goes on first.
             let mut next = Look::Welcome;
             if !self.stores.waits(log, self.nth(log)) {
                 let found = self.arrivals()?.look(relay, &follow.ledger(), log);
-                next = self.settle(found)?;
+                next = self.settle(found).map_err(of_welcome)?;
             }
             let progress = match next {
                 Look::Nothing(progress) => progress,
                 Look::Welcome => match self.come_in(log)? {
-                    None | Some(Arrival::In { .. }) => return Ok(None),
+                    // It has its keeper, or hears why not yet.
+                    None | Some(Arrival::In { .. }) => {
+                        return Ok(self.start(log, false).err());
+                    }
                     Some(Arrival::Waits(progress)) => progress,
+                    Some(Arrival::Refused { .. }) => continue,
                     Some(Arrival::Unjudged { number, .. }) => {
                         let n = number.get();
                         let text = format!("this device cannot judge the welcome of the entry {n}");
                         return Ok(Some(text));
-                    }
-                    Some(Arrival::Refused { why: group::Error::Revoked, .. }) => continue,
-                    Some(Arrival::Refused { .. }) => {
-                        let text = "a member let this device in by a welcome that does not open: \
-                                    it has to be removed there, and invited again";
-                        why = Some(text.to_owned());
-                        continue;
                     }
                 },
             };
@@ -768,11 +865,11 @@ impl<T: Relay> Door<'_, '_, T> {
                 break;
             }
         }
-        Ok(why)
+        Ok(None)
     }
 
-    /// Come in by the welcome that is next in this log. Nothing once it is done: the channel has
-    /// its keeper.
+    /// Come in by the welcome that is next in this log. Nothing once it is done: a keeper has to
+    /// start there.
     fn come_in(&mut self, log: &LogId) -> Result<Option<Arrival>, Down> {
         let Ways { relay, machine, follow, .. } = self.ways;
         // Read now, since the author of the welcome may have been revoked before it. Nobody comes
@@ -783,45 +880,68 @@ impl<T: Relay> Door<'_, '_, T> {
             let place = self.stores.place(log, nth, self.stores.waiting(log, nth))?;
             let (id, arrivals) = (identity(machine), self.arrivals()?);
             let found = arrivals.enter(relay, &id, &ledger, log, &place.root, place.key);
-            let is_there = self.stores.waits(log, nth);
             match found {
-                // It does not open, or another welcome made it.
-                Err(Error::Exists | Error::Authentication | Error::StorageFormat) if is_there => {
+                // The one that waits there does not open, or another welcome made it: it is left.
+                Err(Error::Exists | Error::Authentication | Error::StorageFormat)
+                    if self.stores.waits(log, nth) =>
+                {
                     self.next.insert(log.clone(), nth + 1);
-                    continue;
                 }
                 Ok(Arrival::In { client, .. }) => {
                     drop(client);
                     fs::rename(place.root, self.stores.channel(log).join(nth.to_string()))?;
                     self.next.insert(log.clone(), nth + 1);
-                    self.start(log, Duration::ZERO)?;
                     return Ok(None);
                 }
-                // The welcome that made it lets nobody in any more.
-                Ok(Arrival::Refused { .. } | Arrival::Waits(_)) if is_there => {
-                    self.next.insert(log.clone(), nth + 1);
-                }
-                _ => (),
+                found => return self.settle(found).map(Some).map_err(of_welcome),
             }
-            return self.settle(found).map(Some);
         }
     }
 
-    /// The last store of this channel.
-    fn start(&mut self, log: &LogId, rest: Duration) -> Result<(), Down> {
+    /// Start the keeper of this channel, with its last store. When that fails, it says why, and
+    /// the next round tries again. The one before `failed`: this one rests, or wakes with news.
+    fn start(&mut self, log: &LogId, failed: bool) -> Result<(), String> {
+        self.owed.insert(log.clone(), failed);
+        // First: from here on, what is new is for this one.
+        let bell = self.ways.control.keeper(log);
+        match self.spawn(log, failed, bell) {
+            Ok(keeper) => {
+                self.running.insert(log.clone(), keeper);
+                self.owed.remove(log);
+                Ok(())
+            }
+            Err(why) => {
+                self.ways.control.leave(log);
+                Err(why)
+            }
+        }
+    }
+    fn spawn(
+        &mut self,
+        log: &LogId,
+        failed: bool,
+        bell: Arc<Bell>,
+    ) -> Result<ScopedJoinHandle<'s, ()>, String> {
+        let ways = self.ways;
+        if failed {
+            // First, so that the last word is the one of the new keeper. What the last
+            // transaction left in the store is whole.
+            let why = "the keeper of this channel failed, and starts again".to_owned();
+            let told = ways.desk.stands(log, Standing::Paused(why));
+            told.map_err(|why| format!("its owner cannot be told that its keeper failed: {why}"))?;
+        }
+        let place = self.last_place(log).map_err(|why| format!("no keeper starts there: {why}"))?;
+        let rest = if failed { ROUND } else { Duration::ZERO };
+        let keeper = Keeper::new(ways.machine, ways.follow, place);
+        let run = move || keep(ways, &bell, keeper, rest);
+        let spawned = thread::Builder::new().spawn_scoped(self.scope, run);
+        spawned.map_err(|why| format!("the system gives no thread to its keeper: {why}"))
+    }
+    fn last_place(&mut self, log: &LogId) -> Result<Place, Down> {
         let (nth, channel) = (self.nth(log) - 1, self.stores.channel(log));
         // Its name may come from a rename that was never made durable.
         File::open(&channel)?.sync_all()?;
-        let place = self.stores.place(log, nth, channel.join(nth.to_string()))?;
-        self.keep(place, rest);
-        Ok(())
-    }
-    fn keep(&mut self, place: Place, rest: Duration) {
-        let (ways, log) = (self.ways, place.log.clone());
-        let bell = ways.control.keeper(&log);
-        let keeper = Keeper::new(ways.machine, ways.follow, place);
-        let handle = self.scope.spawn(move || keep(ways, &bell, keeper, rest));
-        self.running.insert(log, handle);
+        self.stores.place(log, nth, channel.join(nth.to_string()))
     }
 }
 
@@ -829,7 +949,7 @@ impl<T: Relay> Door<'_, '_, T> {
 struct Leaves<'a>(&'a Control, LogId);
 impl Drop for Leaves<'_> {
     fn drop(&mut self) {
-        lock(&self.0.shared).keepers.remove(&self.1);
+        self.0.leave(&self.1);
         self.0.door.ring(|rung| rung.news = true);
     }
 }
@@ -862,11 +982,7 @@ fn keep<T: Relay>(ways: Ways<'_, T>, bell: &Bell, mut keeper: Keeper<'_>, rest: 
         }
         let wait = match keeper.turn(ways.relay, ways.desk, Instant::now()) {
             Next::Again => Duration::ZERO,
-            Next::Wait(wait) => match keeper.followed() {
-                Some(last) => wait.min(ways.control.patience(keeper.log(), last, &mut late)),
-                // It chose how long to leave alone what stops it.
-                None => wait,
-            },
+            Next::Wait(wait) => ways.control.rest(keeper.log(), wait, keeper.followed(), &mut late),
             Next::Stop => return,
         };
         next = Instant::now() + wait;
@@ -904,7 +1020,10 @@ fn lags(wall: Duration, steady: Duration) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering::Relaxed},
+        mpsc::TryRecvError,
+    };
 
     fn log(n: usize) -> LogId {
         LogId::try_from(format!("{n:032x}")).unwrap()
@@ -943,7 +1062,8 @@ mod tests {
         // A public channel too can be one of those that it follows.
         (300..500).for_each(|n| _ = control.keeper(&log(n)));
         let followed = (300..500).map(|n| listed(n, 1, Audience::Organisation));
-        control.listed(&public.chain(invited).chain(followed).collect::<Vec<_>>());
+        let list: Vec<_> = public.chain(invited).chain(followed).collect();
+        control.listed(&list, &BTreeMap::new());
         let names = control.names();
         let count =
             |range: std::ops::Range<usize>| range.filter(|n| names.contains_key(&log(*n))).count();
@@ -953,10 +1073,10 @@ mod tests {
 
     #[test]
     fn a_log_that_cannot_be_read_leaves_the_waits_until_the_relay_lists_it() {
-        let (control, _) = control(0);
+        let ((control, _), none) = (control(0), BTreeMap::new());
         let bell = control.keeper(&log(1));
         let list = [1, 2, 3].map(|n| listed(n, 4, Audience::Members));
-        control.listed(&list);
+        control.listed(&list, &none);
         // The door asked for that list: only the keeper has to hear of it.
         assert!(is_rung(&bell) && !is_rung(&control.door));
         control.names();
@@ -967,18 +1087,21 @@ mod tests {
         assert!(!is_rung(&control.door));
         let at = |all: &[(usize, u8)]| ready(all).logs;
         assert_eq!(control.names(), at(&[(0, 0), (2, 5)]));
-        control.listed(&list);
+        control.listed(&list, &none);
         assert!(is_rung(&bell));
         // A server that lags takes nothing back.
         assert_eq!(control.names(), at(&[(0, 0), (1, 4), (2, 5), (3, 4)]));
         control.heard(ready(&[(1, 3), (2, 4)]));
         assert!(!is_rung(&bell) && !is_rung(&control.door));
         assert_eq!(control.names(), at(&[(0, 0), (1, 4), (2, 5), (3, 4)]));
-        // One that is closed, or no longer there, keeps nobody out.
+        // One that is closed, or no longer there, keeps nobody out, but for a channel that this
+        // device is in.
         let trouble = |n| control.trouble(Some(&log(n)), Some("trouble".to_owned()));
-        [1, 2, 3].into_iter().for_each(trouble);
-        control.listed(&[list[0].clone(), Log { closed: true, ..list[1].clone() }]);
-        assert_eq!(control.troubles().into_keys().collect::<Vec<_>>(), [Some(log(1))]);
+        (1..=4).for_each(trouble);
+        let list = [list[0].clone(), Log { closed: true, ..list[1].clone() }];
+        control.listed(&list, &BTreeMap::from([(log(4), true)]));
+        let troubles: Vec<_> = control.troubles().into_keys().collect();
+        assert_eq!(troubles, [Some(log(1)), Some(log(4))]);
         assert_eq!(control.names(), at(&[(0, 0), (1, 4)]));
         control.stop();
         assert!(bell.wait(REREAD).stop && control.keeper(&log(2)).wait(REREAD).stop);
@@ -1007,7 +1130,7 @@ mod tests {
     fn a_log_is_read_again_until_it_shows_what_was_announced() {
         let ((control, _), mut late) = (control(0), 0);
         control.keeper(&log(1));
-        let mut rest = |last: u8| control.patience(&log(1), last.into(), &mut late);
+        let mut rest = |last: u8| control.rest(&log(1), REREAD, Some(last.into()), &mut late);
         // No wait names it yet.
         assert_eq!(rest(1), UNHEARD);
         control.names();
@@ -1019,6 +1142,11 @@ mod tests {
         assert_eq!(control.names()[&log(1)], 4u8.into());
         control.forget(&log(1));
         assert_eq!(rest(2), REREAD);
+        // What stops a keeper is left alone longer each time, whatever names its log.
+        for wait in [1, 2, 4, 300].map(Duration::from_secs) {
+            assert_eq!(control.rest(&log(9), wait, None, &mut late), wait);
+        }
+        assert_eq!(control.rest(&log(9), REREAD, Some(1u8.into()), &mut late), UNHEARD);
     }
 
     #[test]
@@ -1030,8 +1158,27 @@ mod tests {
         assert_eq!([deaf(DEAF / 2), deaf(DEAF * 2)], [false, true]);
         lock(&control.shared).answered = None;
         control.heard(ready(&[]));
-        control.names();
         assert_eq!([deaf(DEAF / 2), deaf(DEAF * 2)], [false, true]);
+    }
+
+    #[test]
+    fn whoever_asks_always_hears_something() {
+        let (control, _) = control(0);
+        let _bell = control.keeper(&log(1));
+        control.news(&log(1));
+        let left = control.decide(&log(1), Decision::Forget);
+        // Its keeper ends before it took that: the door does.
+        control.leave(&log(1));
+        let taken = control.door.wait(Duration::ZERO);
+        assert!(taken.news);
+        assert!(matches!(&taken.asked[..], [(one, Decision::Forget, _)] if *one == log(1)));
+        assert_eq!(left.try_recv().err(), Some(TryRecvError::Empty));
+        // Nobody is left to answer.
+        let never = control.decide(&log(1), Decision::Forget);
+        drop(Stops(&control));
+        for asked in [never, control.decide(&log(1), Decision::Forget)] {
+            assert_eq!(asked.try_recv().err(), Some(TryRecvError::Disconnected));
+        }
     }
 
     /// As a fault of this program would, once.

@@ -7,6 +7,7 @@ mod common;
 mod crowd;
 #[path = "../../agora-client/tests/pair/mod.rs"]
 mod pair;
+use agora::{keeper::Decision, room::Standing};
 use agora_contract::{
     ids::LogId,
     relay::{Audience, Chain, Kind},
@@ -17,7 +18,10 @@ use bench::{
 };
 use crowd::Crowd;
 use std::{
-    sync::{Arc, atomic::Ordering::Relaxed},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering::Relaxed},
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -40,20 +44,56 @@ fn nothing_leaves_before_a_line_that_was_announced_is_shown() {
     let state = tempfile::tempdir().unwrap();
     let agent = let_in(&crowd, state.path(), &mut alice);
     let (log, directory, me) = (&a.place.log, &crowd.g.log, &agent.setup.device);
+    let lines = last(&crowd, directory);
     agent.run(|control| {
-        until("a wait for both", || agent.line.waits_for(&[log, directory]));
-        agent.until("it follows", Book::follows);
-        let short = agent.line.lag(directory, last(&crowd, directory));
+        let short = agent.line.lag(directory, lines);
         pair::revoke(&crowd.g, &mut crowd.g.ledger.clone(), &b.machine.id);
-        until("a page that lags", || short.load(Relaxed) > 0);
+        // The next wait starts from that line.
+        until("the announcement", || agent.line.waits_from(directory) == Some(lines + 1));
         agent.desk.say("secret");
         control.news(log);
-        agent.until("it says so", Book::is_paused);
+        agent.until("it says so", |book| {
+            let less = "the relay shows less of the directory";
+            matches!(book.standing(), Some(Standing::Paused(why)) if why.starts_with(less))
+        });
+        assert!(short.load(Relaxed) > 0);
         let all = crowd.g.world.page(&crowd.g.admin.id, log, 0).unwrap();
         assert!(all.iter().all(|entry| entry.device != *me || entry.kind != Kind::Note));
         agent.line.heal();
         control.news(log);
         agent.until("it goes on", Book::follows);
+    });
+}
+
+/// The same where no channel asks for the directory again.
+#[test]
+fn a_directory_that_lags_is_read_again_soon() {
+    let crowd = Arc::new(Crowd::new());
+    let state = tempfile::tempdir().unwrap();
+    let agent = published(&crowd, state.path());
+    let directory = &crowd.g.log;
+    let lines = last(&crowd, directory);
+    let [answered, listed] = [(); 2].map(|()| Arc::new(AtomicBool::new(false)));
+    let (counts, seen) = (answered.clone(), listed.clone());
+    agent.line.rule(move |_, path| {
+        if path == "/v0/logs" && counts.load(Relaxed) {
+            seen.store(true, Relaxed);
+        }
+        None
+    });
+    agent.run(|control| {
+        agent.line.lag(directory, lines);
+        pair::revoke(&crowd.g, &mut crowd.g.ledger.clone(), &crowd.carol.id);
+        until("the announcement", || agent.line.waits_from(directory) == Some(lines + 1));
+        // A round follows each answer. It reads the directory, then asks for the list.
+        let nobody = LogId::try_from("0".repeat(32)).unwrap();
+        assert!(control.decide(&nobody, Decision::Forget).recv().is_ok());
+        answered.store(true, Relaxed);
+        until("a round", || listed.load(Relaxed));
+        agent.line.heal();
+        until("a trouble", || control.troubles().contains_key(&None));
+        // Nobody rings.
+        until("it passes", || control.troubles().is_empty());
     });
 }
 
@@ -68,10 +108,10 @@ fn a_channel_is_read_until_it_shows_what_was_announced() {
     agent.run(|_| {
         say(&mut alice, "one");
         agent.until("the note", |book| book.notes() == ["one"]);
-        until("a wait", || agent.line.waits_for(&[log]));
         let short = agent.line.lag(log, last(&crowd, log));
         say(&mut alice, "two");
-        until("a page that lags", || short.load(Relaxed) >= 2);
+        // A turn asks once for a page where nothing is new.
+        until("a page that lags", || short.load(Relaxed) > 0);
         agent.line.heal();
         agent.until("the other note", |book| book.notes() == ["one", "two"]);
     });
@@ -95,15 +135,16 @@ fn a_relay_that_refuses_to_wait_is_heard_at_each_round() {
         // It names what it knows from the first one on, for half a minute.
         until("a wait", || agent.line.waits().len() > before);
         let (names, lasts) = &agent.line.waits()[before];
-        assert!([log, directory].iter().all(|log| names.contains(log)), "{names:?}");
+        assert!([log, directory].iter().all(|log| names.contains_key(log)), "{names:?}");
         assert!(*lasts <= Duration::from_secs(30), "{lasts:?}");
-        agent.until("it follows", Book::follows);
-        say(&mut alice, "one");
-        let nobody = LogId::try_from("0".repeat(32)).unwrap();
-        until("the note", || {
-            control.news(&nobody);
-            agent.desk.book().notes() == ["one"]
-        });
+        // Its first turn may read the first of them.
+        for notes in [&["one"][..], &["one", "two"]] {
+            say(&mut alice, notes[notes.len() - 1]);
+            until("the note", || {
+                control.news(&LogId::try_from("0".repeat(32)).unwrap());
+                agent.desk.book().notes() == notes
+            });
+        }
     });
 }
 
@@ -125,7 +166,7 @@ fn what_others_write_costs_one_round_at_a_time() {
         until("a look", || agent.line.reads(&public) >= 2);
         // A line of the directory ends the wait under way. The next one names the log too.
         pair::revoke(g, &mut g.ledger.clone(), &crowd.carol.id);
-        until("a wait", || agent.line.waits_for(&[&public]));
+        until("a wait", || agent.line.waits_from(&public).is_some());
         let (start, before) = (Instant::now(), agent.line.rounds());
         while start.elapsed() < Duration::from_secs(3) {
             write();

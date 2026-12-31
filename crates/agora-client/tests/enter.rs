@@ -352,8 +352,10 @@ fn a_host_that_stopped_as_its_device_came_in_asks_the_directory_again() {
     drop(agent.enter());
     revoke(&crowd.g, &mut agent.ledger, bob.id.device);
     agent.reopen();
+    assert!(!agent.arrivals().refused(&bob.log));
     assert_eq!(tell(&agent.knock().unwrap()), "refused Revoked");
     assert_eq!(tell(&agent.knock().unwrap()), "waits CaughtUp");
+    assert!(agent.arrivals().refused(&bob.log));
 }
 
 /// A welcome that opens nothing, by the last entry that its author read.
@@ -395,13 +397,19 @@ fn a_welcome_whose_change_was_emptied_is_passed() {
     let mut agent = Guest::new(&crowd, AGENT, &bob.log);
     let_in(&mut bob, &link, agent.id.device);
     agent.link.emptied.set(bob.client().position().unwrap().number.get() - 1);
+    let log = bob.log.clone();
+    assert!(!agent.arrivals().refused(&log));
     assert_eq!(tell(&agent.knock().unwrap()), "refused Invitation");
     assert_eq!(tell(&agent.knock().unwrap()), "waits CaughtUp");
+    // The host says so until another one lets it in.
+    agent.reopen();
+    assert!(agent.arrivals().refused(&log));
     alice.read();
     alice.remove(agent.id.device);
     bob.read(&link);
     let_in(&mut bob, &link, agent.id.device);
     agent.enter();
+    assert!(!agent.arrivals().refused(&log));
 }
 
 /// The members refuse it at once, whatever it cites, and so does a newcomer.
@@ -485,12 +493,13 @@ fn a_welcome_that_lets_nobody_in_is_passed() {
     agent.arrivals = Some(Arrivals::create(dir, key, agent.id.device.clone()).unwrap());
     assert_eq!(tell(&agent.knock().unwrap()), "refused Mls(\"stage welcome\")");
     assert_eq!(tell(&agent.knock().unwrap()), "waits CaughtUp");
+    assert!(agent.arrivals().refused(&bob.log));
     // The directory revoked the one who invites.
     let mut carol = Guest::new(&crowd, CAROL, &bob.log);
     let_in(&mut bob, &link, carol.id.device);
     revoke(&crowd.g, &mut carol.ledger, &crowd.g.member.id);
     assert_eq!(tell(&carol.knock().unwrap()), "refused Revoked");
-    assert!(!carol.dirs[1].join("state").exists());
+    assert!(!carol.dirs[1].join("state").exists() && carol.arrivals().refused(&bob.log));
 }
 
 /// The one who invites had read more of the directory.

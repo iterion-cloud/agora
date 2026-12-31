@@ -11,12 +11,12 @@ use agora::{
 };
 use agora_client::{Client, Error, Transport};
 use agora_contract::{
-    ids::{DeviceId, LogId, RequestId},
+    ids::{DeviceId, LogId, Number, RequestId},
     relay::{Page, Position, Ready, Refusal, Stock, Wait},
 };
 use agora_vault::{Key, Vault};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     fs::{self, DirBuilder},
     io,
     os::unix::fs::DirBuilderExt,
@@ -41,7 +41,7 @@ pub struct Line {
     rule: Mutex<Option<Rule>>,
     /// The method and the path of each request.
     asked: Mutex<Vec<String>>,
-    waits: Mutex<Vec<(BTreeSet<LogId>, Duration)>>,
+    waits: Mutex<Vec<(BTreeMap<LogId, Number>, Duration)>>,
 }
 type Twist = Box<dyn FnMut(&LogId, &mut Page) + Send>;
 type Rule = Box<dyn FnMut(&str, &str) -> Option<(u16, &'static str)> + Send>;
@@ -75,14 +75,13 @@ impl Line {
         });
         short
     }
-    /// Whether the last wait names all of these.
-    pub fn waits_for(&self, logs: &[&LogId]) -> bool {
-        let waits = self.waits.lock().unwrap();
-        waits.last().is_some_and(|(names, _)| logs.iter().all(|log| names.contains(*log)))
-    }
-    /// What each wait named, and how long it could last.
-    pub fn waits(&self) -> Vec<(BTreeSet<LogId>, Duration)> {
+    /// From where each wait named each log, and how long it could last.
+    pub fn waits(&self) -> Vec<(BTreeMap<LogId, Number>, Duration)> {
         self.waits.lock().unwrap().clone()
+    }
+    /// From where the last wait names this log.
+    pub fn waits_from(&self, log: &LogId) -> Option<u64> {
+        self.waits.lock().unwrap().last()?.0.get(log).map(|last| last.get())
     }
     /// How many times a page of this log was asked for.
     pub fn reads(&self, log: &LogId) -> usize {
@@ -147,7 +146,7 @@ impl Relay for Direct {
     /// As `Https::wait`: a log that goes less far is asked again from there.
     fn wait(&self, wait: &Wait, until: Instant) -> Result<Ready, Error> {
         let lasts = until.saturating_duration_since(Instant::now());
-        self.line.waits.lock().unwrap().push((wait.after.keys().cloned().collect(), lasts));
+        self.line.waits.lock().unwrap().push((wait.after.clone(), lasts));
         let mut shown = wait.clone();
         loop {
             let body = serde_json::to_vec(&shown).unwrap();

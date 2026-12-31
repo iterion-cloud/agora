@@ -8,14 +8,16 @@ mod crowd;
 #[path = "../../agora-client/tests/pair/mod.rs"]
 mod pair;
 use agora::follow::{Error, Follow};
-use agora_contract::relay::{Entry, Page, Slot};
+use agora_awslc::AwsLc;
+use agora_contract::relay::{Audience, Entry, Page, Slot};
 use agora_core::directory::Ledger;
-use bench::Way;
-use common::Grown;
+use bench::{HOSTILE, Way};
+use common::{Grown, kept};
 use pair::{revoke, root};
 use std::{
     cell::{Cell, RefCell},
     fs,
+    os::unix::fs::PermissionsExt,
     path::Path,
     sync::mpsc::channel,
     thread,
@@ -27,6 +29,12 @@ fn open(g: &Grown, root: &Path) -> Result<Follow, Error> {
 }
 fn twist<'a>(way: &Way<'a>, how: impl Fn(&mut Page) + 'a) {
     *way.pages.borrow_mut() = Some((way.g.log.clone(), Box::new(how)));
+}
+
+/// How the words for the owner begin.
+fn read_up_to(ledger: &Ledger) -> String {
+    let at = ledger.position();
+    format!("This device read line {}, {}. ", at.number.get(), at.digest)
 }
 
 #[test]
@@ -113,6 +121,107 @@ fn it_never_gets_shorter() {
     assert!(matches!(open(&g, &root), Err(Error::Damaged)));
 }
 
+/// A line whose signature no longer holds would count for nothing, and a device that it revoked
+/// would come back.
+#[test]
+fn a_file_that_changed_is_not_read() {
+    let g = Grown::new();
+    let root = root();
+    open(&g, &root).unwrap().read(&Way::new(&g, &g.member.id, &g.log)).unwrap();
+    let file = root.join(g.log.as_str()).join("0-1");
+    let whole = fs::read_to_string(&file).unwrap();
+    let last = whole.rfind(r#""payload":""#).unwrap() + 40;
+    let mut other = whole.clone();
+    other.replace_range(last..=last, if &whole[last..=last] == "A" { "B" } else { "A" });
+    for text in [other, whole.replacen(r#""time":"#, r#""time":1"#, 1), "[]".to_owned()] {
+        assert_ne!(text, whole);
+        fs::write(&file, text).unwrap();
+        assert!(matches!(open(&g, &root), Err(Error::Damaged)));
+    }
+    fs::write(&file, whole).unwrap();
+    // Nobody else's file is in the way.
+    for name in [".DS_Store", "notes", "a-b"] {
+        fs::write(root.join(g.log.as_str()).join(name), "").unwrap();
+    }
+    assert_eq!(open(&g, &root).unwrap().ledger().position(), g.ledger.position());
+}
+
+/// Its lock holds nobody back from the folder that takes the place of the first one.
+#[test]
+fn nothing_is_written_in_another_folder() {
+    let g = Grown::new();
+    let (root, way) = (root(), Way::new(&g, &g.member.id, &g.log));
+    let follow = open(&g, &root).unwrap();
+    let here = root.join(g.log.as_str());
+    fs::rename(&here, root.join("away")).unwrap();
+    fs::create_dir(&here).unwrap();
+    assert!(matches!(follow.read(&way), Err(Error::Store(_))));
+    assert_eq!(fs::read_dir(&here).unwrap().count(), 0);
+    fs::remove_dir(&here).unwrap();
+    fs::rename(root.join("away"), &here).unwrap();
+    follow.read(&way).unwrap();
+}
+
+/// The relay was restored: its directory starts again in another log, and lacks the last line,
+/// that revoked someone.
+#[test]
+fn a_restored_directory_has_every_line_of_the_one_before() {
+    let g = Grown::new();
+    let (root, by, organisation) = (root(), &g.admin.id, g.organisation.0.key.fingerprint());
+    let mut before = g.ledger.clone();
+    revoke(&g, &mut before, &g.machine.id);
+    open(&g, &root).unwrap().read(&Way::new(&g, &g.member.id, &g.log)).unwrap();
+    let log = g.world.channel(by, Audience::Organisation, &[]).unwrap();
+    let mut after = Ledger::new(organisation, log.clone());
+    let start = after.start(&AwsLc, by, &g.organisation, vec![by.clone()]);
+    kept(start, &g.world, &mut after, by);
+    let way = Way::new(&g, &g.member.id, &log);
+    let follow = Follow::open(&root, organisation, log.clone()).unwrap();
+    let (last, lines) = before.earlier().split_last().unwrap();
+    for line in lines {
+        assert!(matches!(follow.read(&way), Err(Error::Less)));
+        kept(after.again(&AwsLc, line), &g.world, &mut after, by);
+    }
+    assert!(matches!(follow.read(&way), Err(Error::Less)));
+    let said = "The relay was restored, and lacks a line that counted before";
+    assert_eq!(follow.ends().to_string(), format!("{}{said}", read_up_to(&after)));
+    // The owner may say that it is right as it is, for good.
+    let chosen = pair::root();
+    let copy = |name: &str| {
+        let (from, to) = (root.join(name), chosen.join(name));
+        fs::create_dir(&to).unwrap();
+        fs::set_permissions(&to, fs::Permissions::from_mode(0o700)).unwrap();
+        for file in fs::read_dir(from).unwrap() {
+            let file = file.unwrap();
+            fs::copy(file.path(), to.join(file.file_name())).unwrap();
+        }
+    };
+    [g.log.as_str(), log.as_str()].into_iter().for_each(copy);
+    let other = Follow::open(&chosen, organisation, log.clone()).unwrap();
+    let right = Grown::point(&after);
+    assert_eq!(other.change(&way, right).unwrap().position(), after.position());
+    other.read(&way).unwrap();
+    drop(other);
+    Follow::open(&chosen, organisation, log).unwrap().read(&way).unwrap();
+    // Otherwise it waits for that line.
+    kept(after.again(&AwsLc, last), &g.world, &mut after, by);
+    assert_eq!(follow.read(&way).unwrap().position(), after.position());
+}
+
+/// A person reads it before they decide.
+#[test]
+fn an_error_says_nothing_that_the_relay_wrote() {
+    let g = Grown::new();
+    let way = Way::new(&g, &g.member.id, &g.log);
+    let follow = open(&g, &root()).unwrap();
+    way.refuse("GET", 404, "unknown_log");
+    let said = follow.read(&way).unwrap_err().to_string();
+    assert_eq!(said, "the relay does not give the directory: it has none for this account");
+    *way.rule.borrow_mut() = Some(Box::new(|_, _| Some((200, HOSTILE.to_owned()))));
+    let said = follow.read(&way).unwrap_err().to_string();
+    assert_eq!(said, "the relay does not give the directory: its answer makes no sense");
+}
+
 /// The relay showed something else, twice alike, before it told the truth.
 #[test]
 fn the_right_directory_takes_the_place_of_a_false_one() {
@@ -150,8 +259,12 @@ fn a_line_that_was_announced_has_to_be_shown() {
     let next = common::at(g.ledger.position().number.get() + 1);
     let follow = open(&g, &root()).unwrap();
     follow.read(&way).unwrap();
+    assert!(!follow.goes_on());
     assert!(follow.told().hear(next.into()) && !follow.told().hear(1u8.into()));
+    assert!(follow.goes_on());
     assert!(matches!(follow.read(&way), Err(Error::Less)));
+    let said = format!("The relay spoke of line {}, and does not show it", next.get());
+    assert_eq!(follow.ends().to_string(), format!("{}{said}", read_up_to(&g.ledger)));
     let mut ledger = g.ledger.clone();
     revoke(&g, &mut ledger, &g.machine.id);
     assert_eq!(follow.read(&way).unwrap().position(), ledger.position());
@@ -191,6 +304,9 @@ fn the_owner_can_say_that_the_directory_ends_before() {
     assert_eq!(follow.read(&way).unwrap().position().number.get(), last.number.get() + 1);
     way.heal();
     assert!(matches!(follow.read(&way), Err(Error::Less)));
+    // Both sides, to compare with the holder of the key.
+    let said = format!("The relay ends at line {}, {}", last.number.get(), last.digest);
+    assert_eq!(follow.ends().to_string(), format!("{}{said}", read_up_to(&follow.ledger())));
     assert_eq!(follow.change(&way, Grown::point(&g.ledger)).unwrap().position(), last);
     drop(follow);
     let follow = open(&g, &root).unwrap();

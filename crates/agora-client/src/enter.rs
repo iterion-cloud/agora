@@ -27,6 +27,9 @@ pub(crate) struct Door {
     /// Where the last call that let this device in put its client, and who let it in. The host
     /// may have stopped before it knew.
     came_in: Option<(Position, DeviceId)>,
+    /// A welcome was refused, and no other one has let this device in since.
+    #[serde(default)]
+    pub(crate) refused: bool,
 }
 
 /// What comes next for this device in a log.
@@ -214,7 +217,7 @@ impl Arrivals {
                 Ok(mut client) if client.position()? == at => {
                     if ledger.revoked(&by).is_some() {
                         // Since then. Nothing left from there yet, and nothing will.
-                        door.came_in = None;
+                        (door.came_in, door.refused) = (None, true);
                         self.commit(&mut state)?;
                         return Ok(Arrival::Refused { by, why: group::Error::Revoked });
                     }
@@ -244,16 +247,14 @@ impl Arrivals {
         let by = welcome.device.clone();
         if ledger.revoked(&by).is_some() {
             // Whatever it cites: a device shut out makes nobody wait.
-            self.pass(log, welcome.number)?;
-            return Ok(Arrival::Refused { by, why: group::Error::Revoked });
+            return self.refuse(log, welcome.number, by, group::Error::Revoked);
         }
         let (entry, at) = match self.find(t, log, change) {
             Ok(Some(found)) => found,
             Ok(None) => return Ok(Arrival::Waits(Progress::More)),
             Err(Error::Emptied(_)) => {
                 // What it needs does not come back.
-                self.pass(log, welcome.number)?;
-                return Ok(Arrival::Refused { by, why: group::Error::Invitation });
+                return self.refuse(log, welcome.number, by, group::Error::Invitation);
             }
             Err(why) => return Err(why),
         };
@@ -275,7 +276,8 @@ impl Arrivals {
                         }
                         let after = welcome.number.into();
                         let came_in = Some((at, by.clone()));
-                        state.doors.insert(log.clone(), Door { ask: None, after, came_in });
+                        let door = Door { ask: None, after, came_in, refused: false };
+                        state.doors.insert(log.clone(), door);
                         self.commit(&mut state)?;
                         return Ok(Arrival::In { client: client.into(), by });
                     }
@@ -291,8 +293,7 @@ impl Arrivals {
         if why.verdict(Kind::Welcome) != Verdict::Worthless {
             return Ok(Arrival::Unjudged { number: welcome.number, by, why });
         }
-        self.pass(log, welcome.number)?;
-        Ok(Arrival::Refused { by, why })
+        self.refuse(log, welcome.number, by, why)
     }
     /// Go past a welcome that stays `Unjudged`. For the owner to decide: if it was a good
     /// one, this device is in the group and cannot read, until a member removes it and
@@ -307,6 +308,20 @@ impl Arrivals {
         let mut state = self.store.read()?;
         state.doors.entry(log.clone()).or_default().after = number.into();
         self.commit(&mut state)
+    }
+    /// The members have this device in their group, and it cannot read there.
+    fn refuse(
+        &mut self,
+        log: &LogId,
+        number: EntryNumber,
+        by: DeviceId,
+        why: group::Error,
+    ) -> Result<Arrival, Error> {
+        let mut state = self.store.read()?;
+        let door = state.doors.entry(log.clone()).or_default();
+        (door.after, door.refused) = (number.into(), true);
+        self.commit(&mut state)?;
+        Ok(Arrival::Refused { by, why })
     }
     /// The change at that place, and the digest of the log there. It is computed from the
     /// position that the change cites, which its author signed: `join` checks that. Nothing

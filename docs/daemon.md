@@ -174,44 +174,94 @@ badly. The rest is told at once.
 ### What surrounds the keepers
 
 `up` runs one agent of a machine, that is in the [directory](directory.md) already. **A process calls
-it once for each agent**, with a folder and a `Control` for each: they share nothing, and one that
-stops or fails leaves the others. It takes the way to open the
-[vault](vault.md), where enrolment left three entries: `seed`, `key` and `token`. The vault is named
-`device <identifier>`. The caller gives the fingerprint of the organisation and the log of its
+it once for each agent**, with a folder and a `Control` for each: they share nothing. It takes the way
+to open the [vault](vault.md), where enrolment left three entries: `seed`, `key` and `token`. The vault
+is named `device <identifier>`. The caller gives the fingerprint of the organisation and the log of its
 directory, makes the way to the relay from the token, and calls `Control::stop` when the system asks.
 
 | In the folder of the agent | |
 |---|---|
 | `vault/` | The secrets, and the key of every store below |
-| `directory/<log>/` | The lines as the relay gave them twice alike, one file for each reading. They are checked again at each start. A directory that the owner approved in the place of another one starts a new series, and the former files stay |
-| `arrivals/` | The key packages by which others let this device in |
+| `directory/<log>/` | The lines as the relay gave them twice alike, one file for each reading, with the digest of the log there. They are checked again at each start. A directory that the owner approved in the place of another one starts a new series, and the former files stay |
+| `arrivals/` | The key packages by which others let this device in, and how far it looked for a welcome in each log |
 | `channels/<log>/<n>/` | One store for each time that this device came in. The last one serves. Its name is `<n>.new` until `arrivals/` knows that the welcome has served |
 
-- **One thread waits for all the logs**, the directory among them: a line there wakes every keeper. A
-  wait names 256 logs at most. Beyond that, each wait takes another part of them. A channel that is
-  new here is read every 5 seconds until a wait names it.
+**Hearing of what is new:**
+
+- **One thread waits for all the logs**, the directory first: a line there wakes every keeper. A wait
+  lasts about 30 seconds and names 256 logs at most: first the channels that this machine follows, then
+  those whose list of members has it, where one of them may be letting it in, then the public ones. A
+  channel that is new here is read every 5 seconds until the next wait names it.
+- **Every minute, the relay lists the logs and says how far each one goes.** So a channel is heard all the
+  same when the relay refuses to wait, when a proxy cuts what lasts, or when a wait has no room for it.
+  That list comes later when there are many logs to look at, as at a first start. The owner is told after
+  90 seconds without an answer.
 - **What the relay announced has to be shown.** Its servers lag behind each other. The daemon keeps the
-  highest number that a wait, a list or a page gave for each log. As long as the pages of the directory
-  end before it, no note leaves. As long as those of a channel do, it is read again after 5 seconds,
-  then more and more rarely, up to a minute.
-- **Every minute, one thread looks for new channels**, and in each one for a welcome that names this
-  device. It writes down how far it looked, so nothing is read twice, even after a restart. Before such
-  a welcome it makes nothing and posts nothing: a log can be the deposit of a newcomer, or none of its
-  business. It publishes key packages at the start, then every day.
+  highest number that a wait, a list or a page gave for each log. A log whose pages end before it is
+  read again after 5 seconds, then more and more rarely, up to a minute. As long as those of the
+  directory do, no note leaves and nobody comes in.
+- **A machine that slept reads everything again**: two clocks are compared, and one of them stops
+  meanwhile.
+
+**Coming in a channel:**
+
+- **After that list, the same thread looks for a welcome that names this device**, in each log without a
+  keeper that went further. It writes down how far it looked after its first round, then every day, and as
+  it stops: the next start goes on from there. Before a welcome it makes nothing and posts nothing: a log
+  can be the deposit of a newcomer, or none of its business. Anyone can write in a public log, so what is
+  written there causes one round every 2 seconds at most.
 - **It reads the directory again in front of a welcome**: the one who lets this device in may have been
   revoked a moment before. When the directory cannot be read, it comes in later. An arrival that a crash
   cut is judged again at the next start.
-- **A machine that slept reads everything again**: two clocks are compared, and one of them stops
-  meanwhile.
+- It publishes key packages at the start, then every day. When the relay refuses them, the rest goes on.
+  A machine that the directory revoked says so and publishes none.
+- **It never asks to come in**: no daemon shows [such a request](client.md#coming-in) to its owner yet.
+  The one who invites sees who is there.
+
+**What the owner hears and does:**
+
+- `Control::troubles` says what keeps this machine out of a channel, or of all of them. A welcome that
+  was refused stays there, after a restart too, until another one lets this device in.
+- `Control::decide` brings the decision of the owner to the keeper, or to the thread above when there is
+  none. **When the daemon stops first, the other end hangs up**: nobody knows, so ask again. Let go of
+  what the desk needs before you wait for the answer: the one that gives it calls the desk too.
 - `Control::stir` gives the desk what it calls to wake the keeper of a channel, and that returns at
-  once. `Control::troubles` says what
-  keeps this machine out of a channel, or of all of them.
-- A keeper that panics is started again after a minute, or sooner with news, and its owner is told.
-- **A stop waits for the turns under way**, so for the requests that they make. The wait for news is
-  left alone: it holds nothing.
+  once.
+- A keeper that panics is started again after a minute, or sooner with news. Its owner is told first.
+  One that cannot start is tried again at each round, and `troubles` says why.
 - The stores of a channel that this device left stay on the disk, with their keys.
-- When the relay was restored, its directory is another log. The daemon does not follow it by itself:
-  the owner [compares it with a person](directory.md#after-a-restore) first.
+
+### What the program that calls it does
+
+- **Run each agent on a thread of its own, and catch its panic**: `up` ends its keepers, then panics
+  too. Start that agent again. The others hear nothing of it.
+- **Stop each agent, and wait for it.** A turn ends at its next request, so a stop lasts as long as the
+  one under way. Only the wait for news is left alone. It holds one of the waits that the relay allows
+  to this device, for 30 seconds more: a daemon that starts again at once may be refused another one, and
+  hears of news every minute meanwhile.
+- **Bring a new token yourself.** The vault stays open and locked as long as `up` runs, so no other
+  program can put one there: stop the agent, write `token`, and start it again.
+- **Allow one thread and one open file for each channel.** Anyone in the organisation can let an agent
+  in as many as they like. When the system refuses one more, the others go on.
+- **Choose a folder that no other account can write in.** `up` closes those that it makes there, and
+  refuses one that is open to others.
+- **When the relay was restored, its directory is another log.** The daemon does not follow it by itself:
+  the owner [compares it with a person](directory.md#after-a-restore), then gives it. As long as it lacks
+  a line that counted in the former one, whose folder is beside it, nothing leaves and nobody comes in.
+  The decision `Directory` says that it is right as it is.
+
+| `up` answers | What to do |
+|---|---|
+| `Vault` | As the [vault](vault.md#what-you-have-to-do) says. `Busy`: this agent runs already |
+| `Entry` | Enrolment did not end, or it is the vault of someone else |
+| `Relay` | The address or the token cannot serve |
+| `Directory(Damaged)` | A disk changed a file. Move the folder of that log away: the next start reads the directory again. **What only this machine remembered is lost**: a line that the relay hides now, and the decision of the owner on another directory. Compare the last line with the holder of the organisation's key |
+| `Directory`, `Io` | About a folder: another program has it, others can open it, or the disk refuses. `Io` also when the system gives no thread |
+
+`up` can also end with `Arrivals`: it could not write how far it looked, and the next start reads the
+same entries again. The other values come only through `troubles`. One of them stays until the owner does
+something: **a vault that came from an older copy may lack the key of `arrivals/`**. The channels go on,
+and this device comes in no new one. Put the right copy of the vault back, or enrol the machine again.
 
 ## What is not written yet
 

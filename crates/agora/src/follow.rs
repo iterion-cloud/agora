@@ -5,15 +5,16 @@ use agora_awslc::AwsLc;
 use agora_client::{Transport, twice};
 use agora_contract::{
     frame::Point,
-    ids::{Digest, LogId, Number},
-    relay::{Entry, Progress, Slot},
+    ids::{Digest, EntryNumber, LogId, Number, Payload},
+    relay::{Code, Entry, Position, Progress, Slot},
 };
 use agora_core::directory::{self, Ledger, Sight};
+use serde::{Deserialize, Serialize};
 use std::{
     fmt,
     fs::{self, DirBuilder, File, OpenOptions, TryLockError},
     io::{self, ErrorKind, Write},
-    os::unix::fs::{DirBuilderExt, OpenOptionsExt},
+    os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
@@ -30,8 +31,8 @@ const UNSTEADY: usize = 3;
 pub enum Error {
     /// The relay, or the way to it.
     Relay(agora_client::Error),
-    /// The relay shows less than this device has read, never twice the same, or an entry
-    /// without its content. Nothing of that is taken.
+    /// The relay shows less than this device has read, here or in the directory of before a
+    /// restore, never twice the same, or an entry without its content. The owner compares.
     Less,
     Store(io::Error),
     /// The folder does not hold a directory from its first line on.
@@ -50,7 +51,9 @@ impl From<io::Error> for Error {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Relay(why) => write!(f, "the relay does not give the directory: {why:?}"),
+            Self::Relay(why) => {
+                write!(f, "the relay does not give the directory: {}", words(why))
+            }
             Self::Less => f.write_str("the relay shows less of the directory than before"),
             Self::Store(why) => write!(f, "the directory cannot be kept: {why}"),
             Self::Damaged => f.write_str("the folder of the directory is damaged"),
@@ -58,10 +61,28 @@ impl fmt::Display for Error {
     }
 }
 impl std::error::Error for Error {}
+/// Never what the relay writes: a person reads these ones before they decide.
+fn words(why: &agora_client::Error) -> &'static str {
+    use agora_client::Error;
+    match why {
+        Error::Transport => "it does not answer",
+        Error::Refused(refusal) => match refusal.error_code {
+            Code::UnknownLog => "it has none for this account",
+            Code::TokenRefused | Code::UnknownDevice => "it does not know this device",
+            Code::Draining | Code::RateExceeded => "it asks to come back later",
+            _ => "it refuses",
+        },
+        _ => "its answer makes no sense",
+    }
+}
 
-/// A folder closed to other accounts.
+/// A folder closed to other accounts. One that is not may hold what someone else put there.
 pub(crate) fn folder(path: &Path) -> io::Result<()> {
-    DirBuilder::new().recursive(true).mode(0o700).create(path)
+    DirBuilder::new().recursive(true).mode(0o700).create(path)?;
+    if fs::metadata(path)?.mode() & 0o077 == 0 {
+        return Ok(());
+    }
+    Err(io::Error::new(ErrorKind::PermissionDenied, "a folder is open to other accounts"))
 }
 
 /// The highest number that the relay gave for a log, in a page, in a wait or in its list. One that
@@ -82,18 +103,54 @@ impl Told {
         *told = last.max(*told);
         is_news
     }
-    /// The owner has decided that the log ends there.
+    /// Whatever it was, as when the owner decides that the log ends there.
     pub fn set(&self, last: Number) {
         *self.number() = last;
     }
 }
 
-/// One file for each reading that brought something, named by its first number. A directory that
-/// the owner put in the place of another one starts a new series: the last one serves.
+/// Where this device and the relay are when the relay shows `Less`. The owner compares both with
+/// the holder of the key of the organisation, and says which one is right.
+#[derive(Debug)]
+pub struct Ends {
+    held: Position,
+    /// The last line in the pages of the relay, and the log up to there as this device read it.
+    shown: (Number, Option<Digest>),
+    /// The last line that the relay spoke of.
+    told: Number,
+}
+impl fmt::Display for Ends {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (Position { number, digest }, (shown, there)) = (self.held, self.shown);
+        write!(f, "This device read line {}, {digest}. The relay ", number.get())?;
+        match there {
+            _ if self.told > number && shown >= number => {
+                write!(f, "spoke of line {}, and does not show it", self.told.get())
+            }
+            Some(digest) if shown < number => write!(f, "ends at line {}, {digest}", shown.get()),
+            None => f.write_str("shows none"),
+            _ => f.write_str("was restored, and lacks a line that counted before"),
+        }
+    }
+}
+
+/// One reading that brought something, in a file named by its series and its first number. A
+/// directory that the owner put in the place of another one starts a new series: the last one
+/// serves.
+#[derive(Serialize, Deserialize)]
+struct Kept {
+    entries: Vec<Entry>,
+    /// The log up to there. A byte that a disk changed would only make a line count for nothing.
+    at: Position,
+}
+
 pub struct Follow {
     root: PathBuf,
     /// Held for as long as this value lives, and synced after each new name.
     lock: File,
+    /// The lines that counted in the directories of before a restore. The next one has them all,
+    /// unless its owner chose it.
+    before: Vec<Vec<Payload>>,
     /// What every keeper goes by. It is replaced whole.
     held: Mutex<Arc<Ledger>>,
     /// It is read to its end once it went as far as that.
@@ -102,6 +159,8 @@ pub struct Follow {
     reading: Mutex<Reading>,
     /// How many readings have begun.
     begun: AtomicU64,
+    /// Where the log ended in the last page.
+    shown: Told,
 }
 #[derive(Default)]
 struct Reading {
@@ -123,8 +182,8 @@ enum Ended {
 impl Follow {
     /// Both come from the owner: the fingerprint of the key of the organisation, and the log
     /// of its directory. Another log starts from nothing, in a folder of its own.
-    pub fn open(root: &Path, organisation: Digest, log: LogId) -> Result<Self, Error> {
-        let root = root.join(log.as_str());
+    pub fn open(folders: &Path, organisation: Digest, log: LogId) -> Result<Self, Error> {
+        let root = folders.join(log.as_str());
         folder(&root)?;
         let lock = File::open(&root)?;
         lock.try_lock().map_err(|e| match e {
@@ -133,28 +192,21 @@ impl Follow {
         })?;
         // A name may come from a rename that was never made durable.
         lock.sync_all()?;
-        let mut names = vec![];
-        for file in fs::read_dir(&root)? {
-            let name = file?.file_name().into_string().map_err(|_| Error::Damaged)?;
-            if name != NEXT {
-                let (series, first) = name.split_once('-').ok_or(Error::Damaged)?;
-                let number = |text: &str| text.parse::<u64>().map_err(|_| Error::Damaged);
-                names.push((number(series)?, number(first)?, name));
+        let (series, ledger) = load(&root, organisation, &log)?;
+        let mut before = vec![];
+        for other in fs::read_dir(folders)? {
+            let name = other?.file_name().into_string().ok();
+            let other = name.and_then(|name| LogId::try_from(name).ok());
+            if let Some(other) = other.filter(|other| series == 0 && *other != log) {
+                let (_, ledger) = load(&folders.join(other.as_str()), organisation, &other)?;
+                before.push(ledger.earlier().to_vec());
             }
         }
-        names.sort();
-        let series = names.last().map_or(0, |(series, ..)| *series);
-        let mut ledger = Ledger::new(organisation, log);
-        for (_, _, name) in names.iter().filter(|(one, ..)| *one == series) {
-            let bytes = fs::read(root.join(name))?;
-            let entries: Vec<Entry> = serde_json::from_slice(&bytes).map_err(|_| Error::Damaged)?;
-            take(&mut ledger, &entries)?;
-        }
-        let told = Arc::new(Told::default());
-        told.hear(ledger.position().number);
+        let (told, shown) = (Arc::new(Told::default()), Told::default());
+        told.set(ledger.position().number);
         let reading = Mutex::new(Reading { series, ..Reading::default() });
         let (held, begun) = (Mutex::new(Arc::new(ledger)), AtomicU64::default());
-        Ok(Self { root, lock, held, told, reading, begun })
+        Ok(Self { root, lock, before, held, told, reading, begun, shown })
     }
 
     fn held(&self) -> MutexGuard<'_, Arc<Ledger>> {
@@ -170,6 +222,25 @@ impl Follow {
     /// here: the next reading goes that far, or fails.
     pub fn told(&self) -> Arc<Told> {
         self.told.clone()
+    }
+
+    /// Whether the relay spoke of a line that nobody has read yet.
+    pub fn goes_on(&self) -> bool {
+        self.told.last() > self.ledger().position().number
+    }
+
+    /// Where both are, once a reading ended with `Less`.
+    pub fn ends(&self) -> Ends {
+        let (ledger, shown) = (self.ledger(), self.shown.last());
+        let held = ledger.position();
+        let there = EntryNumber::try_from(shown.get()).ok().and_then(|number| {
+            match ledger.sight(Point { number, digest: held.digest }) {
+                Sight::There => Some(held.digest),
+                Sight::Another { mine } => Some(mine),
+                Sight::Ahead => None,
+            }
+        });
+        Ends { held, shown: (shown, there), told: self.told.last() }
     }
 
     /// Read it to its end. What the relay gives counts once it gave it twice alike, and once
@@ -198,12 +269,16 @@ impl Follow {
         reading.last = self.begun.fetch_add(1, SeqCst) + 1;
         // Until it is over.
         reading.ended = Ended::Otherwise;
-        let read = read_on(t, self.ledger(), &self.told, |ledger, entries| {
-            let last = ledger.position().number.get();
-            self.keep(reading.series, last + 1 - entries.len() as u64, entries)?;
+        let mut read = self.read_on(t, self.ledger(), &self.told, |ledger, entries| {
+            self.keep(reading.series, entries.to_vec(), ledger.position())?;
             *self.held() = ledger.clone();
             Ok(())
         });
+        let has_all =
+            |ledger: &Ledger| self.before.iter().all(|before| ledger.earlier().starts_with(before));
+        if reading.series == 0 && read.as_ref().is_ok_and(|ledger| !has_all(ledger)) {
+            read = Err(Error::Less);
+        }
         reading.ended = match &read {
             Ok(_) => Ended::Well,
             Err(Error::Relay(agora_client::Error::Transport)) => Ended::Away,
@@ -227,14 +302,14 @@ impl Follow {
         let new = Arc::new(Ledger::new(*held.organisation(), held.log().clone()));
         // What was said of the other one does not count here.
         let (told, mut all) = (Told::default(), vec![]);
-        let new = read_on(t, new, &told, |_, entries| {
+        let new = self.read_on(t, new, &told, |_, entries| {
             all.extend_from_slice(entries);
             Ok(())
         })?;
         if new.sight(to) != Sight::There {
             return Err(Error::Less);
         }
-        self.keep(reading.series + 1, 1, &all)?;
+        self.keep(reading.series + 1, all, new.position())?;
         reading.series += 1;
         reading.ended = Ended::Well;
         self.told.set(told.last());
@@ -242,14 +317,57 @@ impl Follow {
         Ok(new)
     }
 
-    fn keep(&self, series: u64, first: u64, entries: &[Entry]) -> io::Result<()> {
-        let next = self.root.join(NEXT);
+    /// Go on from this ledger, to the end of all that the relay ever spoke of. `kept` is given
+    /// each page once it was taken, and the ledger after it.
+    fn read_on(
+        &self,
+        t: &impl Transport,
+        mut ledger: Arc<Ledger>,
+        told: &Told,
+        mut kept: impl FnMut(&Arc<Ledger>, &[Entry]) -> Result<(), Error>,
+    ) -> Result<Arc<Ledger>, Error> {
+        let mut misses = 0;
+        loop {
+            let (slots, progress, last) = twice(t, ledger.log(), ledger.position().number)?;
+            told.hear(last);
+            self.shown.set(last);
+            let entries = slots.into_iter().map(|slot| match slot {
+                Slot::Entry(entry) => Ok(entry),
+                Slot::Emptied(_) => Err(Error::Less),
+            });
+            let entries: Vec<_> = entries.collect::<Result<_, _>>()?;
+            if entries.is_empty() {
+                misses += 1;
+            } else {
+                misses = 0;
+                take(Arc::make_mut(&mut ledger), &entries)?;
+                kept(&ledger, &entries)?;
+            }
+            if progress == Progress::CaughtUp && ledger.position().number >= told.last() {
+                return Ok(ledger);
+            }
+            // It shows less than it did, or not twice the same.
+            if misses == UNSTEADY {
+                return Err(Error::Less);
+            }
+        }
+    }
+
+    /// An error changes nothing, for the next start either.
+    fn keep(&self, series: u64, entries: Vec<Entry>, at: Position) -> io::Result<()> {
+        let (here, locked) = (fs::metadata(&self.root)?, self.lock.metadata()?);
+        if (here.dev(), here.ino()) != (locked.dev(), locked.ino()) {
+            // The lock holds nobody back from this one.
+            return Err(io::Error::other("another folder took the place of this one"));
+        }
+        let (next, first) = (self.root.join(NEXT), at.number.get() + 1 - entries.len() as u64);
         let mut file =
             OpenOptions::new().create(true).truncate(true).write(true).mode(0o600).open(&next)?;
-        file.write_all(&serde_json::to_vec(entries)?)?;
+        file.write_all(&serde_json::to_vec(&Kept { entries, at })?)?;
         file.sync_all()?;
-        fs::rename(next, self.root.join(format!("{series}-{first}")))?;
-        self.lock.sync_all()
+        let name = self.root.join(format!("{series}-{first}"));
+        fs::rename(next, &name)?;
+        self.lock.sync_all().or_else(|why| fs::remove_file(name).and(Err(why)))
     }
 }
 /// A program that this one is starting holds a copy of the descriptor for a moment.
@@ -260,38 +378,29 @@ impl Drop for Follow {
     }
 }
 
-/// Go on from this ledger, to the end of all that the relay ever spoke of. `kept` is given each
-/// page once it was taken, and the ledger after it.
-fn read_on(
-    t: &impl Transport,
-    mut ledger: Arc<Ledger>,
-    told: &Told,
-    mut kept: impl FnMut(&Arc<Ledger>, &[Entry]) -> Result<(), Error>,
-) -> Result<Arc<Ledger>, Error> {
-    let mut misses = 0;
-    loop {
-        let (slots, progress, last) = twice(t, ledger.log(), ledger.position().number)?;
-        told.hear(last);
-        let entries = slots.into_iter().map(|slot| match slot {
-            Slot::Entry(entry) => Ok(entry),
-            Slot::Emptied(_) => Err(Error::Less),
-        });
-        let entries: Vec<_> = entries.collect::<Result<_, _>>()?;
-        if entries.is_empty() {
-            misses += 1;
-        } else {
-            misses = 0;
-            take(Arc::make_mut(&mut ledger), &entries)?;
-            kept(&ledger, &entries)?;
-        }
-        if progress == Progress::CaughtUp && ledger.position().number >= told.last() {
-            return Ok(ledger);
-        }
-        // It shows less than it did, or not twice the same.
-        if misses == UNSTEADY {
-            return Err(Error::Less);
+/// The last series of a folder.
+fn load(root: &Path, organisation: Digest, log: &LogId) -> Result<(u64, Ledger), Error> {
+    let mut names = vec![];
+    for file in fs::read_dir(root)? {
+        // Whatever else is there is none of its business.
+        let name = file?.file_name().into_string().ok();
+        let number = |text: &str| text.parse::<u64>().ok();
+        let numbers = name.as_deref().and_then(|name| name.split_once('-'));
+        let numbers = numbers.and_then(|(series, first)| Some((number(series)?, number(first)?)));
+        names.extend(numbers.zip(name));
+    }
+    names.sort();
+    let series = names.last().map_or(0, |((series, _), _)| *series);
+    let mut ledger = Ledger::new(organisation, log.clone());
+    for (_, name) in names.iter().filter(|((one, _), _)| *one == series) {
+        let kept: Result<Kept, _> = serde_json::from_slice(&fs::read(root.join(name))?);
+        let Kept { entries, at } = kept.map_err(|_| Error::Damaged)?;
+        take(&mut ledger, &entries)?;
+        if ledger.position() != at {
+            return Err(Error::Damaged);
         }
     }
+    Ok((series, ledger))
 }
 
 /// A line that counts for nothing takes its number all the same, and changes nothing.
@@ -336,12 +445,29 @@ mod tests {
         }
     }
 
+    fn open(dir: &tempfile::TempDir) -> Follow {
+        let log = LogId::try_from("0".repeat(32)).unwrap();
+        Follow::open(dir.path(), [0; 48].into(), log).unwrap()
+    }
+
+    /// A descriptor that only names the folder cannot sync it, as on a disk that fails.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn what_may_not_be_durable_is_taken_back() {
+        const PATH: i32 = 0o10_000_000;
+        let dir = tempfile::tempdir().unwrap();
+        let mut follow = open(&dir);
+        let at = follow.ledger().position();
+        follow.lock = OpenOptions::new().read(true).custom_flags(PATH).open(&follow.root).unwrap();
+        assert!(follow.keep(1, vec![], at).is_err());
+        assert_eq!(fs::read_dir(&follow.root).unwrap().count(), 0);
+    }
+
     /// Every keeper asks when the directory has a new line.
     #[test]
     fn one_reading_serves_for_all_who_asked_before_it() {
         let (dir, t) = (tempfile::tempdir().unwrap(), Empty::default());
-        let log = LogId::try_from("0".repeat(32)).unwrap();
-        let follow = Follow::open(dir.path(), [0; 48].into(), log).unwrap();
+        let follow = open(&dir);
         // A page is asked for twice. One that finds nobody there asks again.
         for (away, requests) in [(false, 2), (false, 4), (true, 5), (false, 7)] {
             t.away.set(away);

@@ -8,7 +8,10 @@ mod common;
 mod crowd;
 #[path = "../../agora-client/tests/pair/mod.rs"]
 mod pair;
-use agora::{keeper::Decision, up::vault_name};
+use agora::{
+    keeper::Decision,
+    up::{Control, vault_name},
+};
 use agora_client::{Client, Error};
 use agora_contract::{
     ids::{DeviceId, LogId},
@@ -18,7 +21,7 @@ use agora_contract::{
 use agora_vault::{Key, Vault};
 use bench::{
     Book, Home, Player, TestDesk, homes, inside,
-    whole::{GIVEN, Machine, enrol, invite, published, remove, stock, until},
+    whole::{GIVEN, Machine, enrol, invite, let_in, published, remove, stock, until},
 };
 use crowd::{AGENT, Crowd};
 use std::{
@@ -35,6 +38,26 @@ fn last(crowd: &Crowd, log: &LogId) -> u64 {
 /// Where the machine keeps the stores of this channel.
 fn channel(agent: &Machine, log: &LogId) -> PathBuf {
     agent.setup.state.join("channels").join(log.as_str())
+}
+fn vault(agent: &Machine) -> Vault {
+    let (dir, name) = (agent.setup.state.join("vault"), vault_name(&agent.setup.device));
+    Vault::open(&dir, &name, Key::Given(&GIVEN)).unwrap()
+}
+/// The relay dropped these entries of this log.
+fn emptied(agent: &Machine, log: &LogId, gone: impl Fn(u64) -> bool + Send + 'static) {
+    let of = log.clone();
+    agent.line.twist(move |log, page| {
+        for slot in page.entries.iter_mut().filter(|_| *log == of) {
+            if gone(slot.number().get()) {
+                *slot = Slot::Emptied(slot.number());
+            }
+        }
+    });
+}
+/// The owner hears that this device has to be invited again there.
+fn is_told(control: &Control, log: &LogId) -> bool {
+    let troubles = control.troubles();
+    troubles.get(&Some(log.clone())).is_some_and(|why| why.contains("does not serve"))
 }
 fn write_first(crowd: &Crowd, by: &DeviceId, log: &LogId, payload: &[u8]) {
     let (cites, world) = (Chain::start(log).position(), &crowd.g.world);
@@ -145,7 +168,7 @@ fn nobody_comes_in_by_a_directory_that_cannot_be_read() {
         assert!(agent.desk.book().entered.is_empty());
         agent.line.heal();
         agent.until("it is in", Book::follows);
-        assert!(control.troubles().is_empty());
+        until("the trouble passes", || control.troubles().is_empty());
     });
 }
 
@@ -155,10 +178,13 @@ fn cut(agent: &Machine, log: &LogId, named: bool) {
     let place = channel(agent, log);
     let wall =
         if named { place.join("1/wall") } else { agent.setup.state.join("arrivals/state.next") };
-    // The first page builds it. The next round comes 5 seconds after this one.
-    let there = wall.clone();
-    let build = move || DirBuilder::new().recursive(true).mode(0o700).create(&there);
-    agent.line.twist(move |_, _| build().unwrap());
+    // The first look at this log builds it. The next round comes 5 seconds after this one.
+    let (there, page) = (wall.clone(), log.clone());
+    agent.line.twist(move |of, _| {
+        if *of == page {
+            DirBuilder::new().recursive(true).mode(0o700).create(&there).unwrap();
+        }
+    });
     agent.run(|control| {
         until("a trouble", || control.troubles().contains_key(&Some(log.clone())));
         agent.line.heal();
@@ -179,10 +205,13 @@ fn an_arrival_that_was_cut_goes_on() {
         let me = &agent.setup.device;
         invite(&mut alice, me);
         cut(&agent, log, named);
-        remove(&mut alice, me);
-        // It comes in where it was, and learns that it is out. The same welcome serves once.
         agent.run(|control| {
+            // Nothing is new there.
+            agent.until("it is in", Book::follows);
+            remove(&mut alice, me);
+            control.news(log);
             agent.until("it is out", Book::is_over);
+            // The same welcome serves once.
             invite(&mut alice, me);
             until("it is in again", || {
                 control.news(log);
@@ -207,6 +236,7 @@ fn an_arrival_that_was_cut_is_judged_again() {
         invite(&mut bob, me);
         cut(&agent, log, named);
         pair::revoke(&crowd.g, &mut crowd.g.ledger.clone(), &b.machine.id);
+        agent.run(|control| until("a trouble", || is_told(control, log)));
         put_right(&mut alice, &b.machine.id, me);
         agent.run(|_| agent.until("it is in", Book::follows));
         assert_eq!(agent.desk.book().entered, std::slice::from_ref(&a.machine.id), "{named}");
@@ -215,6 +245,31 @@ fn an_arrival_that_was_cut_is_judged_again() {
         assert!(["1.new/state", "2/state"].iter().all(|state| place.join(state).exists()));
         assert!(!place.join("1/state").exists());
     }
+}
+
+/// The machine was off for longer than the relay keeps its entries.
+#[test]
+fn an_arrival_that_was_cut_is_told_once_its_welcome_is_gone() {
+    let crowd = Arc::new(Crowd::new());
+    let [a, _b] = homes(&crowd);
+    let (log, mut alice) = (&a.place.log, inside(&crowd.g, &a));
+    let state = tempfile::tempdir().unwrap();
+    let agent = published(&crowd, state.path());
+    let me = &agent.setup.device;
+    invite(&mut alice, me);
+    cut(&agent, log, false);
+    let welcome = last(&crowd, log);
+    emptied(&agent, log, move |number| number <= welcome);
+    agent.run(|control| {
+        until("a trouble", || is_told(control, log));
+        remove(&mut alice, me);
+        invite(&mut alice, me);
+        until("it is in", || {
+            control.news(log);
+            agent.desk.book().follows()
+        });
+        until("the trouble passes", || !is_told(control, log));
+    });
 }
 
 /// A newcomer to the directory leaves its keys in a log of its own, and whoever is on the list of
@@ -240,7 +295,7 @@ fn nothing_is_made_of_a_log_before_a_welcome() {
             control.news(&log);
             agent.desk.book().follows()
         });
-        until("a look at the other", || agent.line.reads(&deposit) > 0);
+        until("a whole look at the other", || agent.line.reads(&deposit) >= 2);
     });
     // The relay lists the logs in their order: once this one was read, so was the first.
     let later = iter::repeat_with(|| made(&crowd, me, first)).find(|log| *log > deposit).unwrap();
@@ -248,10 +303,92 @@ fn nothing_is_made_of_a_log_before_a_welcome() {
     // It was read once, twice alike.
     assert_eq!(agent.line.reads(&deposit), 2);
     assert_eq!((last(&crowd, &deposit), channel(&agent, &deposit).exists()), (1, false));
-    let vault = state.path().join("vault");
-    let vault = Vault::open(&vault, &vault_name(me), Key::Given(&GIVEN)).unwrap();
+    let vault = vault(&agent);
     assert!(vault.get(&format!("channel {log} 1")).unwrap().is_some());
     assert!(vault.get(&format!("channel {deposit} 1")).unwrap().is_none());
+}
+
+/// It writes that down after its first round, for a machine that is killed, and as it stops.
+#[test]
+fn a_start_goes_on_from_where_the_last_one_looked() {
+    for is_killed in [false, true] {
+        let crowd = Arc::new(Crowd::new());
+        let state = tempfile::tempdir().unwrap();
+        let agent = published(&crowd, state.path());
+        let store = state.path().join("arrivals/state");
+        let another = || made(&crowd, &agent.setup.device, b"\0\0");
+        let early = another();
+        let (killed, late) = agent.run(|control| {
+            until("a look", || agent.line.reads(&early) >= 2);
+            let rounds = agent.line.rounds();
+            until("the next round", || {
+                control.news(&early);
+                agent.line.rounds() > rounds
+            });
+            let (killed, late) = (fs::read(&store).unwrap(), another());
+            until("another look", || {
+                control.news(&late);
+                agent.line.reads(&late) >= 2
+            });
+            (killed, late)
+        });
+        if is_killed {
+            fs::write(&store, killed).unwrap();
+        }
+        // The relay lists the logs in their order.
+        let last = early.clone().max(late.clone());
+        let later = iter::repeat_with(another).find(|later| *later > last).unwrap();
+        agent.run(|_| until("another start", || agent.line.reads(&later) > 0));
+        assert_eq!(agent.line.reads(&early), 2, "{is_killed}");
+        assert_eq!(agent.line.reads(&late), if is_killed { 4 } else { 2 });
+    }
+}
+
+/// The relay no longer has the change that goes with the welcome.
+#[test]
+fn a_welcome_that_opens_nothing_is_told_until_another_one_does() {
+    let crowd = Arc::new(Crowd::new());
+    let [a, _b] = homes(&crowd);
+    let (log, mut alice) = (&a.place.log, inside(&crowd.g, &a));
+    let state = tempfile::tempdir().unwrap();
+    let agent = published(&crowd, state.path());
+    let me = &agent.setup.device;
+    invite(&mut alice, me);
+    let change = last(&crowd, log) - 1;
+    emptied(&agent, log, move |number| number == change);
+    agent.run(|control| until("a trouble", || is_told(control, log)));
+    agent.line.heal();
+    agent.run(|control| {
+        until("the same after a start", || is_told(control, log));
+        remove(&mut alice, me);
+        invite(&mut alice, me);
+        until("it is in", || {
+            control.news(log);
+            agent.desk.book().follows()
+        });
+        until("the trouble passes", || !is_told(control, log));
+    });
+}
+
+/// The vault comes from a copy that was made before the machine first ran.
+#[test]
+fn a_vault_without_the_key_of_the_arrivals_leaves_the_channels() {
+    let crowd = Arc::new(Crowd::new());
+    let [a, _b] = homes(&crowd);
+    let mut alice = inside(&crowd.g, &a);
+    let state = tempfile::tempdir().unwrap();
+    let agent = let_in(&crowd, state.path(), &mut alice);
+    vault(&agent).remove("arrivals").unwrap();
+    agent.run(|control| {
+        alice.desk.say("hello");
+        alice.settle();
+        agent.until("the note", |book| book.notes() == ["hello"]);
+        let said = "the key in the vault does not open the folder `arrivals`";
+        let is_told = |control: &Control| {
+            control.troubles().get(&None).is_some_and(|why| why.starts_with(said))
+        };
+        until("a trouble", || is_told(control));
+    });
 }
 
 /// The door reads the logs one after the other, in the order of the list.

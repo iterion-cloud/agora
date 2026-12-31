@@ -79,7 +79,7 @@ A device that is not in a channel has only its `Arrivals`. To come in:
 | `Waits(More)` | Call it again |
 | `Waits(_)` | Nobody let this device in yet. Try later |
 | `In { client, by }` | It is in. **Give the store its [name](#coming-in) before the client reads anything. Show the owner who let it in, `by`, and who is there, `members`**: only that author vouches for the group. Read the log to its end before you write |
-| `Refused { by, why }` | This welcome lets nobody in, and the next call goes on after it. If a store is in the directory given, leave it there, and give an empty one. `Revoked`: the directory has revoked its author. `Mls("stage welcome")`: it was made with a key package that this device does not have any more. `Invitation`: what it needs has passed its retention, or its author read another log. `Identity`: the change that lets this device in does not count. The members have this device in their group all the same, until one of them removes it and invites it again: wait an hour, then `ask` |
+| `Refused { by, why }` | This welcome lets nobody in, and the next call goes on after it. If a store is in the directory given, leave it there, and give an empty one. `Revoked`: the directory has revoked its author. `Mls("stage welcome")`: it was made with a key package that this device does not have any more. `Invitation`: what it needs has passed its retention, or its author read another log. `Identity`: the change that lets this device in does not count. The members have this device in their group all the same, until one of them removes it and invites it again: wait an hour, then `ask`. `refused` says that this device is in that state, after a restart too, until another welcome lets it in |
 | `Unjudged { number, why, .. }` | `Directory(Ahead)`: read the directory further. Otherwise update the client, or tell the owner. If it stays, `skip` goes past it. Once the directory revokes its author, it is `Refused` |
 | `Refused` with `unknown_log`, as an error | This account is not on the access list yet. The invitation puts it there |
 | `Exists` | The directory given has the store of an earlier time in this channel. Give an empty one |
@@ -87,7 +87,7 @@ A device that is not in a channel has only its `Arrivals`. To come in:
 
 `let_in_by` names the author of the welcome again, until you call `know_who_let_in`: a crash may come before you have shown it.
 
-**Give `enter` a directory that nothing else opens, and rename it once the answer is `In`.** At a start, a store under the first name is an arrival that was cut. Give it to `enter` again, with the same key, before anything else: the answer is `In` once more, or `Refused` when the author of the welcome was revoked meanwhile. So a welcome never serves twice, and a device that was taken out does not come back by an old one.
+**Give `enter` a directory that nothing else opens. Once the answer is `In`, drop the client, rename that directory, and `open` it there.** At a start, a store under the first name is an arrival that was cut. Give it to `enter` again, with the same key, before anything else: the answer is `In` once more, or `Refused` when the author of the welcome was revoked meanwhile. So a welcome never serves twice, and a device that was taken out does not come back by an old one.
 
 The first call reads the log from its start, once. Nothing before the change that lets this device in can be opened.
 
