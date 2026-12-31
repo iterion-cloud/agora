@@ -44,6 +44,8 @@ pub enum Error {
     /// Another directory took the place of the locked one.
     Replaced,
     Exists,
+    /// With `OlderDirectory` or `Directory(Another)`, no entry is to blame: the directory given
+    /// is not the one that this channel goes by.
     Group(group::Error),
     /// This device cannot go on past the oldest entry.
     Stopped(group::Error),
@@ -66,10 +68,6 @@ pub enum Error {
     /// The relay gave this request twice the same number, which this device has already
     /// passed.
     Misplaced(RequestId),
-    /// The directory given does not have the lines that this request cites, since
-    /// `change_directory`. It does not leave: the others would stop at it, or wait for
-    /// those lines. Read the directory further, or `withdraw` it.
-    OtherDirectory(RequestId),
     /// A device that this change or this welcome lets in was revoked, or removed, since. It
     /// leaves for none of them: `withdraw` it. After a welcome, remove those who are still
     /// members. Then invite again the ones that may come in.
@@ -221,12 +219,8 @@ enum Fate {
 #[derive(Serialize, Deserialize)]
 struct Outgoing {
     append: Append,
-    /// How far the directory went when it was signed: it cites that line.
-    directory: Point,
     /// Which note of this epoch it is, from 1. 0 for what is older, or no note.
     nth: u32,
-    /// The relay put it where this device had already read: the others may read it there.
-    misplaced: bool,
     fate: Fate,
 }
 impl Outgoing {
@@ -266,8 +260,6 @@ struct State {
     seen: Number,
     /// The last change settled. The relay refuses a note that cites less.
     changed: Number,
-    /// How far the host had read the directory. It only goes forward.
-    directory: Option<Point>,
     outbox: VecDeque<Outgoing>,
     /// The digests of the notes given up since the last change that counts. They are not
     /// sent again, and may still come back.
@@ -360,8 +352,6 @@ enum Last {
     Declined(Code),
     /// Under a number that this device has already passed.
     Misplaced(EntryNumber),
-    /// It cites lines that the directory given does not have.
-    OtherDirectory,
     /// It would give the keys of the group to a device that is out.
     Unwelcome,
 }
@@ -370,7 +360,6 @@ impl Last {
         match self {
             Self::Declined(code) => Error::Declined(request, *code),
             Self::Misplaced(_) => Error::Misplaced(request),
-            Self::OtherDirectory => Error::OtherDirectory(request),
             Self::Unwelcome => Error::Unwelcome(request),
         }
     }
@@ -436,7 +425,6 @@ impl Client {
             settled: position,
             seen: position.number,
             changed: Number::default(),
-            directory: None,
             outbox: VecDeque::new(),
             given_up: vec![],
             written: 0,
@@ -490,26 +478,17 @@ impl Client {
             read => read.map(|()| true),
         }
     }
-    /// After a restart, the host may give less of the directory than it had read, or the
-    /// relay may show it another one. How far it went is stored before anything else, even
-    /// for a call that then fails: that call may have told who must not read this any more.
-    fn follow(&mut self, snapshot: Snapshot<'_>) -> Result<(State, Provider, Group), Error> {
-        let mut state = self.store.read()?;
+    /// Nothing goes on by a directory that is not the one of this channel, or that ends
+    /// before.
+    fn follow(&self, snapshot: Snapshot<'_>) -> Result<(State, Provider, Group), Error> {
+        let state = self.store.read()?;
         let (p, group) = state.load(&self.log)?;
-        group.check_floor(snapshot)?;
-        if let Some(before) = state.directory {
-            snapshot.follows(before)?;
-        }
-        let point = Some(snapshot.point());
-        if std::mem::replace(&mut state.directory, point) != point {
-            self.store.commit(&state)?;
-        }
         group.check_position(snapshot)?;
         Ok((state, p, group))
     }
     /// The log must be read to its end before this device writes.
     fn ready(
-        &mut self,
+        &self,
         id: &Identity<'_>,
         snapshot: Snapshot<'_>,
     ) -> Result<(State, Provider, Group), Error> {
@@ -526,20 +505,19 @@ impl Client {
         snapshot: Snapshot<'_>,
         append: Append,
         p: &Provider,
-        group: &Group,
+        mut group: Group,
     ) -> Result<RequestId, Error> {
         let request = append.request.clone();
-        let directory = snapshot.point();
+        // The others judge it by the line that it cites.
+        group.go_by(snapshot)?;
         let nth = if append.kind == Kind::Note { state.written } else { 0 };
-        let (misplaced, fate) = (false, Fate::Waiting);
-        state.outbox.push_back(Outgoing { append, directory, nth, misplaced, fate });
-        state.capture(p, group)?;
+        state.outbox.push_back(Outgoing { append, nth, fate: Fate::Waiting });
+        state.capture(p, &group)?;
         self.store.commit(&state)?;
         Ok(request)
     }
     /// Encrypt a note and keep it until the log shows it. While a note waits that was written
-    /// before the last change, or by another directory, `Pending` keeps newer ones from
-    /// overtaking it.
+    /// before the last change, `Pending` keeps newer ones from overtaking it.
     pub fn queue(
         &mut self,
         id: &Identity<'_>,
@@ -547,10 +525,8 @@ impl Client {
         plaintext: &[u8],
     ) -> Result<RequestId, Error> {
         let (mut state, p, mut group) = self.ready(id, snapshot)?;
-        // An older text that cannot leave as it is has to be written again before this one.
-        let elsewhere = |out: &Outgoing| snapshot.follows(out.directory).is_err();
-        let mut notes = state.outbox.iter().filter(|out| out.is(Kind::Note));
-        if notes.any(|out| state.is_stale(out) || elsewhere(out)) {
+        // An older text that a change left behind has to be written again before this one.
+        if state.outbox.iter().any(|out| state.is_stale(out)) {
             return Err(Error::Pending);
         }
         if state.gaps.len() >= GAPS {
@@ -565,7 +541,7 @@ impl Client {
         };
         let append = group.write(&p, id, snapshot, env, plaintext)?;
         state.written += 1;
-        self.keep(state, snapshot, append, &p, &group)
+        self.keep(state, snapshot, append, &p, group)
     }
     /// Look at the group as the last entry settled left it.
     pub fn group<T>(&self, look: impl FnOnce(&Group) -> T) -> Result<T, Error> {
@@ -613,7 +589,7 @@ impl Client {
         let (state, p, mut group) = self.ready(id, snapshot)?;
         let content = prepare(&p, &mut group)?;
         let append = self.sign(id, snapshot, state.settled, Detail::Change, content)?;
-        self.keep(state, snapshot, append, &p, &group)
+        self.keep(state, snapshot, append, &p, group)
     }
     fn sign(
         &self,
@@ -644,7 +620,7 @@ impl Client {
         let Some(statement) = group.unannounced(id, snapshot)? else { return Ok(None) };
         let detail = Detail::Revocation { statement };
         let append = self.sign(id, snapshot, state.settled, detail, vec![])?;
-        self.keep(state, snapshot, append, &p, &group).map(Some)
+        self.keep(state, snapshot, append, &p, group).map(Some)
     }
     /// The notes that the log may still show, the oldest first, those given up left
     /// out. A host that lost the answer of `queue` finds here what the store kept.
@@ -668,13 +644,6 @@ impl Client {
     /// cut off: tell the owner. A change that counts here empties it.
     pub fn ahead(&self) -> Result<BTreeSet<DeviceId>, Error> {
         Ok(self.store.read()?.ahead)
-    }
-    /// Whether the relay said of this request that it is where this device had already read. When
-    /// it is a change that can no longer leave as it is, its author has to come back as a new
-    /// device.
-    pub fn is_misplaced(&self, request: &RequestId) -> Result<bool, Error> {
-        let state = self.store.read()?;
-        Ok(state.find(request).is_ok_and(|at| state.outbox[at].misplaced))
     }
     /// Write down that this channel is over for the host, for good.
     pub fn end(&mut self) -> Result<(), Error> {
@@ -738,19 +707,11 @@ impl Client {
             }
             _ => false,
         };
-        let why = if snapshot.follows(out.directory).is_err() {
-            Some(Last::OtherDirectory)
-        } else if is_out {
-            Some(Last::Unwelcome)
-        } else {
-            None
-        };
-        match (self.refused.as_ref().filter(|(refused, _)| *refused == request), why) {
-            // The directory was read further since.
-            (Some((_, Last::OtherDirectory)), None) => self.refused = None,
-            (Some((_, last)), _) => return Err(last.error(request)),
-            (None, Some(last)) => return Err(self.refuse(request, last)),
-            (None, None) => (),
+        if let Some((_, last)) = self.refused.as_ref().filter(|(refused, _)| *refused == request) {
+            return Err(last.error(request));
+        }
+        if is_out {
+            return Err(self.refuse(request, Last::Unwelcome));
         }
         connect(t, &self.device)?;
         if out.is(Kind::Welcome) && !self.is_quiet(&state, t)? {
@@ -795,8 +756,6 @@ impl Client {
                 // An entry that is not after what it cites counts for nobody.
                 return Err(self.refuse(request, last));
             }
-            state.outbox[next].misplaced = true;
-            self.store.commit(&state)?;
             return Err(last.error(request));
         }
         state.seen = state.seen.max(ack.number.into());
@@ -856,11 +815,10 @@ impl Client {
         }
     }
     /// Let go of a note that a change left behind, or of a request that `flush_one` saw
-    /// refused for good, misplaced before what it cites, signed for another directory, or
-    /// welcoming a device that is out. Such a request is let go once the log, read since the
-    /// refusal, does not have it: a note would leave twice, and the author of a change that
-    /// counts would be cut off. The text is not kept: the caller queues it again if it still
-    /// matters.
+    /// refused for good, misplaced before what it cites, or welcoming a device that is out.
+    /// Such a request is let go once the log, read since the refusal, does not have it: a note
+    /// would leave twice, and the author of a change that counts would be cut off. The text is
+    /// not kept: the caller queues it again if it still matters.
     pub fn withdraw(&mut self, request: &RequestId) -> Result<(), Error> {
         let mut state = self.store.read()?;
         let at = state.find(request)?;
@@ -957,23 +915,11 @@ impl Client {
         }
         Ok(progress)
     }
-    /// How far the directory went, in the calls of this device or in what counted: the last
-    /// change, and the revocations. The one given must go on from there.
+    /// How far the directory went in what counted in this channel, and in what this device
+    /// wrote there. The channel goes by it for good: the owner compares it with the directory
+    /// that a call refused.
     pub fn directory(&self) -> Result<Point, Error> {
-        let state = self.store.read()?;
-        let counted = state.load(&self.log)?.1.directory();
-        Ok(state.directory.filter(|given| given.number >= counted.number).unwrap_or(counted))
-    }
-    /// Go by this directory, in place of the one remembered. For the owner to decide, when the
-    /// relay keeps showing less of it, or another one: a revocation that cites the lines that go
-    /// does not count any more, and whoever was revoked there can read again.
-    pub fn change_directory(&mut self, snapshot: Snapshot<'_>) -> Result<(), Error> {
-        let mut state = self.store.read()?;
-        let (p, mut group) = state.load(&self.log)?;
-        group.change_directory(snapshot)?;
-        state.directory = Some(snapshot.point());
-        state.capture(&p, &group)?;
-        self.store.commit(&state)
+        Ok(self.store.read()?.load(&self.log)?.1.directory())
     }
     /// Forget what the relay announced or showed past the last entry settled, and believe
     /// it again. For the owner to decide, when the relay keeps showing less.
@@ -1008,6 +954,8 @@ impl Client {
         let ready = state.inbox.pop_front().filter(|held| held.twice);
         let Some(Fetched { entry, .. }) = ready else { return Ok(None) };
         let (mut p, mut group) = state.load(&self.log)?;
+        // First: no entry is to blame for a directory that is not the one of this channel.
+        group.check_position(Snapshot::last(ledger)?)?;
         let own = entry.device == self.device;
         let before = state.outbox.len();
         let nth = state.find(&entry.request).ok().map(|at| state.outbox[at].nth);

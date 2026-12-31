@@ -15,12 +15,13 @@ use agora_contract::{
     },
 };
 use agora_core::{
+    directory::Sight,
     frame::Author,
     group::{self, Group, Identity},
 };
 use common::{Grown, clock, request};
 use crowd::{AGENT, CAROL, Crowd, LAPTOP, Member};
-use pair::{Host, Link, Pair, declined, made, only_group, pair, revoke};
+use pair::{Host, Link, Pair, declined, longer, made, only_group, pair, revoke};
 use std::sync::atomic::Ordering::Relaxed;
 
 /// Alice administers, without the client. Bob has it. Nobody else can read the log.
@@ -317,6 +318,37 @@ fn no_welcome_leaves_by_a_directory_that_misses_a_revocation() {
     for _ in 0..2 {
         let held = bob.flush_one(&link).map_err(only_group);
         assert_eq!(held.map(|_| ()), Err(group::Error::OlderDirectory));
+    }
+    assert_eq!(link.posts.get(), posts);
+}
+
+/// Its change counted for everyone. The relay then showed Bob a false directory, and he signed the
+/// welcome by it: nobody else could judge it.
+#[test]
+fn no_welcome_leaves_that_was_signed_by_another_directory() {
+    let crowd = Crowd::new();
+    let (_, mut bob) = start(&crowd);
+    let link = Link::new(&crowd.g, &crowd.g.member.id);
+    let carol = Newcomer::new(&crowd, CAROL);
+    let to = [carol.publish().id.device.clone()];
+    bob.take(&link, &to[0]).unwrap();
+    bob.invite(&to).unwrap();
+    bob.flush(&link);
+    bob.read(&link);
+    let right = longer(&crowd.g, &bob.ledger);
+    bob.ledger = longer(&crowd.g, &bob.ledger);
+    bob.welcome().unwrap().unwrap();
+    bob.ledger = right;
+    let posts = link.posts.get();
+    for _ in 0..2 {
+        for held in [bob.flush_one(&link).map(|_| ()), bob.welcome().map(|_| ())] {
+            let held = held.map_err(only_group);
+            assert!(
+                matches!(held, Err(group::Error::Directory(Sight::Another { .. }))),
+                "{held:?}"
+            );
+        }
+        bob.reopen();
     }
     assert_eq!(link.posts.get(), posts);
 }

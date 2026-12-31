@@ -282,7 +282,10 @@ fn nothing_is_made_of_a_log_before_a_welcome() {
     let agent = published(&crowd, state.path());
     let me = &agent.setup.device;
     let first = br#"{"kind":"person"}"#;
-    let deposit = made(&crowd, me, first);
+    // The relay lists the logs in their order: once the second one was read, so was the first.
+    let mut two = [(); 2].map(|()| made(&crowd, me, first));
+    two.sort();
+    let [deposit, second] = two;
     let (log, chain, p, group) = pair::made(g, Class::Internal);
     crowd.open(&log);
     write_first(&crowd, &crowd.carol.id, &log, first);
@@ -295,11 +298,10 @@ fn nothing_is_made_of_a_log_before_a_welcome() {
             control.news(&log);
             agent.desk.book().follows()
         });
-        until("a whole look at the other", || agent.line.reads(&deposit) >= 2);
+        until("a whole look", || [&deposit, &second].iter().all(|log| agent.line.reads(log) >= 2));
     });
-    // The relay lists the logs in their order: once this one was read, so was the first.
-    let later = iter::repeat_with(|| made(&crowd, me, first)).find(|log| *log > deposit).unwrap();
-    agent.run(|_| until("another start", || agent.line.reads(&later) > 0));
+    write_first(&crowd, &g.admin.id, &second, first);
+    agent.run(|_| until("another start", || agent.line.reads(&second) > 2));
     // It was read once, twice alike.
     assert_eq!(agent.line.reads(&deposit), 2);
     assert_eq!((last(&crowd, &deposit), channel(&agent, &deposit).exists()), (1, false));
@@ -335,10 +337,13 @@ fn a_start_goes_on_from_where_the_last_one_looked() {
         if is_killed {
             fs::write(&store, killed).unwrap();
         }
-        // The relay lists the logs in their order.
-        let last = early.clone().max(late.clone());
-        let later = iter::repeat_with(another).find(|later| *later > last).unwrap();
-        agent.run(|_| until("another start", || agent.line.reads(&later) > 0));
+        let rounds = agent.line.rounds();
+        agent.run(|control| {
+            until("a whole round", || {
+                control.news(&early);
+                agent.line.rounds() > rounds + 1
+            });
+        });
         assert_eq!(agent.line.reads(&early), 2, "{is_killed}");
         assert_eq!(agent.line.reads(&late), if is_killed { 4 } else { 2 });
     }
@@ -426,14 +431,17 @@ fn another_invitation_opens_a_channel_whose_store_serves_no_more() {
 /// The door reads the logs one after the other, in the order of the list.
 #[test]
 fn a_log_that_is_never_the_same_does_not_hold_the_others() {
-    let crowd = Arc::new(Crowd::new());
-    let g = &crowd.g;
-    let [a, _b] = homes(&crowd);
-    let (log, mut alice) = (&a.place.log, inside(g, &a));
+    // One time in two, the other one comes first.
+    let mut draws = iter::repeat_with(|| {
+        let crowd = Arc::new(Crowd::new());
+        let (homes, other) = (homes(&crowd), made(&crowd, crowd.id(AGENT).device, b"\0\0"));
+        (crowd, homes, other)
+    });
+    let (crowd, [a, _b], other) = draws.find(|(_, [a, _], other)| *other < a.place.log).unwrap();
+    let mut alice = inside(&crowd.g, &a);
     let state = tempfile::tempdir().unwrap();
     let agent = published(&crowd, state.path());
-    let mut others = iter::repeat_with(|| made(&crowd, &agent.setup.device, b"\0\0"));
-    let other = others.find(|other| other < log).unwrap();
+    write_first(&crowd, &crowd.g.admin.id, &other, b"\0\0");
     invite(&mut alice, &agent.setup.device);
     let (of, mut answers) = (other.clone(), 0u64);
     agent.line.twist(move |log, page| {

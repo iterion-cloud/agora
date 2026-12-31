@@ -25,6 +25,7 @@ use bench::{
         GIVEN, Machine, Told, copy, enrol, invite, let_in, published, remove, stock, stores, until,
     },
 };
+use common::Grown;
 use crowd::{AGENT, Crowd};
 use std::{
     fs,
@@ -36,7 +37,7 @@ use std::{
         atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed},
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 fn say(alice: &mut Player<'_>, text: &str) {
@@ -338,6 +339,47 @@ fn a_desk_that_fails_as_all_stops_changes_nothing() {
     });
 }
 
+/// The relay showed this machine a false directory. Its owner approves the right one, once.
+#[test]
+fn the_owner_approves_a_directory_for_all_the_channels() {
+    let crowd = Arc::new(Crowd::new());
+    let [a, b] = homes(&crowd);
+    let mut alice = inside(&crowd.g, &a);
+    let state = tempfile::tempdir().unwrap();
+    let agent = let_in(&crowd, state.path(), &mut alice);
+    pair::revoke(&crowd.g, &mut crowd.g.ledger.clone(), &b.machine.id);
+    let right = Grown::point(&crowd.g.reader(&crowd.g.admin.id));
+    let directory = crowd.g.log.clone();
+    agent.line.twist(move |log, page| {
+        for slot in &mut page.entries {
+            if let Slot::Entry(entry) = slot
+                && *log == directory
+                && entry.number == right.number
+            {
+                entry.time = 1u8.into();
+            }
+        }
+    });
+    alice.desk.say("hello");
+    while !alice.desk.book().is_done() {
+        alice.later();
+    }
+    agent.run(|control| {
+        // What Alice announces cites the right one.
+        agent.until("it says so", |book| {
+            let two = "two directories of the organisation exist";
+            matches!(book.standing(), Some(Standing::Paused(why)) if why.en.starts_with(two))
+        });
+        agent.line.heal();
+        let asked = Instant::now();
+        let nobody = Point { number: common::at(1), digest: [9; 48].into() };
+        assert!(matches!(control.approve(nobody).recv(), Ok(Err(agora::follow::Error::Less))));
+        control.approve(right).recv().unwrap().unwrap();
+        assert!(asked.elapsed() < Duration::from_secs(5), "it waits for no round");
+        agent.until("it goes on", |book| book.follows() && book.notes() == ["hello"]);
+    });
+}
+
 /// The door answers a first question when a second one comes, then the stop. A keeper waits for
 /// the one who asked it. `run` asks that all of them end.
 #[test]
@@ -377,7 +419,7 @@ fn a_question_that_nobody_takes_does_not_hold_the_stop() {
         say(&mut alice, "one");
         until_set(&waits);
         let elsewhere = Point { number: common::at(1), digest: [9; 48].into() };
-        let answer = running.decide(&nobody, Decision::Directory(elsewhere));
+        let answer = running.approve(elsewhere);
         until_set(&asked);
         running.stop();
         free.store(true, Relaxed);

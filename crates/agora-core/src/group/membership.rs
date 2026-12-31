@@ -9,23 +9,25 @@ use agora_contract::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 
-/// A device that the log shut out.
-#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
-struct Barred {
-    /// The first revocation that says it: what it wrote before still counts.
-    since: EntryNumber,
-    /// The one that this revocation goes by.
-    directory: Point,
-}
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub(super) struct State {
+    /// What the last change that counted cites. The next one cites no less.
     floor: Point,
-    barred: BTreeMap<DeviceId, Barred>,
+    /// See `Group::directory`.
+    directory: Point,
+    /// The devices that the log shut out, each by the first revocation that says it: what it
+    /// wrote before still counts.
+    barred: BTreeMap<DeviceId, EntryNumber>,
     pending: Option<(Point, Vec<u8>)>,
 }
 impl State {
     pub(super) fn new(floor: Point) -> Self {
-        Self { floor, barred: BTreeMap::new(), pending: None }
+        Self { floor, directory: floor, barred: BTreeMap::new(), pending: None }
+    }
+    fn go_by(&mut self, point: Point) {
+        if point.number > self.directory.number {
+            self.directory = point;
+        }
     }
 }
 fn device(credential: &Credential) -> Result<DeviceId, Error> {
@@ -53,42 +55,27 @@ impl Group {
         if self.membership.barred.contains_key(id) { Err(Error::Revoked) } else { Ok(()) }
     }
     pub(super) fn allowed_at(&self, id: &DeviceId, n: EntryNumber) -> Result<(), Error> {
-        if self.membership.barred.get(id).is_some_and(|barred| barred.since < n) {
+        if self.membership.barred.get(id).is_some_and(|since| *since < n) {
             Err(Error::Revoked)
         } else {
             Ok(())
         }
     }
-    /// Refuse the directory of another organisation, and one from before the point that the
-    /// last change that counted cites. It only goes forward.
-    pub fn check_floor(&self, snapshot: Snapshot<'_>) -> Result<(), Error> {
-        check_directory(self.inner.extensions(), snapshot.ledger)?;
-        snapshot.follows(self.membership.floor)
-    }
-    /// The same for what the revocations that counted cite.
-    pub fn check_position(&self, snapshot: Snapshot<'_>) -> Result<(), Error> {
-        self.check_floor(snapshot)?;
-        self.barred_by().try_for_each(|point| snapshot.follows(point))
-    }
-    /// The others passed a revocation that cites another directory. This device would judge
-    /// the next entries by it, alone and without a word.
-    pub(super) fn check_revocations(&self, ledger: &Ledger) -> Result<(), Error> {
-        self.barred_by().try_for_each(|point| Snapshot::new(ledger, point).map(|_| ()))
-    }
-    fn barred_by(&self) -> impl Iterator<Item = Point> {
-        self.membership.barred.values().map(|barred| barred.directory)
-    }
-    /// How far the directory went, in what counted here: the last change and the revocations.
+    /// How far the directory went in what counted here, and in what this device wrote. The
+    /// group goes by it for good: by another one, the others would not be with it any more.
     pub fn directory(&self) -> Point {
-        let floor = self.membership.floor;
-        self.barred_by().fold(floor, |far, at| if at.number > far.number { at } else { far })
+        self.membership.directory
     }
-    /// The owner says that this directory is the right one: the revocations that cite another
-    /// one count for nothing, as for the others.
-    pub fn change_directory(&mut self, snapshot: Snapshot<'_>) -> Result<(), Error> {
+    /// Refuse a directory that this group does not go by: one that ends before, and has to be
+    /// read on, and one that has something else there.
+    pub fn check_position(&self, snapshot: Snapshot<'_>) -> Result<(), Error> {
         check_directory(self.inner.extensions(), snapshot.ledger)?;
-        let has = |barred: &Barred| snapshot.ledger.sight(barred.directory) == Sight::There;
-        self.membership.barred.retain(|_, barred| has(barred));
+        snapshot.follows(self.membership.directory)
+    }
+    /// What this device signs now cites this directory. Store the group before that leaves.
+    pub fn go_by(&mut self, snapshot: Snapshot<'_>) -> Result<(), Error> {
+        self.check_position(snapshot)?;
+        self.membership.go_by(snapshot.point);
         Ok(())
     }
     /// A newcomer has not read the revocations before it. It sees in the directory,
@@ -212,9 +199,9 @@ impl Group {
             return Err(Error::Identity);
         }
         for id in ids {
-            let barred = Barred { since: entry.number, directory: frame.header.directory };
-            self.membership.barred.entry(id.clone()).or_insert(barred);
+            self.membership.barred.entry(id.clone()).or_insert(entry.number);
         }
+        self.membership.go_by(frame.header.directory);
         Ok(())
     }
     fn may_remove(
@@ -397,7 +384,7 @@ impl Group {
         }
         let point = frame.header.directory;
         let snapshot = Snapshot::new(ledger, point)?;
-        self.check_floor(snapshot)?;
+        snapshot.follows(self.membership.floor)?;
         let msg = MlsMessageIn::tls_deserialize_exact_bytes(frame.content)
             .map_err(|_| Error::Encoding)?
             .try_into_protocol_message()
@@ -450,6 +437,7 @@ impl Group {
         }
         self.membership.pending = None;
         self.membership.floor = point;
+        self.membership.go_by(point);
         Ok(())
     }
 }

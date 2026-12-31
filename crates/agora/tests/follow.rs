@@ -9,7 +9,10 @@ mod crowd;
 mod pair;
 use agora::follow::{Error, Follow};
 use agora_awslc::AwsLc;
-use agora_contract::relay::{Audience, Entry, Page, Slot};
+use agora_contract::{
+    frame::Point,
+    relay::{Audience, Entry, Page, Slot},
+};
 use agora_core::directory::Ledger;
 use bench::{HOSTILE, Way};
 use common::{Grown, kept};
@@ -133,7 +136,12 @@ fn a_file_that_changed_is_not_read() {
     let last = whole.rfind(r#""payload":""#).unwrap() + 40;
     let mut other = whole.clone();
     other.replace_range(last..=last, if &whole[last..=last] == "A" { "B" } else { "A" });
-    for text in [other, whole.replacen(r#""time":"#, r#""time":1"#, 1), "[]".to_owned()] {
+    // Its owner approved nothing.
+    let point = Point { number: common::at(1), ..Grown::point(&g.ledger) };
+    let approved = format!(r#""approved":{}"#, serde_json::to_string(&point).unwrap());
+    let approved = whole.replacen(r#""approved":null"#, &approved, 1);
+    let time = whole.replacen(r#""time":"#, r#""time":1"#, 1);
+    for text in [other, time, approved, "[]".to_owned()] {
         assert_ne!(text, whole);
         fs::write(&file, text).unwrap();
         assert!(matches!(open(&g, &root), Err(Error::Damaged)));
@@ -233,22 +241,25 @@ fn the_right_directory_takes_the_place_of_a_false_one() {
             entry.time = 1u8.into();
         }
     });
-    let wrong = follow.read(&way).unwrap().position();
+    let wrong = Grown::point(&follow.read(&way).unwrap());
     let right = Grown::point(&g.ledger);
     // As long as the relay does not show it, nothing changes.
     assert!(matches!(follow.change(&way, right), Err(Error::Less)));
     way.heal();
-    assert_eq!(follow.read(&way).unwrap().position(), wrong);
+    assert_eq!(Grown::point(&follow.read(&way).unwrap()), wrong);
+    assert!(![wrong, right].map(|point| follow.denies(point)).contains(&true));
     assert_eq!(follow.change(&way, right).unwrap().position(), g.ledger.position());
-    // One that holds already is not read again.
-    way.asked.borrow_mut().clear();
-    follow.change(&way, right).unwrap();
-    assert_eq!(way.asked.borrow().len(), 2);
     let mut ledger = g.ledger.clone();
     revoke(&g, &mut ledger, &g.machine.id);
     follow.read(&way).unwrap();
+    // Nobody approved what comes after.
+    let after = Point { number: Grown::point(&ledger).number, ..wrong };
+    let points = [wrong, right, after];
+    assert_eq!(points.map(|point| follow.denies(point)), [true, false, false]);
     drop(follow);
-    assert_eq!(open(&g, &root).unwrap().ledger().position(), ledger.position());
+    let follow = open(&g, &root).unwrap();
+    assert_eq!(follow.ledger().position(), ledger.position());
+    assert_eq!(points.map(|point| follow.denies(point)), [true, false, false]);
 }
 
 /// In a wait, in the list of a server, or in one page of two.
@@ -358,7 +369,7 @@ fn a_reading_waits_for_the_one_under_way() {
     assert_eq!(second, ledger.position());
 }
 
-/// The owner approves the same directory for two channels.
+/// The owner gives the same answer twice.
 #[test]
 fn a_decision_waits_for_the_one_under_way() {
     let g = Grown::new();
@@ -372,10 +383,33 @@ fn a_decision_waits_for_the_one_under_way() {
     follow.read(&way).unwrap();
     let right = Grown::point(&g.ledger);
     let change = |way: &Way<'_>| follow.change(way, right).unwrap().position();
-    let (second, ledger) = at_once(&g, 3, |way| _ = change(way), change);
+    let (second, ledger) = at_once(&g, 2, |way| _ = change(way), change);
     assert_eq!((second, follow.ledger().position()), (ledger.position(), ledger.position()));
-    // The second one found it right.
-    let files = fs::read_dir(root.join(g.log.as_str())).unwrap();
-    let names = files.map(|file| file.unwrap().file_name().into_string().unwrap());
-    assert!(names.into_iter().all(|name| !name.starts_with("2-")));
+}
+
+/// What a client is given, it does not remember. So nothing is given before it is on the disk,
+/// and never less of it, even when this device starts again while the relay hides the end.
+#[test]
+fn what_was_given_is_given_again_after_a_restart() {
+    let g = Grown::new();
+    let (root, way) = (root(), Way::new(&g, &g.member.id, &g.log));
+    let follow = open(&g, &root).unwrap();
+    follow.read(&way).unwrap();
+    let (before, mut ledger) = (g.ledger.position(), g.ledger.clone());
+    revoke(&g, &mut ledger, &g.machine.id);
+    // The disk refuses the line that revokes the machine.
+    let wall = root.join(g.log.as_str()).join("next");
+    fs::create_dir(&wall).unwrap();
+    assert!(matches!(follow.read(&way), Err(Error::Store(_))));
+    assert_eq!(follow.ledger().position(), before);
+    fs::remove_dir(&wall).unwrap();
+    assert_eq!(follow.read(&way).unwrap().position(), ledger.position());
+    drop(follow);
+    twist(&way, move |page| {
+        page.entries.retain(|slot| slot.number().get() <= before.number.get());
+        page.last = before.number;
+    });
+    let follow = open(&g, &root).unwrap();
+    assert!(matches!(follow.read(&way), Err(Error::Less)));
+    assert!(follow.ledger().revoked(&g.machine.id).is_some());
 }

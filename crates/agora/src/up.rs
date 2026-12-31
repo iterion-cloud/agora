@@ -11,6 +11,7 @@ use agora_client::{
     Arrival, Arrivals, Client, Error, Look, Provider, Transport, logs, make, twice,
 };
 use agora_contract::{
+    frame::Point,
     ids::{DeviceId, Digest, LogId, Number, RequestId},
     policy::{Class, InForce, Rejected},
     relay::{Audience, Chain, Kind, Log, Progress, Ready, Slot, WAIT_LOGS, Wait},
@@ -253,9 +254,11 @@ struct Rung {
     moved: bool,
     stop: bool,
     asked: Vec<(LogId, Asked)>,
-    /// For the door alone.
+    /// For the door alone, as what follows.
     makes: Vec<Make>,
+    chosen: Vec<Chosen>,
 }
+type Chosen = (Point, Sender<Result<(), follow::Error>>);
 /// Wakes one thread.
 #[derive(Default)]
 struct Bell {
@@ -274,7 +277,8 @@ impl Bell {
     /// Until something rings, up to that long. A stop stays.
     fn wait(&self, up_to: Duration) -> Rung {
         let quiet = |rung: &mut Rung| {
-            let is_asked = !rung.asked.is_empty() || !rung.makes.is_empty();
+            let is_asked =
+                !(rung.asked.is_empty() && rung.makes.is_empty() && rung.chosen.is_empty());
             !rung.news && !rung.moved && !rung.stop && !is_asked
         };
         let held = self.moved.wait_timeout_while(lock(&self.rung), up_to, quiet);
@@ -387,6 +391,17 @@ impl Control {
     pub fn rules(&self, log: &LogId) -> Receiver<Result<InForce, Undone>> {
         let (answer, answered) = channel();
         self.give(log, Asked::Rules(answer));
+        answered
+    }
+    /// The owner says that the directory that goes by this point is the right one, whatever this
+    /// machine went by. It is said once, for all the channels: each of them then goes on, or is
+    /// over when a false one decided something there. An error changes nothing.
+    pub fn approve(&self, point: Point) -> Receiver<Result<(), follow::Error>> {
+        let (answer, answered) = channel();
+        let shared = lock(&self.shared);
+        if !shared.stopped {
+            self.door.ring(|rung| rung.chosen.push((point, answer)));
+        }
         answered
     }
     /// To the keeper of this channel, or to the door when there is none.
@@ -532,16 +547,25 @@ impl Control {
         }
     }
     /// How long a keeper that asks for `wait` leaves its log alone, once it has read as far as
-    /// `last`. `late` counts how many times in a row the relay did not show all that it spoke of.
-    fn rest(&self, log: &LogId, wait: Duration, last: Option<Number>, late: &mut u32) -> Duration {
+    /// `last`. `late` counts how many times in a row the relay did not show all that it spoke of,
+    /// and has where that was: one that goes on is asked again soon.
+    fn rest(
+        &self,
+        log: &LogId,
+        wait: Duration,
+        last: Option<Number>,
+        late: &mut (Number, u32),
+    ) -> Duration {
         // Something stops it, and it chose how long to leave that alone.
         let Some(last) = last else { return wait };
         let shared = lock(&self.shared);
         // No wait names it, and the list does not either.
         let Some(known) = shared.logs.get(log) else { return wait.min(UNHEARD) };
         known.goes.hear(last);
-        *late = if known.goes.last() > last { late.saturating_add(1) } else { 0 };
-        wait.min(match *late {
+        let before = if late.0 == last { late.1 } else { 0 };
+        let times = if known.goes.last() > last { before.saturating_add(1) } else { 0 };
+        *late = (last, times);
+        wait.min(match times {
             0 if shared.heard.contains(log) => REREAD,
             0 => UNHEARD,
             times => again(times),
@@ -812,10 +836,15 @@ impl<'s, T: Relay> Door<'s, '_, T> {
             if rung.moved {
                 next = next.min(last + CALM);
             }
-            if rung.news || !rung.asked.is_empty() {
+            if rung.news || !rung.asked.is_empty() || !rung.chosen.is_empty() {
                 next = Instant::now();
             }
             // Whoever asked may be gone.
+            for (point, answer) in rung.chosen {
+                let Ways { relay, follow, .. } = self.ways;
+                let done = follow.change(relay, point).map(|_| control.directory(follow, true));
+                _ = answer.send(done);
+            }
             for (request, audience, answer) in rung.makes {
                 let Ways { relay, machine, .. } = self.ways;
                 _ = answer.send(make(relay, &machine.id, &request, audience).map_err(Undone::from));
@@ -855,15 +884,6 @@ impl<'s, T: Relay> Door<'s, '_, T> {
     /// For a channel without a keeper: only a welcome can be waiting there.
     fn decide(&mut self, log: &LogId, decision: Decision) -> Result<(), Error> {
         match (decision, &mut self.arrivals) {
-            (Decision::Directory(to), _) => match self.ways.follow.change(self.ways.relay, to) {
-                Ok(_) => {
-                    self.ways.control.directory(self.ways.follow, true);
-                    Ok(())
-                }
-                Err(follow::Error::Relay(why)) => Err(why),
-                Err(follow::Error::Store(why)) => Err(why.into()),
-                Err(_) => Err(Error::NotWaiting),
-            },
             (Decision::Skip(number), Some(arrivals)) => arrivals.skip(log, number),
             _ => Err(Error::NotWaiting),
         }
@@ -1192,7 +1212,7 @@ impl Drop for Leaves<'_> {
 
 fn keep<T: Relay>(ways: Ways<'_, T>, bell: &Bell, mut keeper: Keeper<'_>, rest: Duration) {
     let _leaves = Leaves(ways.control, keeper.log().clone());
-    let (mut next, mut late) = (Instant::now() + rest, 0);
+    let (mut next, mut late) = (Instant::now() + rest, (Number::default(), 0));
     loop {
         let left = next.saturating_duration_since(Instant::now());
         let rung = bell.wait(left.min(ASK));
@@ -1207,12 +1227,8 @@ fn keep<T: Relay>(ways: Ways<'_, T>, bell: &Bell, mut keeper: Keeper<'_>, rest: 
             match asked {
                 Asked::Decide(decision, answer) => {
                     let done = keeper.decide(ways.relay, ways.desk, decision);
-                    match decision {
-                        Decision::Forget => ways.control.forget(keeper.log()),
-                        Decision::Directory(_) if done.is_ok() => {
-                            ways.control.directory(ways.follow, true);
-                        }
-                        _ => (),
+                    if let Decision::Forget = decision {
+                        ways.control.forget(keeper.log());
                     }
                     _ = answer.send(done);
                 }
@@ -1372,7 +1388,7 @@ mod tests {
 
     #[test]
     fn a_log_is_read_again_until_it_shows_what_was_announced() {
-        let ((control, _), mut late) = (control(0), 0);
+        let ((control, _), mut late) = (control(0), (Number::default(), 0));
         control.keeper(&log(1));
         let mut rest = |last: u8| control.rest(&log(1), REREAD, Some(last.into()), &mut late);
         // No wait names it yet.
@@ -1386,6 +1402,10 @@ mod tests {
         assert_eq!(control.names()[&log(1)], 4u8.into());
         control.forget(&log(1));
         assert_eq!(rest(2), REREAD);
+        // One that goes on does not wait longer each time.
+        control.heard(ready(&[(1, 6)]));
+        assert_eq!([3, 4, 4, 5].map(|last| rest(last).as_secs()), [5, 5, 10, 5]);
+        assert_eq!(rest(6), REREAD);
         // What stops a keeper is left alone longer each time, whatever names its log.
         for wait in [1, 2, 4, 300].map(Duration::from_secs) {
             assert_eq!(control.rest(&log(9), wait, None, &mut late), wait);

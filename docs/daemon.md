@@ -152,7 +152,7 @@ badly. The rest is told at once.
 | `Warns` | The same, and its owner has to know something. Notes still leave |
 | `Away` | No answer, a relay that stops, or a ceiling of its rate |
 | `Paused` | Nothing leaves before the owner or the relay does something: the words say what stops this device |
-| `Over` | This device was removed or revoked, or the channel is closed. The keeper ends |
+| `Over` | This device was removed or revoked, it went by a false directory there, or the channel is closed. The keeper ends |
 
 - **`Over` is the last word on a channel**, and only `entered` opens it again. So a keeper says it once
   it is sure. When the relay says that a log is closed, the channel is `Paused`, and over once the relay
@@ -177,19 +177,25 @@ badly. The rest is told at once.
   the directory that the process holds, and asks `Desk::may_leave`: a revocation that another keeper has
   read, a line that the relay spoke of and nobody has read yet, or a stop, holds all that has not left.
 - **`Keeper::decide` does what only the owner decides**: `Forget` what the relay announced and does not
-  show, `Skip` an entry, or go by the `Directory` that they approved. See
+  show, or `Skip` an entry. See
   [the client](client.md#reading). **The words say what the entry is, and what is lost by going past it.**
   It is judged once more first: when what stopped it is mended, it is read and not passed.
 - **When two directories exist, or the relay shows less of it, a channel goes on being read and nothing
   leaves.** The words give the line and the digest of both: the one that this device read, and the one
   that the channel, or the entry that stops it, goes by, or else the one where the pages of the relay end.
-  When a revocation that counted here goes by the other one, reading stops too, and no entry is to be
-  passed for that. The owner compares them with the holder of the organisation's key and gives the right
-  point. The daemon then reads the directory again from its first line, unless the one it has goes by that
-  point and the relay shows all of it, and changes nothing when the relay does not show it. **To approve a
-  shorter directory forgets what only the longer one held**: a device that was revoked there alone can
-  read again. Every channel shares the new one, and each asks for its own decision. What was written under
-  the other one is given back to the desk.
+  When the channel itself goes by the other one, or by a line that this device no longer has, reading
+  stops too, and no entry is to be passed for that.
+- **The owner says once which directory is the right one, for all the channels**, by `Control::approve`,
+  or `Follow::change` without `up`. They compare both with the holder of the organisation's key, and give
+  the right point. The daemon then reads the directory again from its first line, and changes nothing when
+  the relay does not show that point. **To approve a shorter directory forgets what only the longer one
+  held.** The next start remembers what was approved.
+- **Each channel then answers for itself.** One where the false directory decided nothing goes on. One where
+  it did is `Over`: a change or a revocation counted by it, or this device wrote by it, and the
+  others go by another one [for good](client.md#the-directory-that-a-channel-goes-by). The notes that waited
+  are given back. An administrator removes this device there and invites it again, with the same keys. What
+  it wrote by the false directory, even `Sent`, has to be written again. When the false line comes after the
+  point that was approved, the channel waits, and the words ask the owner again.
 - A note given back to the desk may still come: the desk then hears `Sent`. Once, a member may have
   read it and this device never will: when the relay put it twice where this device had already read.
   The [message identifier](message.md) tells readers that it is the same one.
@@ -279,7 +285,7 @@ directory, makes the way to the relay from the token, and calls `Control::stop` 
 - **When the relay was restored, its directory is another log.** The daemon does not follow it by itself:
   the owner [compares it with a person](directory.md#after-a-restore), then gives it. As long as it lacks
   a line that counted in the former one, whose folder is beside it, nothing leaves and nobody comes in.
-  The decision `Directory` says that it is right as it is.
+  `Control::approve`, with its last line, says that it is right as it is.
 
 | `up` answers | What to do |
 |---|---|
