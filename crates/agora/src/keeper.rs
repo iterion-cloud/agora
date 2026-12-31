@@ -161,8 +161,8 @@ fn later(say: Say) -> Told {
 
 const FALSE: Two = (
     "this device went by a false directory in this channel: it has to be removed there, and \
-     invited again",
-    "cet appareil a suivi un faux annuaire dans ce canal : il faut l'en retirer, puis le réinviter",
+     invited again. What it wrote there meanwhile may have been read by nobody, even if it was sent",
+    "cet appareil a suivi un faux annuaire dans ce canal : il faut l'en retirer, puis le réinviter. Ce qu'il y a écrit entre-temps n'a peut-être été lu par personne, même envoyé",
 );
 const LEFT: Two = (
     "a device that this one let in reads nothing: an administrator has to take it out, \
@@ -320,7 +320,7 @@ impl<'a> Keeper<'a> {
         let standing = match say {
             Say::Away => Standing::Away,
             Say::Paused(why) => Standing::Paused(self.locate(&halt, why)),
-            Say::Over(why) => Standing::Over(why.into()),
+            Say::Over(why) => Standing::Over(self.farewell(why)),
         };
         // The directory that revokes this device can be read before the log: nobody knows what left.
         let gives_back = matches!(standing, Standing::Over(_))
@@ -824,6 +824,18 @@ impl<'a> Keeper<'a> {
     fn went_astray(&self) -> bool {
         let point = self.client.as_ref().and_then(|client| client.directory().ok());
         point.is_some_and(|point| self.follow.denies(point))
+    }
+
+    /// The last words on this channel. What was written there by a false directory has to be found
+    /// again: where, and up to which entry.
+    fn farewell(&self, why: Two) -> Words {
+        let at = self.client.as_ref().and_then(|client| client.position().ok());
+        let Some(at) = at.filter(|_| why == FALSE) else { return why.into() };
+        let (log, n) = (&self.place.log, at.number.get());
+        Words::from(why).and(
+            &format!(". The channel is {log}, and this device read it up to the entry {n}"),
+            &format!(". Le canal est {log}, et cet appareil l'a lu jusqu'à l'entrée {n}"),
+        )
     }
 
     /// What the owner has to compare: the entry that stops this device, or the two directories.

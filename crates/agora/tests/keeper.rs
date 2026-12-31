@@ -734,6 +734,10 @@ fn the_owner_says_once_which_directory_is_the_right_one() {
             said.starts_with("this device went by a false directory in this channel"),
             "{said}"
         );
+        // All but the note of Alice.
+        let read = kinds(&alice).len() - 1;
+        let place = format!("The channel is {}, and this device read it up to", b.place.log);
+        assert!(said.ends_with(&format!("{place} the entry {read}")), "{said}");
         assert_eq!(bob.way.posts(), posts);
         // The next start says the same.
         bob.start();
