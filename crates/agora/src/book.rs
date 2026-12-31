@@ -1230,26 +1230,34 @@ impl Book {
             Some(Had { generation, until, .. }) => {
                 Ok(Claimed { generation: *generation, until: *until })
             }
-            None => Err(self.taken(at, given)),
+            None => self.taken(session, at, given),
         })
     }
 
-    /// Why a claim did not count.
-    fn taken(&self, at: &At, given: &Given) -> Fault {
+    /// Who has the work of a claim that did not count. It can be this session: it asked for more
+    /// time, and the relay did not take it.
+    fn taken(&self, session: &Session, at: &At, given: &Given) -> Result<Claimed, Fault> {
         let channel = self.channels.get(&at.channel).filter(|channel| !channel.is_over());
-        let Some(channel) = channel else { return no(Error::UnknownChannel, NO_CHANNEL) };
-        let known = channel.known.get(&at.number.get());
+        let channel = channel.ok_or_else(|| no(Error::UnknownChannel, NO_CHANNEL))?;
+        let nobody = || no(Error::Taken, TAKEN);
+        let of = &channel.known.get(&at.number.get()).ok_or_else(nobody)?.name;
         // As it was at the last message of the channel, which comes after this claim.
         let now = number(channel.time);
-        let held = known.and_then(|known| channel.claims.held(&known.name, now));
-        let Some((holder, until)) = held else { return no(Error::Taken, TAKEN) };
+        let (holder, until) = channel.claims.held(of, now).ok_or_else(nobody)?;
+        if holder.author == self.myself() && holder.session.as_ref() == Some(session) {
+            // This claim never came: only the clock of this machine tells how long ago that was.
+            let (_, generation) = channel.claims.holder(of, now);
+            let generation = generation.try_into().expect("generations start at 1");
+            let claimed = Claimed { generation, until };
+            return (given.now < until.get()).then_some(claimed).ok_or_else(nobody);
+        }
         // The session of someone else is a word that they chose.
         let who = self.rules(given).address(&holder.author);
         let left = (until.get() - channel.time).div_ceil(60);
         let hint = format!(
             "{who} holds this work, for {left} minutes at most. Go on with something else."
         );
-        no(Error::Taken, hint)
+        Err(no(Error::Taken, hint))
     }
 
     /// Nobody waits for this claim any more.

@@ -821,6 +821,39 @@ fn a_claim_that_fails_leaves_its_message_where_it_was() {
     assert_eq!(world.texts(ROOM), ["I take it.", "Read."]);
 }
 
+/// Its call gave up while the relay had it, and it comes just before the one of the next call.
+#[test]
+fn a_claim_that_comes_late_is_the_one_of_the_next_call() {
+    let mut world = World::running(free());
+    let [a, b] = ["a", "b"].map(|one| world.join(one, &format!("/work/{one}")));
+    world.says(ROOM, OTHER, Content::Action, "do it", vec![to(ME, None)]);
+    world.settle();
+    let (first, _) = world.claim(&a, "room#2").unwrap();
+    let mut late = in_hand(&mut world, ROOM);
+    world.act(|book, _| book.cancel(first));
+    let (request, bytes) = late.pop().unwrap();
+    drops(&mut world, ROOM, &request);
+    for (request, bytes) in late {
+        world.put(ROOM, Put::Mine(request, bytes));
+    }
+    world.settle();
+    let (second, at) = world.claim(&a, "room#2").unwrap();
+    let next = in_hand(&mut world, ROOM);
+    assert_eq!(next.len(), 1);
+    for (request, bytes) in [(request, bytes)].into_iter().chain(next) {
+        world.put(ROOM, Put::Mine(request, bytes));
+    }
+    world.settle();
+    let claimed = world.act(|book, given| book.claimed(&a, (second, &at), given)).unwrap();
+    assert_eq!(claimed.unwrap().generation.get(), 1);
+    assert_eq!([&a, &b].map(|one| waits(&mut world, one)), [[""; 0]; 2]);
+    let n = world.done(&a, "room#2", Some(1), Some("it works")).unwrap();
+    world.settle();
+    assert!(matches!(world.outcome(&a, n), Outcome::Sent { .. }));
+    // The next one is free to take it.
+    assert_eq!(world.takes(&b, "room#2").unwrap().generation.get(), 2);
+}
+
 /// The clock of this machine is ahead, or late. The relay gives its own time to each entry.
 #[test]
 fn a_claim_follows_the_time_of_the_log() {

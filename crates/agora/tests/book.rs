@@ -999,8 +999,12 @@ fn a_claim_that_nobody_waits_for_is_taken_back() {
     world.says(ROOM, OTHER, Content::Action, "do it", vec![]);
     world.settle();
     let (n, _) = world.claim(&a, "room#2").unwrap();
-    assert_eq!(world.claim(&a, "room#2").unwrap().0, n, "the same call waits for the same claim");
+    let (same, at) = world.claim(&a, "room#2").unwrap();
+    assert_eq!(same, n, "the same call waits for the same claim");
     world.act(|book, _| book.cancel(n));
+    // The first of the two calls gave up, and the other one still waits.
+    let answer = world.act(|book, given| book.claimed(&a, (same, &at), given)).unwrap();
+    assert!(hint(answer).contains("nobody has this work"));
     world.settle();
     let claims = |world: &World| {
         world.mine(ROOM).iter().filter(|one| matches!(one.content, Content::Claim(_))).count()

@@ -14,7 +14,7 @@ use crate::{
     room::{Dropped, Order, Room},
 };
 use agora_contract::{
-    claims::Effect,
+    claims::{Effect, Holder},
     config::{Limits, Sending},
     directory::Owner,
     harness::{Event, Reasons, Unsent},
@@ -996,7 +996,7 @@ impl Book {
                 if counts(&message) {
                     channel.wrote.insert(n, given.now);
                 }
-                self.arrived(log, at, n, &message, effect, given);
+                self.arrived(log, at, n, &message, given);
             }
         }
         self.comes(log, at, &message, given);
@@ -1029,28 +1029,22 @@ impl Book {
     }
 
     /// A text of a session is in the log.
-    fn arrived(
-        &mut self,
-        log: &LogId,
-        at: EntryNumber,
-        n: u64,
-        message: &Message,
-        effect: Effect,
-        given: &Given,
-    ) {
+    fn arrived(&mut self, log: &LogId, at: EntryNumber, n: u64, message: &Message, given: &Given) {
         let Some(session) = &message.session else { return };
         let item = self.items.remove(&n);
         match &message.content {
             Content::Claim(claim) => {
                 let Channel { known, claims, time, .. } = &self.channels[log];
                 let of = known.iter().find(|(_, known)| known.name == claim.of);
-                let held = claims.held(&claim.of, number(*time)).map(|(_, until)| until);
-                let (Effect::Claimed, Some((of, _)), Some(until)) = (effect, of, held) else {
-                    return;
-                };
+                // One that its call gave up can come just before this one, and count in its place:
+                // the session has the work all the same.
+                let us = Holder { author: self.myself(), session: Some(session.clone()) };
+                let held = claims.held(&claim.of, number(*time)).filter(|(by, _)| **by == us);
+                let (Some((of, _)), Some((_, until))) = (of, held) else { return };
                 let of = (*of).try_into().expect("it is one");
                 let at = At { channel: log.clone(), number: of };
-                let generation = claim.generation.try_into().expect("generations start at 1");
+                let (_, generation) = claims.holder(&claim.of, number(*time));
+                let generation = generation.try_into().expect("generations start at 1");
                 if let Some(speaker) = self.speakers.get_mut(session) {
                     speaker.had(Had { n, at: at.clone(), generation, until });
                 }

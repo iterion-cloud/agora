@@ -658,6 +658,20 @@ fn a_claim_that_is_refused_was_taken_by_nobody() {
     lets_go(&mut world, ROOM, &request, Dropped::Refused);
     let answer = world.act(|book, given| book.claimed(&a, (n, &place), given)).unwrap();
     assert!(hint(answer).contains("nobody has this work"));
+    // It has the work, and asks for more time.
+    let first = world.takes(&a, &format!("room#{at}")).unwrap();
+    for minutes in [10, 20] {
+        world.later(minutes * MINUTE);
+        world.tick();
+        let (n, place) = world.claim(&a, &format!("room#{at}")).unwrap();
+        let (request, _) = queues(&mut world, ROOM, &[]);
+        lets_go(&mut world, ROOM, &request, Dropped::Refused);
+        let answer = world.act(|book, given| book.claimed(&a, (n, &place), given)).unwrap();
+        match minutes {
+            10 => assert_eq!(answer.unwrap(), first),
+            _ => assert!(hint(answer).contains("nobody has this work")),
+        }
+    }
 }
 
 #[test]

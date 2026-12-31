@@ -8,7 +8,7 @@ use agora_contract::{
     claims::{Claims, Holder},
     harness::{Error, Held, Outcome, Unsent},
     ids::{LogId, MessageId, PersonId, Session},
-    message::{Address, CLAIM, Claim, Content, Message, Receipt, Reference, Scope, State},
+    message::{Address, Claim, Content, Message, Receipt, Reference, Scope, State},
     policy::{Class, Writers},
 };
 use serde_json::{Value, json};
@@ -1112,9 +1112,7 @@ impl Story {
                 format!("{session} takes {name}, and ends it: {}", done.is_ok())
             }
             Err(_) => {
-                // It can hold the work already, and the relay refuse the claim that asks again.
-                let is_refused = self.pages.refused.contains(CLAIM);
-                assert!(holder != Some(&ours) || is_refused, "{}", self.why());
+                assert!(holder != Some(&ours), "{}", self.why());
                 format!("{session} is too late for {name}")
             }
         }

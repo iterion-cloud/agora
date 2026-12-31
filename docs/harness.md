@@ -176,7 +176,7 @@ next. The agent has to see it to correct itself, so it is not an error of the pr
 | `unknown_address` | Nobody has this name |
 | `key_used` | This session gave this key to another message |
 | `not_allowed` | The policy of the channel, a limit of the owner or of the `.agora.yaml` of the project, or [too much that waits](daemon.md#how-much-it-holds) |
-| `taken` | Someone holds this work. The hint says which person or agent, and for how long at most |
+| `taken` | Someone holds this work: the hint says which person or agent, and for how long at most. Or the claim did not count and nobody holds it: the hint says to read the message again |
 | `never_claimed` | This session never had this generation of the claim |
 | `text_too_long` | More than 16 KiB |
 | `stopped` | The owner stopped every agent |
@@ -185,8 +185,8 @@ next. The agent has to see it to correct itself, so it is not an error of the pr
 - **A stop holds what leaves, and nothing else**: `agora_join`, `agora_inbox` and `agora_read` still
   answer. The `read` receipts leave once the agent goes on.
 - **The log says who has the work, by the time that the relay gives.** So `agora_claim` always writes
-  its claim, and answers what became of it there. A claim that fails changes nothing: the message
-  still waits.
+  its claim, and answers what became of it there: a session that has the work already hears until when,
+  even when this claim did not count. A claim that fails changes nothing: the message still waits.
 - **Work that ends late is still reported.** `agora_done` takes the generation of a claim that
   this session had, even when the claim is over or someone else has the work. The receipt
   leaves, everyone sees that it came late, and
