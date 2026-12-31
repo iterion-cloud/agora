@@ -7,8 +7,9 @@
 
 use crate::server::{Caller, Heard};
 use agora_contract::{
-    harness::{Asked, Envelope, Event, Letter},
+    harness::{Asked, Envelope, Event, Letter, Outcome, Standing},
     ids::{ChannelLabel, EntryNumber, LogId, MessageName, Number, Program, Session},
+    message::{Address, Identity},
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -23,8 +24,10 @@ const OPEN: u64 = 30 * 60;
 const HEARD: u64 = 60;
 /// The most that a watch keeps a session open after its last call.
 const KEPT: u64 = 7 * 86_400;
-/// How many times a session that does not look at its inbox hears of one message.
+/// How many times a session hears of one message, whatever happens between.
 const TOLD: u8 = 3;
+/// No store gives a position beyond this one. A watch that says it has nothing to go on from.
+const FAR: u64 = 1 << 52;
 /// How many sessions are remembered. The one that called the longest ago goes first.
 pub const SEATS: usize = 1000;
 /// How many messages are remembered, those that were read included.
@@ -69,15 +72,26 @@ impl Seat {
     }
 }
 
+/// Who wrote a message, and to whom. What the owner calls them changes, and this does not.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Signed {
+    pub author: Identity,
+    pub session: Option<Session>,
+    pub to: Vec<Address>,
+}
+
 /// A message as it comes from a channel, with what the settings of the owner say of it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Arrived {
     pub at: At,
     pub letter: Letter,
-    /// The session of this agent that its author named.
-    pub to: Option<Session>,
+    pub signed: Signed,
+    /// The sessions of this agent, on this machine, that its author named. Each of them gets it.
+    pub to: Vec<Session>,
     /// The session of this agent that wrote it, on this machine: it never waits for that one.
     pub by: Option<Session>,
+    /// It is for a session of this agent on another machine, and wakes there.
+    pub elsewhere: bool,
     /// The rule says `deliver`, and not `keep`.
     pub wakes: bool,
     /// The programs to try first.
@@ -88,32 +102,53 @@ pub struct Arrived {
 struct Held {
     #[serde(flatten)]
     came: Arrived,
-    /// No session has the letter, as far as anyone knows.
-    waits: bool,
-    told: Option<Told>,
+    /// One for each session that it names here. One alone when it names none.
+    shares: Vec<Share>,
+    /// What each session heard of it, since it wakes.
+    heard: BTreeMap<Session, Said>,
 }
 
-/// The session that was woken for a message.
+/// A copy of a message, which one session has to get.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-struct Told {
-    session: Session,
+struct Share {
+    to: Option<Session>,
+    /// No session has it, as far as anyone knows.
+    waits: bool,
+    /// The session that was woken for it.
+    told: Option<Session>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct Said {
     /// How many times its watch has printed it.
-    heard: u8,
-    /// Its inbox showed it.
+    times: u8,
+    /// One of them was since it was woken.
+    printed: bool,
+    /// Its inbox has shown it since it was woken.
     listed: bool,
 }
 
 impl Held {
     fn label(&self) -> ChannelLabel {
-        let name = self.came.letter.message.as_str();
-        let label = name.split_once('#').expect("a name holds a label and a number").0;
-        label.try_into().expect("the label of a name is one")
+        label(&self.came.letter.message)
     }
     fn names(&self, session: &Session) -> bool {
-        self.came.to.as_ref() == Some(session)
+        self.came.to.contains(session)
     }
     fn is_of(&self, session: &Session) -> bool {
         self.came.by.as_ref() == Some(session)
+    }
+    fn waits(&self) -> bool {
+        self.shares.iter().any(|share| share.waits)
+    }
+    fn is_told(&self, session: &Session) -> bool {
+        self.shares.iter().any(|share| share.waits && share.told.as_ref() == Some(session))
+    }
+    fn said(&self, session: &Session) -> Said {
+        self.heard.get(session).copied().unwrap_or_default()
+    }
+    fn can_hear(&self, session: &Session) -> bool {
+        self.said(session).times < TOLD
     }
 }
 
@@ -123,6 +158,10 @@ struct Stored {
     event: Event,
 }
 
+fn label(name: &MessageName) -> ChannelLabel {
+    let label = name.as_str().split_once('#').expect("a name holds a label and a number").0;
+    label.try_into().expect("the label of a name is one")
+}
 fn session(event: &Event) -> &Session {
     match event {
         Event::Message { session, .. }
@@ -216,6 +255,7 @@ impl Mail {
         if let Some(old) = &forgotten {
             self.seats.remove(old);
             self.events.retain(|stored| self::session(&stored.event) != old);
+            self.letters.iter_mut().for_each(|held| _ = held.heard.remove(old));
         }
         forgotten
     }
@@ -243,31 +283,41 @@ impl Mail {
             return;
         }
         // A watch may still hear a session that passes for closed.
-        if let Some(to) = came.to.clone().filter(|_| came.wakes)
-            && self.seats.get(&to).is_some_and(|seat| !seat.is_open(now))
-        {
-            self.store(tells(&came.letter, to));
-        }
-        self.letters.push_back(Held { came, waits: true, told: None });
+        let is_over = |to: &&Session| self.seats.get(*to).is_some_and(|seat| !seat.is_open(now));
+        let over = came.to.iter().filter(|_| came.wakes).filter(is_over);
+        let over: Vec<_> = over.map(|to| tells(&came.letter, to.clone())).collect();
+        over.into_iter().for_each(|event| self.store(event));
+        let named = came.to.iter().cloned().map(Some);
+        let nobody = came.to.is_empty().then_some(None);
+        let shares = named.chain(nobody).map(|to| Share { to, waits: true, told: None }).collect();
+        self.letters.push_back(Held { came, shares, heard: BTreeMap::new() });
         while self.letters.len() > LETTERS {
             // What was read goes first.
-            let read = self.letters.iter().position(|held| !held.waits);
+            let read = self.letters.iter().position(|held| !held.waits());
             self.letters.remove(read.unwrap_or(0));
             self.settle();
         }
     }
 
-    /// The settings of the owner changed: `see` writes again what they say of each message.
-    /// Call [`Mail::wake`] next. One that wakes nobody any more is not told either.
+    /// What is said of the messages changed: `see` writes it again for each. Call [`Mail::wake`]
+    /// next. One that wakes nobody any more is not told either, and wakes later as new.
     pub fn review(&mut self, mut see: impl FnMut(&mut Arrived)) {
         for held in &mut self.letters {
             see(&mut held.came);
             if !held.came.wakes {
-                held.told = None;
-                let name = &held.came.letter.message;
-                self.events.retain(|stored| message(&stored.event) != Some(name));
+                held.shares.iter_mut().for_each(|share| share.told = None);
+                held.heard.clear();
             }
         }
+        let kept = self.letters.iter().filter(|held| !held.came.wakes);
+        let kept: BTreeSet<_> = kept.map(|held| &held.came.letter.message).collect();
+        self.events.retain(|stored| message(&stored.event).is_none_or(|name| !kept.contains(name)));
+    }
+
+    /// This channel is forgotten, and its messages with it.
+    pub fn forget(&mut self, channel: &LogId) {
+        self.letters.retain(|held| held.came.at.channel != *channel);
+        self.settle();
     }
 
     /// What became of a draft of a session. One that is forgotten hears nothing.
@@ -313,88 +363,126 @@ impl Mail {
         self.events.push_back(Stored { position: self.last, event });
     }
 
-    /// Looks again at every message that waits, and wakes one session for each. Call it
-    /// when a message came, after each call or question of a watch, and as time passes: a
+    /// Looks again at every message that waits, and wakes one session for each of its shares. Call
+    /// it when a message came, after each call or question of a watch, and as time passes: a
     /// session opened, or another one closed. `may` says whether the limits let this
-    /// channel reach a session. Tells whether a watch has something to hear.
+    /// channel reach a session. Tells whether a watch has something new to hear.
     pub fn wake(&mut self, may: impl Fn(&Seat, &ChannelLabel) -> bool, now: u64) -> bool {
         self.now = now;
         let open: Vec<_> = self.seats.iter().filter(|(_, seat)| seat.is_open(now)).collect();
         let mut moves = vec![];
         for (i, held) in self.letters.iter().enumerate() {
             let came = &held.came;
-            if !held.waits || !came.wakes {
+            if !held.waits() || !came.wakes {
                 continue;
             }
             let label = held.label();
+            let reached: Vec<_> = open.iter().filter(|(_, seat)| may(seat, &label)).collect();
+            let find = |one: &Session| reached.iter().find(|(session, _)| *session == one);
             let rank = |seat: &Seat| {
                 let is = |program: &Program| Some(program) == seat.program.as_ref();
                 came.prefer.iter().position(is).unwrap_or(came.prefer.len())
             };
-            let reached =
-                || open.iter().filter(|(session, seat)| may(seat, &label) && !held.is_of(session));
+            // Those that it names have a share of their own.
+            let others =
+                reached.iter().filter(|(session, _)| !held.names(session) && !held.is_of(session));
             // Nothing wakes a session that no watch hears.
-            let best = reached().max_by_key(|(session, seat)| {
+            let other = others.max_by_key(|(session, seat)| {
                 let wrote = seat.wrote.get(&came.at.channel);
                 let watched = seat.is_watched(now);
-                (held.names(session), watched, Reverse(rank(seat)), wrote, seat.called)
+                (held.can_hear(session), watched, Reverse(rank(seat)), wrote, seat.called)
             });
-            let told = held.told.as_ref();
-            let told = told.and_then(|told| {
-                let (_, seat) = reached().find(|(session, _)| **session == told.session)?;
-                Some((told, seat.is_watched(now) || told.heard > 0 || told.listed))
-            });
-            let stays = match (told, best) {
-                (None, None) => held.told.is_none(),
-                (None, Some(_)) => false,
-                // It keeps what it knows of, unless the one that is named opens.
-                (Some((told, knows)), Some((best, seat))) => {
-                    told.session == **best || !held.names(best) && (knows || !seat.is_watched(now))
+            for (j, share) in held.shares.iter().enumerate().filter(|(_, share)| share.waits) {
+                let named = share.to.as_ref().and_then(find);
+                let best = named.or(other);
+                let told = share.told.as_ref().and_then(find);
+                let stays = match (told, best) {
+                    (None, None) => share.told.is_none(),
+                    (None, Some(_)) => false,
+                    // It keeps what it knows of, unless the one that is named opens. What it could
+                    // only hear later goes to one that a watch hears now, and what it hears no
+                    // more goes to any other.
+                    (Some((told, seat)), Some((best, to))) => {
+                        let Said { printed, listed, .. } = held.said(told);
+                        let hears =
+                            held.can_hear(told) && (seat.is_watched(now) || !to.is_watched(now));
+                        told == best || named.is_none() && (printed || listed || hears)
+                    }
+                    (Some(_), None) => unreachable!("the best is at least that one"),
+                };
+                if !stays {
+                    moves.push((i, j, best.map(|(session, _)| (*session).clone())));
                 }
-                (Some(_), None) => unreachable!("the best is at least that one"),
-            };
-            if !stays {
-                moves.push((i, best.map(|(session, _)| (*session).clone())));
             }
         }
-        let some = moves.iter().any(|(_, to)| to.is_some());
-        for (i, to) in moves {
+        let mut some = false;
+        for (i, j, to) in moves {
             let held = &mut self.letters[i];
-            let told = to.clone().map(|session| Told { session, heard: 0, listed: false });
-            let before = std::mem::replace(&mut held.told, told);
-            let letter = held.came.letter.clone();
-            // The one that is named may still hear of it.
-            if let Some(before) = before.filter(|before| !held.names(&before.session)) {
-                let event = tells(&letter, before.session);
-                self.events.retain(|stored| stored.event != event);
+            let is_new = to.as_ref().is_some_and(|to| !held.is_told(to));
+            let before = std::mem::replace(&mut held.shares[j].told, to.clone());
+            // One that is named may still hear of it, and one that has another share of it does.
+            let before = before.filter(|one| !held.names(one) && !held.is_told(one));
+            let gone = before.map(|one| tells(&held.came.letter, one));
+            let mut news = None;
+            if let Some(to) = to.filter(|_| is_new) {
+                if let Some(said) = held.heard.get_mut(&to) {
+                    (said.printed, said.listed) = (false, false);
+                }
+                news = held.can_hear(&to).then(|| tells(&held.came.letter, to));
             }
-            if let Some(session) = to {
-                self.store(tells(&letter, session));
+            if let Some(gone) = gone {
+                self.events.retain(|stored| stored.event != gone);
+            }
+            if let Some(news) = news {
+                self.store(news);
+                some = true;
             }
         }
+        // Nobody looked at the limits of one that is over, and those of the others change.
+        self.events.retain(|stored| {
+            let Some(name) = message(&stored.event) else { return true };
+            let seat = self.seats.get(session(&stored.event));
+            seat.is_some_and(|seat| may(seat, &label(name)))
+        });
         some
     }
 
-    /// Whether this message waits for this session: another one that it names, that is open
-    /// and that the limits let it reach, has it for itself.
+    /// The shares of this message that wait for this session: its own when the message names it.
+    /// Otherwise every one but those of the sessions that are open and that the limits let it
+    /// reach, which have them for themselves.
     fn waits(
         &self,
         held: &Held,
         session: &Session,
         may: impl Fn(&Seat, &ChannelLabel) -> bool,
         now: u64,
-    ) -> bool {
+    ) -> Vec<usize> {
         let label = held.label();
         let reached = |one: &Session| self.seats.get(one).filter(|seat| may(seat, &label));
-        let named = held.came.to.as_ref().filter(|to| *to != session).and_then(reached);
-        held.waits
-            && !held.is_of(session)
-            && reached(session).is_some()
-            && !named.is_some_and(|seat| seat.is_open(now))
+        if held.is_of(session) || reached(session).is_none() {
+            return vec![];
+        }
+        let is_its = |share: &Share| match &share.to {
+            Some(to) if held.names(session) => to == session,
+            Some(to) => !reached(to).is_some_and(|seat| seat.is_open(now)),
+            None => true,
+        };
+        let its = held.shares.iter().enumerate().filter(|(_, share)| share.waits && is_its(share));
+        its.map(|(j, _)| j).collect()
     }
 
-    /// The oldest messages that wait for this session, and whether others do. It knows of
-    /// them from there on, and of what became of its drafts, which the same answer holds.
+    /// Whether any message waits for this session.
+    pub fn has_some(
+        &self,
+        session: &Session,
+        may: impl Fn(&Seat, &ChannelLabel) -> bool,
+        now: u64,
+    ) -> bool {
+        self.letters.iter().any(|held| !self.waits(held, session, &may, now).is_empty())
+    }
+
+    /// The messages that wait for this session, the oldest first, and whether others do. It knows
+    /// of them from there on, and of what became of its drafts, which the same answer holds.
     pub fn inbox(
         &mut self,
         session: &Session,
@@ -402,16 +490,24 @@ impl Mail {
         now: u64,
     ) -> Result<(Vec<Envelope>, bool), Unknown> {
         self.seats.get(session).ok_or(Unknown)?;
-        let found = |(_, held): &(usize, &Held)| self.waits(held, session, &may, now);
+        let found = |(_, held): &(usize, &Held)| !self.waits(held, session, &may, now).is_empty();
         let found = self.letters.iter().enumerate().filter(found).map(|(i, _)| i);
         let mut list: Vec<_> = found.collect();
         let more = list.len() > LISTED;
+        // The words of its owner come first, then what has just woken it, then what wakes: the
+        // messages that are only kept hide none of these.
+        list.sort_by_key(|i| {
+            let held = &self.letters[*i];
+            let is_news = held.is_told(session) && !held.said(session).listed;
+            (held.came.letter.standing != Standing::Owner, !is_news, !held.came.wakes)
+        });
         list.truncate(LISTED);
+        list.sort_unstable();
         let mut envelopes = vec![];
         for i in list {
             let held = &mut self.letters[i];
-            if let Some(told) = held.told.as_mut().filter(|told| told.session == *session) {
-                told.listed = true;
+            if held.is_told(session) {
+                held.heard.entry(session.clone()).or_default().listed = true;
             }
             let Letter { message, kind, from, standing, .. } = held.came.letter.clone();
             envelopes.push(Envelope { message, kind, from, standing });
@@ -428,6 +524,20 @@ impl Mail {
             self::session(&stored.event) != session || !is_said
         });
         Ok((envelopes, more))
+    }
+
+    /// What became of the drafts of this session, as far as it has not heard.
+    pub fn ended(&self, of: &Session) -> Vec<Outcome> {
+        let its = self.events.iter().filter(|stored| session(&stored.event) == of);
+        let ended = its.filter_map(|stored| match stored.event.clone() {
+            Event::Sent { draft, message, .. } => {
+                Some(Outcome::Sent { message, draft: Some(draft) })
+            }
+            Event::Declined { draft, .. } => Some(Outcome::Declined { draft }),
+            Event::Refused { draft, why, .. } => Some(Outcome::Refused { draft, why }),
+            Event::Message { .. } | Event::Stopped { .. } | Event::Resumed { .. } => None,
+        });
+        ended.collect()
     }
 
     /// Where the message of this name is, and its letter. It stays there once read.
@@ -449,19 +559,25 @@ impl Mail {
         let Some(i) = self.letters.iter().position(|held| held.came.at == *at) else {
             return false;
         };
-        if !self.waits(&self.letters[i], session, may, now) {
-            return false;
-        }
-        self.letters[i].waits = false;
+        let its = self.waits(&self.letters[i], session, may, now);
+        its.iter().for_each(|j| self.letters[i].shares[*j].waits = false);
         self.settle();
-        true
+        !its.is_empty()
     }
 
     /// Nothing says any more that a message waits when it does not.
     fn settle(&mut self) {
-        let waits = self.letters.iter().filter(|held| held.waits);
-        let waits: BTreeSet<_> = waits.map(|held| &held.came.letter.message).collect();
-        self.events.retain(|stored| message(&stored.event).is_none_or(|name| waits.contains(name)));
+        let mut waits = BTreeSet::new();
+        for held in &self.letters {
+            for share in held.shares.iter().filter(|share| share.waits) {
+                let each = share.to.iter().chain(&share.told);
+                waits.extend(each.map(|one| (&held.came.letter.message, one)));
+            }
+        }
+        self.events.retain(|stored| {
+            let is_it = |name| waits.contains(&(name, session(&stored.event)));
+            message(&stored.event).is_none_or(is_it)
+        });
     }
 
     /// A watch asks: the sessions that it hears, one of them kept open.
@@ -508,12 +624,10 @@ impl Mail {
         let its: VecDeque<Stored> = its;
         let mut its: Vec<_> = its.into_iter().map(|stored| stored.event).collect();
         // The program may have ended with the line in its hands.
-        let lost = |told: &Told| told.heard < TOLD && !told.listed;
-        for held in self.letters.iter().filter(|held| held.waits) {
-            if held.told.as_ref().is_some_and(|told| told.session == *one && lost(told)) {
-                its.push(tells(&held.came.letter, one.clone()));
-            }
-        }
+        let is_lost =
+            |held: &&Held| held.is_told(one) && held.can_hear(one) && !held.said(one).listed;
+        let lost = self.letters.iter().filter(is_lost);
+        its.extend(lost.map(|held| tells(&held.came.letter, one.clone())));
         its.into_iter().for_each(|event| self.store(event));
     }
 
@@ -521,6 +635,7 @@ impl Mail {
     /// begins: it is given what the session that it keeps still has to hear, and goes on
     /// from the position that it is told, within the same question too.
     pub fn next(&mut self, hears: &Hears, after: Option<Number>) -> Heard {
+        let after = after.filter(|after| after.get() < FAR);
         let number = |n: u64| n.try_into().expect("positions stay below 2^53");
         let kept: Vec<_> = hears.keeps.iter().cloned().collect();
         let (after, all) = match after {
@@ -540,11 +655,12 @@ impl Mail {
         }
         // The one that is named and is over, and the one that was woken instead: one line.
         let is_said_twice = |event: &Event| {
-            let held =
-                self.letters.iter().find(|held| Some(&held.came.letter.message) == message(event));
-            let told = held.and_then(|held| held.told.as_ref()).map(|told| &told.session);
-            message(event).is_some()
-                && told.is_some_and(|told| told != session(event) && all.contains(told))
+            let Some(name) = message(event) else { return false };
+            let held = self.letters.iter().find(|held| held.came.letter.message == *name);
+            let mut shares = held.into_iter().flat_map(|held| &held.shares);
+            let its = shares.find(|share| share.to.as_ref() == Some(session(event)));
+            let told = its.and_then(|share| share.told.as_ref());
+            told.is_some_and(|told| told != session(event) && all.contains(told))
         };
         let found = self.events.iter().find(|Stored { position, event }| {
             *position > after && all.contains(session(event)) && !is_said_twice(event)
@@ -573,10 +689,10 @@ impl Mail {
         }
         let held =
             self.letters.iter_mut().find(|held| Some(&held.came.letter.message) == message(&event));
-        if let Some(told) = held.and_then(|held| held.told.as_mut())
-            && told.session == *session(&event)
-        {
-            told.heard = told.heard.saturating_add(1);
+        if let Some(held) = held {
+            let said = held.heard.entry(session(&event).clone()).or_default();
+            said.times = said.times.saturating_add(1);
+            said.printed = true;
         }
     }
 }

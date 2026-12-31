@@ -237,6 +237,8 @@
 {"name": "file, Project, deliver_to [\"codex\", \"sepia\", \"codex\"], refused", "type": "Project", "document": {"version": "agora.config/0", "limits": {"deliver_to": ["codex", "sepia", "codex"]}}, "verdict": "malformed"},
 {"name": "file, Project, deliver_to [\"aaaaaaaaaaaaaaaaaaaaaaaaa\"], refused", "type": "Project", "document": {"version": "agora.config/0", "limits": {"deliver_to": ["aaaaaaaaaaaaaaaaaaaaaaaaa"]}}, "verdict": "malformed"},
 {"name": "file, Project, deliver_to [\"Codex\"], refused", "type": "Project", "document": {"version": "agora.config/0", "limits": {"deliver_to": ["Codex"]}}, "verdict": "malformed"},
+{"name": "file, Project, deliver_to [\"2x\"], refused", "type": "Project", "document": {"version": "agora.config/0", "limits": {"deliver_to": ["2x"]}}, "verdict": "malformed"},
+{"name": "file, Project, deliver_to [\"my work\"], refused", "type": "Project", "document": {"version": "agora.config/0", "limits": {"deliver_to": ["my work"]}}, "verdict": "malformed"},
 {"name": "file, Project, channels [\"watch\", \"watch\"], refused", "type": "Project", "document": {"version": "agora.config/0", "limits": {"channels": ["watch", "watch"]}}, "verdict": "malformed"},
 {"name": "file, Project, channels [\"Watch\"], refused", "type": "Project", "document": {"version": "agora.config/0", "limits": {"channels": ["Watch"]}}, "verdict": "malformed"},
 {"name": "file, Project, per_hour -1, refused", "type": "Project", "document": {"version": "agora.config/0", "limits": {"per_hour": -1}}, "verdict": "malformed"},

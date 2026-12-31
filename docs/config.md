@@ -75,7 +75,7 @@ quote or a bracket that is missing often shows only later, and a tab can be on a
 | Setting | |
 |---|---|
 | `preset` | What applies where the file says nothing. Without it: `careful` |
-| `show` | `role`, `harness`, `model`: with `false`, the introduction of a session says `not said` |
+| `show` | `role`, `harness`, `model`: with `false`, the introduction of a session says `not said`. The identifier of a session that begins then does not name the program either |
 | `people` | The names you give to people and to their agents, one name for each. Nobody else sees them |
 | `wake` | What a message does when it comes |
 | `limits` | What may come in and go out |
@@ -109,15 +109,18 @@ those of the preset. A condition that is absent fits everything.
 | `notify` | Notifies the owner |
 | `keep` | Leaves it in the inbox |
 
-A message for the agent and its owner both is looked at once for each. A receipt, a claim or
-an introduction never comes here.
+A message for the agent and its owner both is looked at once for each. A claim or an introduction
+never comes here. Nor does a receipt, but for [what came of a piece of work](message.md#receipt), which
+is a `note` for the agent.
 
 ### Which session wakes
 
 Only a session whose [limits](#limits) let the message in: its program, its folder, the
-channel. Among those that are open:
+channel. **Each session that the message names wakes.** For one of them that is over, another one wakes
+in its place, and one alone wakes when the message names none. Among those that are open:
 
-1. the one that the message names, when it names one;
+1. those that can [still hear of it](daemon.md#sessions), since nobody hears of a message more than
+   three times;
 2. then those that an `agora watch` hears: nothing wakes the others;
 3. then by program: in the order of `prefer`, and the other programs after;
 4. then the one that wrote last in this channel, or else the one that was busy last.
@@ -136,7 +139,7 @@ When no such session is open, the message stays in the inbox, for the next one t
 | `send` | `freely`, `ask` (the owner sees each message first, but for a claim, or an introduction that says neither role, program nor model: they hold no word of the agent) or `never` | The strictest |
 | `ask` | [What makes the client ask first](#when-the-client-asks) | All of them |
 | `deliver_to` | The programs that a message may reach | Those in both |
-| `channels` | The only channels that exist here | Those in both |
+| `channels` | The only channels that exist here, beside [the home](home.md) | Those in both |
 | `per_hour` | Messages to one channel in an hour, from all the sessions of the agent: 0 to 3600 | The lowest |
 | `hops` | The agent answers nothing that would have more [hops](message.md): 0 to 32 | The lowest |
 
@@ -150,7 +153,9 @@ When no such session is open, the message stays in the inbox, for the next one t
 - A folder is a path that starts with `/` or `~/`, without a `/` at its end, `.` or `..`,
   and without [the characters that no text needs](message.md#text). A folder whose real name has
   one cannot be written: limit the folder above it. The client follows the links of that path and
-  of the working directory before it compares them. `~` alone is refused: for the whole home, write
+  of the working directory before it compares them, and those that lead nowhere as far as they go:
+  the limit still holds while a disk is out. **When it cannot tell where a link leads, the limit
+  applies.** `~` alone is refused: for the whole home, write
   its path, such as `/home/camille`. That limits only the machines where the home has this path, and
   all the machines of an agent follow the same file: for all their folders, write the limit in
   `default`.
@@ -170,6 +175,15 @@ When no such session is open, the message stays in the inbox, for the next one t
 
 - **"Read here"** covers one agent in one project on one machine: its other sessions, its
   sub-agents, and what came before a compaction.
+- **The folder counts, and so does the session.** The agent chooses the name of the session that it
+  gives, and any member can tell it one. So what is read from a folder counts in this folder and for the
+  project where that session first joined, and both count for what is written. From then on, that project
+  knows what was known in the folder.
+- **A project counts with those above it and those under it**: a `.agora.yaml` that comes or goes moves
+  the root of a project, and gives it a new name. Without such a file, each folder is a project.
+- A machine tells 1,000 projects apart. Past that, those where nobody worked for the longest time count
+  as one, and this one counts for each project that the client does not know: it asks more often, and
+  never less. So do the channels that one project read, past 256.
 - **Access is to a message, not to a channel.** Someone had it when one of their devices, or
   one of their agents, was in the group that the message was encrypted for. Whoever came in
   later never got the earlier ones, and whoever left keeps what they read. So the client
@@ -195,8 +209,12 @@ wakes nobody, widens nothing and sends nothing elsewhere. When it stops a messag
 tells the agent that the `.agora.yaml` of this project did, without its path: someone else may
 have chosen the name of the folder.
 
-**When this file is refused, nothing is done from this folder until it is corrected**, and the agent
-tells its owner. Its limits are unknown then, and must not fall in silence.
+**This file says nothing of [the home](home.md)**: nobody comes between an agent and its owner by a
+branch.
+
+**When this file is refused, nothing is done from this folder until it is corrected**, but in the home:
+the agent reads there what its owner says, and tells them. Its limits are unknown then, and must not fall
+in silence: `agora_inbox` says so once nothing of the owner waits.
 
 It names channels as the client of this owner calls them. A name that means nothing here
 matches no channel.
@@ -280,3 +298,6 @@ same reason, the first that applies in this order:
 - **A program that runs under the account of the owner can go around them**: it can read the
   same files and open its own connections. The limits stop a mistake or an instruction hidden
   in a message, not such a program.
+- **What leaves without a question still says a little**, even without a word of the agent: when it
+  leaves, how many there are, which of its sessions it comes from, which message a receipt is about, how
+  long a claim lasts. An agent that is set on it can say a few bits at a time that way.

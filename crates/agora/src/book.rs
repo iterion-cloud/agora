@@ -9,14 +9,16 @@
 mod channel;
 mod home;
 mod outbox;
+mod projects;
 mod rules;
 
 pub use channel::{GONE, GROUPS, KNOWN, LOST, Lost, Stands};
 pub use outbox::{DAYS, IN_HAND, RETURNS};
+pub use projects::PROJECTS;
 pub use rules::{Carried, Given, Machine, Unreadable};
 
 use crate::{
-    mail::{Arrived, At, Hears, Mail},
+    mail::{Arrived, At, Hears, Mail, Signed},
     names::Labels,
     room::{Came, Room, Standing, What as Entry, Words},
     server::{Caller, Fault, Heard},
@@ -29,29 +31,32 @@ use agora_contract::{
         Outcome, Read, Refusal, Sent, Standing as Whose, Unsent, Waiting,
     },
     ids::{
-        AgentId, DeviceId, Digest, EntryNumber, Folder, Harness, Key, LogId, MessageId,
-        MessageName, Model, Number, Party, PersonId, Role, Session,
+        AgentId, ChannelLabel, DeviceId, Digest, EntryNumber, Folder, Harness, Key, LogId,
+        MessageId, MessageName, Model, Number, Party, PersonId, Program, Role, Session,
     },
-    message::{self, Content, HOPS, Identity, Message, Receipt, Rejected, State},
+    message::{self, Content, DONE, HOPS, Identity, Message, Receipt, Rejected, State},
     policy::Class,
     relay::Position,
 };
-use agora_core::outgoing::{Contacts, Day, Refused, Sources, Verdict};
-use channel::{Channel, identity};
+use agora_core::outgoing::{Contacts, Day, Refused, Verdict};
+use channel::{Channel, Known, identity};
 use home::{Decided, Door, House};
-use outbox::{DONE, Item, Look, Place, READ, Stage, What, has_words};
-use rules::{is_there, reaches, rules_of};
+use outbox::{Item, Look, Place, READ, Stage, What, has_words};
+use projects::Projects;
+use rules::{is_there, reaches, rules_of, start_alike};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
-    io,
+    io::{
+        self,
+        ErrorKind::{InvalidInput, NotADirectory, NotFound},
+    },
+    num::NonZeroU32,
     path::{Path, PathBuf},
 };
 
 /// How many channels are followed at once. The home always finds its place.
 pub const CHANNELS: usize = 256;
-/// How many projects that read something are remembered.
-pub const PROJECTS: usize = 1000;
 /// How many people and agents are told apart by the start of their identifier. The others are
 /// called by all of it.
 pub const MET: usize = 20_000;
@@ -67,9 +72,11 @@ pub const HAD: usize = 1000;
 pub const HISTORY: u64 = 1000;
 /// The most addresses that one answer of `agora_join` holds.
 const SHOWN: usize = 10_000;
+/// The most links that are followed for one path, as many as Linux follows.
+const LINKS: u8 = 40;
 
 const NO_SESSION: &str =
-    "This client does not know this session. Call agora_join with a topic and a role.";
+    "This client does not know this session. Call agora_join with a role and no session.";
 const NO_CHANNEL: &str = "Call agora_join with your session: it lists your channels.";
 const NO_MESSAGE: &str =
     "No message has this name, or it is gone. Call agora_inbox to see what waits.";
@@ -86,17 +93,16 @@ const PAUSED: &str =
 const POLICY: &str = "Agents may not write in this channel. You can read it.";
 const LIMIT: &str = "A limit of your owner does not allow it. Do not try another way: ask them.";
 const PROJECT: &str = "The .agora.yaml of this project does not allow it. Tell your owner.";
-const UNREADABLE: &str = "The .agora.yaml of this project cannot be read, so nothing is done here. Tell your owner to correct it.";
+const UNREADABLE: &str = "The .agora.yaml of this project cannot be read, so only the channel of your owner works here. Tell them to correct it.";
 const FOLDER: &str = "The path of this folder is not plain text, so no session can work here. Tell your owner to rename it.";
 const HOUR_FULL: &str = "Too many messages went to this channel in an hour. Try again later.";
 const TOO_MANY_HOPS: &str =
     "Agents have answered each other too many times here. Ask your owner to answer.";
 const WORDS: &str = "Your owner has to see this text first. Send it with agora_send, then call agora_done without a text.";
 const WAITING_FULL: &str = "Too many messages wait to leave. Wait until some have left.";
-const KEYS_FULL: &str = "This session has written too many messages. Call agora_join with a topic to start another one.";
+const KEYS_FULL: &str = "This session has written too many messages. Call agora_join with a role and no session to start another one.";
 const NEVER: &str =
     "This session never had this claim. Give the generation that agora_claim answered, or none.";
-const READ_FULL: &str = "This project has read from too many channels. Only your owner can have it forget them. Tell them.";
 const TAKEN: &str =
     "Someone else took it first. Go on with something else, or read the message again to see who.";
 const AWAY: &str =
@@ -124,11 +130,38 @@ pub(crate) fn draft(n: u64) -> EntryNumber {
 }
 
 /// Whether a working directory is in a folder of the settings, whose `~` is `home`. Links are
-/// followed in both. A folder that is not there holds nothing by another name.
+/// followed in both, those that lead nowhere too: a text can wait while its disk is out. When
+/// nobody can tell where that folder is, its limit applies.
 pub fn inside(limit: &Folder, home: &Path, folder: &Path) -> bool {
     let limit = PathBuf::from(limit.path(&home.to_string_lossy()));
-    let limit = limit.canonicalize().unwrap_or(limit);
-    folder.starts_with(limit)
+    let limit = limit.canonicalize().ok().or_else(|| follow(&limit));
+    limit.is_none_or(|limit| folder.starts_with(limit))
+}
+
+/// Where a path that is not there leads, as far as the disk shows. Nothing when a link cannot be
+/// read, or when they turn in circles.
+fn follow(path: &Path) -> Option<PathBuf> {
+    let parts = |path: &Path| -> Vec<_> {
+        path.components().rev().map(|part| part.as_os_str().to_owned()).collect()
+    };
+    let (mut left, mut found, mut links) = (parts(path), PathBuf::new(), 0);
+    while let Some(part) = left.pop() {
+        if part == ".." {
+            found.pop();
+            continue;
+        }
+        let next = found.join(part);
+        match next.read_link() {
+            Ok(to) if links < LINKS => {
+                links += 1;
+                left.extend(parts(&to));
+            }
+            // It is no link, or nothing is there.
+            Err(e) if matches!(e.kind(), InvalidInput | NotFound | NotADirectory) => found = next,
+            Ok(_) | Err(_) => return None,
+        }
+    }
+    Some(found)
 }
 
 /// The agent that this book is for, and the person it belongs to.
@@ -187,22 +220,32 @@ struct Wrote {
     end: Option<(End, u64)>,
 }
 
+/// A claim that the log took for this session.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct Had {
+    /// The number of the claim in the book.
+    n: u64,
+    /// The message.
+    at: At,
+    generation: NonZeroU32,
+    until: Number,
+}
+
 /// A session, as others see it and as it wrote.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct Speaker {
-    /// Where it joined first. What is read there is what it knows.
+    /// Where it joined first. What it knows was read there.
     project: PathBuf,
     role: Option<Role>,
     harness: Option<Harness>,
     model: Option<Model>,
     said: BTreeMap<LogId, Said>,
-    /// The claims that it had: the channel, the number of the message, the generation.
-    had: VecDeque<(LogId, u64, u32)>,
+    had: VecDeque<Had>,
     wrote: BTreeMap<u64, Wrote>,
 }
 
 impl Speaker {
-    fn had(&mut self, claim: (LogId, u64, u32)) {
+    fn had(&mut self, claim: Had) {
         self.had.push_back(claim);
         if self.had.len() > HAD {
             self.had.pop_front();
@@ -235,21 +278,11 @@ fn is_recent(at: u64, now: u64) -> bool {
     now.saturating_sub(at) < u64::from(DRAFT_SECONDS)
 }
 
-/// What the sessions of one project had read on this machine at one moment. The texts that were
-/// written before the next reading share it: they hold nothing of what is read later.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-struct Reading {
-    project: PathBuf,
-    sources: Sources,
-    /// The channels of `sources`.
-    read: BTreeSet<LogId>,
-}
-
 /// A channel, for the owner of this machine.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Followed {
     pub log: LogId,
-    pub label: agora_contract::ids::ChannelLabel,
+    pub label: ChannelLabel,
     /// The device that let this one in.
     pub by: DeviceId,
     pub stands: Stands,
@@ -270,10 +303,7 @@ pub struct Book {
     met: BTreeSet<Identity>,
     channels: BTreeMap<LogId, Channel>,
     speakers: BTreeMap<Session, Speaker>,
-    /// What each project has read by now: a number of `readings`.
-    projects: BTreeMap<PathBuf, u64>,
-    /// Those of today, and those that a text still needs.
-    readings: BTreeMap<u64, Reading>,
+    projects: Projects,
     contacts: Contacts,
     days: Vec<Day>,
     /// The configuration in force, or the last one that was.
@@ -302,8 +332,7 @@ impl Book {
             met: BTreeSet::new(),
             channels: BTreeMap::new(),
             speakers: BTreeMap::new(),
-            projects: BTreeMap::new(),
-            readings: BTreeMap::new(),
+            projects: Projects::default(),
             contacts: Contacts::default(),
             days: vec![],
             active: None,
@@ -471,22 +500,28 @@ impl Book {
             return Err(io::Error::other(format!("{CHANNELS} channels are followed already")));
         };
         self.channels.remove(&log);
+        // Nobody knows any more who had them.
+        self.mail.forget(&log);
         Ok(())
     }
 
-    /// Everyone there can be named from now on.
-    fn meet(&mut self, room: Room<'_>) {
+    /// Everyone there can be named from now on. Tells whether the name of someone else may have
+    /// changed: two identifiers start alike.
+    fn meet(&mut self, room: Room<'_>) -> bool {
+        let mut some = false;
         for (_, owner) in room.members {
             for one in [identity(owner), Identity::Person(owner.person().clone())] {
-                if self.met.len() < MET {
+                if self.met.len() < MET && !self.met.contains(&one) {
+                    some = some || self.met.iter().any(|other| start_alike(other, &one));
                     self.met.insert(one);
                 }
             }
         }
+        some
     }
 
     /// The channel is as this room says. `at` is the entry that made it so.
-    fn see(&mut self, room: Room<'_>, at: Option<EntryNumber>) {
+    fn see(&mut self, room: Room<'_>, at: Option<EntryNumber>, given: &Given) {
         let log = room.log;
         let channel = self.channels.get_mut(log).expect("it is known");
         let moved = channel.members != room.members;
@@ -514,15 +549,15 @@ impl Book {
         if moved {
             let owners = channel.owners();
             self.stay(log, &owners);
-            self.meet(room);
+            if self.meet(room) {
+                self.review(given);
+            }
         }
         self.reclassify(log, room.policy.class);
     }
 
     fn reclassify(&mut self, log: &LogId, class: Class) {
-        let readings = self.readings.values_mut();
-        let changed = readings.filter_map(|one| one.sources.reclassify(log, class).then_some(()));
-        if changed.count() > 0 {
+        if self.projects.reclassify(log, class) {
             self.doubt();
         }
     }
@@ -544,7 +579,7 @@ impl Book {
         if let Some(house) = &mut channel.house {
             house.read(number, digest);
         }
-        self.see(room, Some(number));
+        self.see(room, Some(number), given);
         let at = (number, time);
         match what {
             Entry::Note { by, bytes } => {
@@ -590,33 +625,38 @@ impl Book {
         let channel = &self.channels[log];
         let Some(known) = channel.known.get(&number.get()) else { return };
         let Some(kind) = known.kind else { return };
+        let (author, session, to) = (known.author(), &known.session, &known.to);
+        let signed = Signed { author: author.clone(), session: session.clone(), to: to.clone() };
         let rules = self.rules(given);
-        let Some((mut wakes, prefer)) = rules.wakes(log, known) else { return };
-        let to = known.names(&self.me).cloned();
-        let is_here = to.as_ref().is_some_and(|to| self.speakers.contains_key(to));
+        let Some((wakes, prefer)) = rules.wakes(log, kind, &signed) else { return };
+        let is_here = |one: &Session| self.speakers.contains_key(one);
+        let named = known.names(&self.me).cloned();
+        let (to, others): (Vec<_>, Vec<_>) = named.partition(is_here);
         let me = self.myself();
-        if *known.author() == me && !is_here {
+        if *author == me && to.is_empty() {
             return;
         }
-        // It is for a session of this agent on another machine, which will wake there.
-        wakes &= is_here
-            || to.is_none()
-            || !channel.known.values().any(|one| {
-                !one.ours && *one.author() == me && one.session.is_some() && one.session == to
-            });
+        let is_there = |session: &Session| {
+            channel.known.values().any(|one| {
+                !one.ours && *one.author() == me && one.session.as_ref() == Some(session)
+            })
+        };
+        let elsewhere = to.is_empty() && others.iter().any(is_there);
         let letter = Letter {
             message: channel.name(number),
             kind,
-            from: rules.party(known.author(), known.session.as_ref()),
-            standing: self.whose(known.author()),
-            to: rules.parties(known),
+            from: rules.party(author, session.as_ref()),
+            standing: self.whose(author),
+            to: rules.parties(&signed.to),
             answers: known.answers.map(|number| channel.name(number)),
             text: message.text.clone(),
             taken: None,
         };
-        let by = known.session.clone().filter(|_| known.ours);
+        let by = session.clone().filter(|_| known.ours);
         let at = At { channel: log.clone(), number };
-        self.mail.arrive(Arrived { at, letter, to, by, wakes, prefer }, given.now);
+        let wakes = wakes && !elsewhere;
+        let came = Arrived { at, letter, signed, to, by, elsewhere, wakes, prefer };
+        self.mail.arrive(came, given.now);
     }
 
     fn whose(&self, author: &Identity) -> Whose {
@@ -624,18 +664,17 @@ impl Book {
         if is_owner { Whose::Owner } else { Whose::Information }
     }
 
-    /// The owner says something else of the messages that are here.
+    /// The owner says something else of the messages that are here, or a name has to be longer.
     fn review(&mut self, given: &Given) {
         let rules = rules_of!(self, given);
         self.mail.review(|came| {
-            let known = rules.channels.get(&came.at.channel);
-            let known = known.and_then(|channel| channel.known.get(&came.at.number.get()));
-            // One that is too old to be known stays as it is.
-            let Some(known) = known else { return };
-            let Some((wakes, prefer)) = rules.wakes(&came.at.channel, known) else { return };
-            (came.wakes, came.prefer) = (wakes, prefer);
-            came.letter.from = rules.party(known.author(), known.session.as_ref());
-            came.letter.to = rules.parties(known);
+            let Arrived { at, letter, signed, elsewhere, .. } = &mut *came;
+            let Some((wakes, prefer)) = rules.wakes(&at.channel, letter.kind, signed) else {
+                return;
+            };
+            letter.from = rules.party(&signed.author, signed.session.as_ref());
+            letter.to = rules.parties(&signed.to);
+            (came.wakes, came.prefer) = (wakes && !*elsewhere, prefer);
         });
     }
 
@@ -664,48 +703,61 @@ impl Book {
 
     // What the agents ask.
 
+    /// The project of this folder: the root that carries a file, or the folder itself.
+    fn root(caller: &Caller, given: &Given) -> PathBuf {
+        let carried = given.project(&caller.folder).ok().flatten();
+        carried.map_or_else(|| caller.folder.clone(), |(root, _)| root)
+    }
+
     /// Every call of a tool starts here.
     fn calls(&mut self, session: &Session, caller: &Caller, given: &Given) -> Result<(), Fault> {
         let known = self.mail.call(session, caller, given.now);
         known.map_err(|_| no(Error::UnknownSession, NO_SESSION))?;
+        let own = &self.speakers[session].project;
+        self.projects.works(own, &Self::root(caller, given), given.now);
         self.wake(given);
-        let project = given.project(&caller.folder);
-        project.map(|_| ()).map_err(|_| no(Error::NotAllowed, UNREADABLE))
+        Ok(())
+    }
+
+    /// A new session: a word, then 4 characters drawn at random. The agent chooses none of it,
+    /// since each message holds it and nobody looks at it.
+    fn begins(&mut self, caller: &Caller, given: &Given) -> Session {
+        let is_shown =
+            |active: &Active| active.config.show.unwrap_or_default().harness != Some(false);
+        // Until its owner has said that others may see it, the program is theirs to know.
+        let program =
+            caller.program.as_ref().filter(|_| self.active.as_ref().is_some_and(is_shown));
+        let word = program.map_or("session", Program::as_str);
+        let session = loop {
+            let session = named(word, given.machine.draw());
+            if !self.speakers.contains_key(&session) {
+                break session;
+            }
+        };
+        if let Some(old) = self.mail.join(&session, caller, given.now) {
+            self.speakers.remove(&old);
+        }
+        let speaker = Speaker {
+            project: Self::root(caller, given),
+            role: None,
+            harness: None,
+            model: None,
+            said: BTreeMap::new(),
+            had: VecDeque::new(),
+            wrote: BTreeMap::new(),
+        };
+        self.speakers.insert(session.clone(), speaker);
+        session
     }
 
     pub fn join(&mut self, caller: &Caller, join: Join, given: &Given) -> Result<Joined, Fault> {
-        let Join { topic, session, role, harness, model } = join;
-        let session = match (session, topic) {
-            (Some(session), _) => {
-                self.calls(&session, caller, given)?;
-                session
-            }
-            (None, Some(topic)) => {
-                let project = given.project(&caller.folder);
-                let project = project.map_err(|_| no(Error::NotAllowed, UNREADABLE))?;
-                let session = loop {
-                    let session = named(topic.as_str(), given.machine.draw());
-                    if !self.speakers.contains_key(&session) {
-                        break session;
-                    }
-                };
-                if let Some(old) = self.mail.join(&session, caller, given.now) {
-                    self.speakers.remove(&old);
-                }
-                let speaker = Speaker {
-                    project: project.map_or_else(|| caller.folder.clone(), |(root, _)| root),
-                    role: None,
-                    harness: None,
-                    model: None,
-                    said: BTreeMap::new(),
-                    had: VecDeque::new(),
-                    wrote: BTreeMap::new(),
-                };
-                self.speakers.insert(session.clone(), speaker);
-                session
-            }
-            (None, None) => return Err(no(Error::Malformed, "Give a topic, or your session.")),
+        let Join { session, role, harness, model } = join;
+        let session = match (session, &role) {
+            (Some(session), _) => session,
+            (None, Some(_)) => self.begins(caller, given),
+            (None, None) => return Err(no(Error::Malformed, "Give a role, or your session.")),
         };
+        self.calls(&session, caller, given)?;
         let speaker = self.speakers.get_mut(&session).expect("it has a seat");
         speaker.role = role.or(speaker.role.take());
         speaker.harness = harness.or(speaker.harness.take());
@@ -719,7 +771,7 @@ impl Book {
         let most = (SHOWN / self.channels.len().max(1)).min(MEMBERS);
         let me = Owner::Agent(self.me.agent.clone(), self.me.owner.clone());
         let shown = |(log, channel): (&LogId, &Channel)| {
-            // An unreadable file was refused before.
+            // Nobody knows which channels a file allows that cannot be read. `agora_inbox` says so.
             let limits = rules.limits(log, &caller.folder).ok()?;
             if channel.is_over() || !is_there(&limits, &rules.setting(log)) {
                 return None;
@@ -753,6 +805,13 @@ impl Book {
         self.tidy(given.now);
         let rules = rules_of!(self, given);
         let may = |seat: &_, label: &_| rules.may(seat, label);
+        // What the owner wrote is shown all the same, and then the agent hears why nothing else is.
+        let is_read = given.project(&caller.folder).is_ok();
+        if !is_read && !self.mail.has_some(&session, may, given.now) {
+            return Err(no(Error::NotAllowed, UNREADABLE));
+        }
+        // However late the agent comes back, it learns what became of its drafts.
+        let ended = self.mail.ended(&session);
         let shown = self.mail.inbox(&session, may, given.now);
         let (messages, more) = shown.map_err(|_| no(Error::UnknownSession, NO_SESSION))?;
         let wrote = self.speakers[&session].wrote.iter();
@@ -760,7 +819,10 @@ impl Book {
             let is_recent = |(_, at): &(End, u64)| is_recent(*at, given.now);
             wrote.waited && wrote.end.as_ref().is_none_or(is_recent)
         });
-        let drafts = recent.filter_map(|(n, _)| self.outcome(&session, *n)).collect();
+        let recent: Vec<_> = recent.filter_map(|(n, _)| self.outcome(&session, *n)).collect();
+        let mut drafts = ended;
+        drafts.retain(|one| !recent.contains(one));
+        drafts.extend(recent);
         Ok(Waiting { messages, more, drafts })
     }
 
@@ -794,52 +856,21 @@ impl Book {
         let class = channel.class_since(at.number);
         if class != Class::Public {
             let had = group.people.clone();
-            let project = self.speakers[&read.session].project.clone();
-            self.learns(project, &at.channel, class, &had)?;
+            // The class counts for the texts that were written before. What is read does not.
+            self.reclassify(&at.channel, class);
+            let here = Self::root(caller, given);
+            let places = [&*self.speakers[&read.session].project, &here];
+            self.projects.read(places, &at.channel, class, &had, given.now);
         }
         let channel = &self.channels[&at.channel];
         letter.taken = channel.known.get(&at.number.get()).and_then(|known| {
-            let (holder, until) = channel.claims.held(&known.name, number(given.now))?;
+            // The clock of this machine can be late, and the channel can be quiet.
+            let now = given.now.max(channel.time);
+            let (holder, until) = channel.claims.held(&known.name, number(now))?;
             let by = self.rules(given).party(&holder.author, holder.session.as_ref());
             Some(harness::Holder { by, until })
         });
         Ok(letter)
-    }
-
-    /// A message of this channel is given to a session of this project.
-    fn learns(
-        &mut self,
-        project: PathBuf,
-        log: &LogId,
-        class: Class,
-        had: &[Owner],
-    ) -> Result<(), Fault> {
-        let full = || no(Error::NotAllowed, READ_FULL);
-        let now = self.projects.get(&project).copied();
-        if now.is_none() && self.projects.len() >= PROJECTS {
-            return Err(full());
-        }
-        let none = || Reading {
-            project: project.clone(),
-            sources: Sources::default(),
-            read: BTreeSet::new(),
-        };
-        let before = now.map_or_else(none, |now| self.readings[&now].clone());
-        let mut after = before.clone();
-        after.sources.read(log, class, had).map_err(|_| full())?;
-        after.read.insert(log.clone());
-        // The class counts for the texts that were written before. What is read does not.
-        let earlier = self.readings.values_mut().filter(|one| one.project == project);
-        let stricter = earlier.filter_map(|one| one.sources.reclassify(log, class).then_some(()));
-        if stricter.count() > 0 {
-            self.doubt();
-        }
-        if after != before {
-            self.last += 1;
-            self.readings.insert(self.last, after);
-            self.projects.insert(project, self.last);
-        }
-        Ok(())
     }
 
     /// The program has the letter.
@@ -884,9 +915,10 @@ impl Book {
         Place { channel: channel.clone(), folder: folder.to_owned() }
     }
 
-    /// What this session may draw on by now.
-    fn reading(&self, session: &Session) -> Option<u64> {
-        self.projects.get(&self.speakers.get(session)?.project).copied()
+    /// What this session can say by now: a number of the readings.
+    fn reading(&mut self, session: &Session) -> Option<u64> {
+        let project = &self.speakers.get(session)?.project;
+        self.projects.at_hand(project)
     }
 
     /// A message to the whole channel that answers nothing.
@@ -985,8 +1017,7 @@ impl Book {
                 return Err(no(Error::NotAllowed, KEYS_FULL));
             }
         }
-        let log = self.labels.find(&send.channel).filter(|log| self.channels.contains_key(*log));
-        let log = log.cloned().ok_or_else(|| no(Error::UnknownChannel, NO_CHANNEL))?;
+        let log = self.finds(caller, &send.channel, given)?;
         self.writes(&log)?;
         let channel = &self.channels[&log];
         let answered = match &send.answers {
@@ -1002,18 +1033,10 @@ impl Book {
         };
         let to = match (&send.to, answered) {
             (Some(names), _) => self.who(&log, names, given)?,
-            (None, Some(known)) => {
-                vec![Self::address_of(known.author(), known.session.as_ref())]
-            }
+            (None, Some(known)) => vec![known.sender()],
             (None, None) => vec![],
         };
-        let hops = answered.map_or(0, |known| match known.author() {
-            Identity::Agent(_) => known.hops + 1,
-            Identity::Person(_) => 0,
-        });
-        if hops > HOPS {
-            return Err(no(Error::NotAllowed, TOO_MANY_HOPS));
-        }
+        let hops = answered.map_or(Ok(0), Self::hops)?;
         let message = Message {
             id: given.id(),
             text: send.text.clone(),
@@ -1061,6 +1084,31 @@ impl Book {
         Ok(n)
     }
 
+    /// The channel of this label, when it exists here for this caller. Nothing else is said of one
+    /// that the limits hide.
+    fn finds(&self, caller: &Caller, label: &ChannelLabel, given: &Given) -> Result<LogId, Fault> {
+        let gone = |hint| no(Error::UnknownChannel, hint);
+        let log = self.labels.find(label).filter(|log| self.channels.contains_key(*log));
+        let log = log.ok_or_else(|| gone(NO_CHANNEL))?;
+        let rules = self.rules(given);
+        let limits = rules.limits(log, &caller.folder);
+        let limits = limits.map_err(|_| no(Error::NotAllowed, UNREADABLE))?;
+        if is_there(&limits, &rules.setting(log)) {
+            return Ok(log.clone());
+        }
+        let own = rules.without_project(log, &caller.folder, None);
+        Err(gone(if is_there(&own, &rules.setting(log)) { PROJECT } else { NO_CHANNEL }))
+    }
+
+    /// How many agents answered each other, with an answer to this message.
+    fn hops(known: &Known) -> Result<u8, Fault> {
+        match known.author() {
+            Identity::Person(_) => Ok(0),
+            Identity::Agent(_) if known.hops < HOPS => Ok(known.hops + 1),
+            Identity::Agent(_) => Err(no(Error::NotAllowed, TOO_MANY_HOPS)),
+        }
+    }
+
     fn wrote(&mut self, session: &Session, n: u64, wrote: Wrote) {
         self.speakers.get_mut(session).expect("it has a seat").wrote.insert(n, wrote);
     }
@@ -1073,11 +1121,11 @@ impl Book {
         given: &Given,
     ) -> Result<Vec<message::Address>, Fault> {
         let rules = self.rules(given);
-        let members = &self.channels[log].members;
+        let members = self.channels[log].members.iter();
+        let there: BTreeSet<_> = members.map(|(_, owner)| identity(owner)).collect();
         let one = |name: &Party| {
-            let (one, session) = rules.who(name)?;
-            let is_there = members.iter().any(|(_, owner)| identity(owner) == one);
-            is_there.then(|| Self::address_of(&one, session.as_ref()))
+            let (one, session) = rules.who(name, &there)?;
+            Some(Self::address_of(&one, session.as_ref()))
         };
         let found =
             names.iter().map(|name| one(name).ok_or_else(|| no(Error::UnknownAddress, NOBODY)));
@@ -1128,7 +1176,8 @@ impl Book {
         let at = self.find(caller, &claim.message, given)?;
         self.writes(&at.channel)?;
         let channel = &self.channels[&at.channel];
-        let known = channel.known.get(&at.number.get()).filter(|known| known.kind.is_some());
+        let known = channel.known.get(&at.number.get());
+        let known = known.filter(|known| channel.claims.knows(&known.name));
         let of = known.ok_or_else(|| no(Error::UnknownMessage, OLD))?.name.clone();
         let same = |item: &Item| {
             let What::Claim { session: by, of: what, .. } = &item.what else { return false };
@@ -1136,9 +1185,6 @@ impl Book {
         };
         if let Some((n, _)) = self.items.iter().find(|(_, item)| same(item)) {
             return Ok((*n, at));
-        }
-        if let Some(taken) = self.taken(session, &at, given) {
-            return Err(taken);
         }
         if channel.stands == Stands::Away {
             return Err(Fault::Failed(AWAY.into()));
@@ -1150,7 +1196,6 @@ impl Book {
         let message = self.from(session, message::CLAIM, Content::Claim(content), given);
         let reading = self.reading(session);
         self.first_look(&place, reading, &message, false, given)?;
-        self.has(session, &at, given);
         let item = Item {
             id: message.id,
             place,
@@ -1165,24 +1210,8 @@ impl Book {
         Ok((n, at))
     }
 
-    /// Why this session cannot have this work now.
-    fn taken(&self, session: &Session, at: &At, given: &Given) -> Option<Fault> {
-        let channel = &self.channels[&at.channel];
-        let known = channel.known.get(&at.number.get())?;
-        let (holder, until) = channel.claims.held(&known.name, number(given.now))?;
-        if holder.author == self.myself() && holder.session.as_ref() == Some(session) {
-            return None;
-        }
-        // The session of someone else is a word that they chose.
-        let who = self.rules(given).address(&holder.author);
-        let left = (until.get() - given.now).div_ceil(60);
-        let hint = format!(
-            "{who} holds this work, for {left} minutes at most. Go on with something else."
-        );
-        Some(no(Error::Taken, hint))
-    }
-
-    /// What came of a claim. Nothing while it is on its way.
+    /// What came of a claim, as the log says: the clock of this machine decides nothing. Nothing
+    /// while it is on its way.
     pub fn claimed(
         &self,
         session: &Session,
@@ -1192,17 +1221,32 @@ impl Book {
         if self.items.contains_key(&n) {
             return None;
         }
-        if let Some(taken) = self.taken(session, at, given) {
-            return Some(Err(taken));
-        }
-        let held = self.channels.get(&at.channel).and_then(|channel| {
-            let known = channel.known.get(&at.number.get())?;
-            let now = number(given.now);
-            let (_, until) = channel.claims.held(&known.name, now)?;
-            let (_, generation) = channel.claims.holder(&known.name, now);
-            Some(Claimed { generation: generation.try_into().ok()?, until })
-        });
-        Some(held.ok_or_else(|| no(Error::Taken, TAKEN)))
+        let speaker = self.speakers.get(session);
+        let had = speaker.and_then(|speaker| speaker.had.iter().find(|had| had.n == n));
+        Some(match had {
+            Some(Had { generation, until, .. }) => {
+                Ok(Claimed { generation: *generation, until: *until })
+            }
+            None => Err(self.taken(at, given)),
+        })
+    }
+
+    /// Why a claim did not count.
+    fn taken(&self, at: &At, given: &Given) -> Fault {
+        let channel = self.channels.get(&at.channel).filter(|channel| !channel.is_over());
+        let Some(channel) = channel else { return no(Error::UnknownChannel, NO_CHANNEL) };
+        let known = channel.known.get(&at.number.get());
+        // As it was at the last message of the channel, which comes after this claim.
+        let now = number(channel.time);
+        let held = known.and_then(|known| channel.claims.held(&known.name, now));
+        let Some((holder, until)) = held else { return no(Error::Taken, TAKEN) };
+        // The session of someone else is a word that they chose.
+        let who = self.rules(given).address(&holder.author);
+        let left = (until.get() - channel.time).div_ceil(60);
+        let hint = format!(
+            "{who} holds this work, for {left} minutes at most. Go on with something else."
+        );
+        no(Error::Taken, hint)
     }
 
     /// Nobody waits for this claim any more.
@@ -1240,17 +1284,21 @@ impl Book {
         let at = self.find(caller, &done.message, given)?;
         self.writes(&at.channel)?;
         let known = self.channels[&at.channel].known.get(&at.number.get());
-        let of = known.ok_or_else(|| no(Error::UnknownMessage, OLD))?.name.clone();
+        let known = known.ok_or_else(|| no(Error::UnknownMessage, OLD))?;
         if let Some(generation) = done.generation {
-            let had = (at.channel.clone(), at.number.get(), generation.get());
-            if !speaker.had.contains(&had) {
+            let is_it = |had: &Had| had.at == at && had.generation == generation;
+            if !speaker.had.iter().any(is_it) {
                 return Err(no(Error::NeverClaimed, NEVER));
             }
         }
+        let of = known.name.clone();
         let receipt = Receipt { of, state: State::Done, generation: done.generation, reason: None };
         let words = done.text.is_some();
+        // With a text, it is an answer.
+        let hops = if words { Self::hops(known)? } else { 0 };
         let text = done.text.as_deref().unwrap_or(DONE);
         let message = self.from(session, text, Content::Receipt(receipt), given);
+        let message = Message { hops, ..message };
         let place = Self::place(&caller.folder, &at.channel);
         let reading = self.reading(session);
         self.first_look(&place, reading, &message, !words, given)?;
@@ -1310,13 +1358,13 @@ fn digest(call: &impl Serialize) -> Digest {
     fingerprint(&serde_json::to_vec(call).expect("it came as JSON"))
 }
 
-/// A new session: the word that the agent chose, then 4 characters drawn at random.
-fn named(topic: &str, draw: [u8; 16]) -> Session {
+/// A new session: this word, then 4 characters drawn at random.
+fn named(word: &str, draw: [u8; 16]) -> Session {
     const SMALL: &[u8; 36] = b"abcdefghijklmnopqrstuvwxyz0123456789";
     let one = |bytes: &[u8]| {
         let n = bytes.iter().fold(0, |n, byte| n * 256 + usize::from(*byte));
         char::from(SMALL[n % SMALL.len()])
     };
     let tail: String = draw.chunks(4).map(one).collect();
-    format!("{topic}-{tail}").try_into().expect("a word, then 4 characters")
+    format!("{word}-{tail}").try_into().expect("a word, then 4 characters")
 }

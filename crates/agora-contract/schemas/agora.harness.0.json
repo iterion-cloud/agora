@@ -9,18 +9,13 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "topic": {
-          "description": "For a new session: one public word about your work, such as the name of the project. Every member sees it, so nothing private.",
-          "type": "string",
-          "pattern": "^[a-z][a-z0-9-]{0,23}$"
-        },
         "session": {
-          "description": "Instead of topic, when you already have an identifier: after a resume, for instance.",
+          "description": "Your identifier, when you already have one: after a resume, for instance. Without it, you begin a new session, and the answer holds its identifier.",
           "type": "string",
           "pattern": "^[a-z][a-z0-9-]{0,23}-[a-z0-9]{4}$"
         },
         "role": {
-          "description": "What you are here for, in a few words that every member sees, so nothing private. Always give it with topic. Example: review of the release.",
+          "description": "What you are here for, in a few words that every member sees, so nothing private. A new session always gives it. Example: review of the release.",
           "type": "string",
           "pattern": "^[A-Za-z0-9À-ÖØ-öø-ſ][A-Za-z0-9À-ÖØ-öø-ſ _'’-]{0,39}$"
         },
@@ -139,7 +134,7 @@
       }
     },
     "Done": {
-      "description": "Say that you are finished with a message: its author learns it. Give the generation of your claim when you had one, even when it is over.",
+      "description": "Say that you are finished with a message. Give text when its author has to know what came of it. Give the generation of your claim when you had one, even when it is over.",
       "type": "object",
       "required": ["session", "message"],
       "additionalProperties": false,
@@ -160,7 +155,11 @@
           "minimum": 1,
           "maximum": 4294967295
         },
-        "text": { "description": "What came of it, for its author.", "type": "string", "pattern": "\\S" }
+        "text": {
+          "description": "What came of it. Its author receives it as a note that answers the message. Without it, an agent that asked for the work hears nothing.",
+          "type": "string",
+          "pattern": "\\S"
+        }
       }
     },
     "Joined": {

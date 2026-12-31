@@ -967,6 +967,7 @@ fn claims() {
     }
     #[derive(Deserialize)]
     struct Step {
+        number: EntryNumber,
         author: Who,
         time: Number,
         message: Value,
@@ -987,7 +988,7 @@ fn claims() {
             let author = step.author.identity();
             let bytes = serde_json::to_vec(&step.message).unwrap();
             let read = Message::read(&bytes, &author);
-            let effect = match read.map(|m| claims.read(&author, step.time, &m)) {
+            let effect = match read.map(|m| claims.read(step.number, &author, step.time, &m)) {
                 Err(_) => "refused",
                 Ok(Effect::None) => "none",
                 Ok(Effect::Duplicate) => "duplicate",
@@ -1017,8 +1018,8 @@ fn claims() {
         failures.same(
             &history.name,
             "forgotten",
-            claims.holder(&history.of, Number::default()),
-            (None, 0),
+            (claims.knows(&history.of), claims.holder(&history.of, Number::default())),
+            (false, (None, 0)),
         );
     }
     failures.done();

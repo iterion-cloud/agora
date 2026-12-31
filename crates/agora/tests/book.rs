@@ -5,9 +5,7 @@ mod story;
 mod world;
 
 use agora::{
-    book::{
-        CHANNELS, DAYS, GONE, GROUPS, HAD, KEYS, KNOWN, MET, PROJECTS, RECEIPTS, TEXTS, Unreadable,
-    },
+    book::{CHANNELS, DAYS, GONE, GROUPS, HAD, KEYS, KNOWN, MET, RECEIPTS, TEXTS, Unreadable},
     room::{Dropped, Order, Standing},
     server::Fault,
 };
@@ -462,7 +460,13 @@ fn a_claim_that_was_given_up_comes_back() {
     }
     world.act(|book, _| book.cancel(n));
     let last = waiting.last().unwrap().clone();
-    assert_eq!(next(&mut world, ROOM, &waiting), Order::Recall(last));
+    let mut back = vec![];
+    while let Order::Recall(request) = next(&mut world, ROOM, &waiting) {
+        drops(&mut world, ROOM, &request);
+        waiting.retain(|one| *one != request);
+        back.push(request);
+    }
+    assert!(back.contains(&last));
 }
 
 /// The owner lets everything go before the home had the question.
@@ -946,11 +950,10 @@ fn a_claim_is_the_one_of_the_log() {
     world.settle();
     let claimed = world.act(|book, given| book.claimed(&b, (n, &at), given)).unwrap();
     assert_eq!(error(claimed), Error::Taken);
-    assert_eq!(claims(&world), before, "it asks for nothing that it cannot have");
-    // It is known without the relay.
+    assert_eq!(claims(&world), before + 1, "the log says who has it, and not this machine");
     world.is_away = true;
     world.tick();
-    assert_eq!(error(world.claim(&b, "room#2")), Error::Taken);
+    assert!(matches!(world.claim(&b, "room#2"), Err(Fault::Failed(_))));
     world.is_away = false;
     world.tick();
     // The session of someone is a word that they chose.
@@ -1060,7 +1063,6 @@ fn a_session_says_who_it_is_when_someone_does_not_know() {
     world.settle();
     assert_eq!(introductions(&world, ROOM).len(), 2);
     let join = agora_contract::harness::Join {
-        topic: None,
         session: Some(a.clone()),
         role: Some("release".try_into().unwrap()),
         harness: None,
@@ -1553,7 +1555,8 @@ fn what_was_read_is_kept_as_long_as_a_note_needs_it() {
     world.settle();
     assert_eq!(world.texts(ROOM), ["hello", "Read."]);
     world.inbox(&a);
-    let kept = serde_json::to_value(&world.book).unwrap()["readings"].as_object().unwrap().len();
+    let kept = &serde_json::to_value(&world.book).unwrap()["projects"]["readings"];
+    let kept = kept.as_object().unwrap().len();
     assert_eq!(kept, 1, "that of today");
 }
 
@@ -1665,7 +1668,7 @@ fn a_limit_refuses_and_says_whose_it_is() {
         let joined = world.act(|book, given| book.join(&at_work(one), join, given)).unwrap();
         joined.channels.iter().map(|one| one.channel.to_string()).collect::<Vec<_>>()
     };
-    assert_eq!(shown(&mut world, &a), ["room"]);
+    assert_eq!(shown(&mut world, &a), ["home", "room"]);
     assert_eq!(shown(&mut world, &b), NAMES);
     // A program that says nothing of itself is not in the list.
     let unknown = agora::server::Caller { program: None, ..at_work(&c) };
@@ -1697,6 +1700,10 @@ fn a_limit_refuses_and_says_whose_it_is() {
     assert_eq!(error(world.send(&b, SQUARE, "hello")), Error::UnknownChannel);
     assert!(hint(world.send(&b, SQUARE, "hello")).contains(".agora.yaml"));
     assert!(!hint(world.send(&a, SQUARE, "hello")).contains(".agora.yaml"));
+    let never = project(json!({"channels": ["room"], "send": "never"}));
+    let before = world.here.files.lock().unwrap().insert("/work/b".into(), never).unwrap();
+    assert!(hint(world.send(&b, ROOM, "four")).contains(".agora.yaml"));
+    world.here.files.lock().unwrap().insert("/work/b".into(), before);
     world.send(&b, ROOM, "four").unwrap();
     world.here.files.lock().unwrap().insert("/work/b".into(), Err(Unreadable));
     assert_eq!(error(world.send(&b, ROOM, "five")), Error::NotAllowed);
@@ -2112,23 +2119,6 @@ fn so_many_days_are_remembered() {
         assert_eq!(is_sent(&world.outcome(&a, square)), more < DAYS);
         assert!(is_sent(&world.outcome(&a, room)));
     }
-}
-
-#[test]
-fn so_many_projects_read() {
-    let mut world = World::running(free());
-    world.note(ROOM, "hello");
-    world.settle();
-    let join = |world: &mut World, n: usize| world.join(&format!("p{n}"), &format!("/work/p{n}"));
-    for n in 0..PROJECTS {
-        let session = join(&mut world, n);
-        world.read(&session, "room#2").unwrap();
-    }
-    let more = join(&mut world, PROJECTS);
-    assert_eq!(error(world.read(&more, "room#2")), Error::NotAllowed);
-    // A project that read something goes on.
-    let known = join(&mut world, 0);
-    assert!(world.read(&known, "room#2").is_ok());
 }
 
 /// The receipts that wait: the oldest is let go.

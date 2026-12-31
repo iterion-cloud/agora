@@ -412,7 +412,8 @@ impl Story {
         check(self.line(c).policy.writers == Writers::Everyone, "it may not write")?;
         let wants = self.pages.wants.expect("it is not stopped");
         let project = self.project_of(message);
-        let file = self.pages.projects[project];
+        // No file of a project comes between an agent and its owner.
+        let file = if c == HOME { Project::None } else { self.pages.projects[project] };
         let is_heard = !(wants.never && c == ROOM) && file != Project::Never;
         match &message.content {
             Content::Draft(_) => check(!self.pages.texts[&message.text].declined, "declined"),
@@ -645,7 +646,7 @@ impl Story {
         self.project(message.session.as_ref().expect("it is no stop"))
     }
     fn project(&self, session: &Session) -> usize {
-        usize::from(!session.as_str().starts_with('a'))
+        usize::from(letter(session) != "a")
     }
 
     /// What the keepers did since the last time.
@@ -796,6 +797,7 @@ impl Story {
         if self.sessions.len() < 3 {
             let topic = ["a", "a-2", "b"][self.sessions.len()];
             let session = self.world.join(topic, &format!("/work/{}", &topic[..1]));
+            self.pages.called.insert(session.clone(), self.world.now());
             self.sessions.push(session);
         }
         let session = self.sessions[self.world.dice.roll(self.sessions.len())].clone();
@@ -850,6 +852,7 @@ impl Story {
             Err(Fault::Refused(refusal)) => {
                 let wants = self.pages.wants;
                 let file = self.pages.projects[self.project(&session)];
+                let file = if channel == HOME { Project::None } else { file };
                 let expected = match refusal.error {
                     Error::ChannelPaused => self.pages.paused.contains(&channel),
                     Error::NotAllowed if file == Project::Never => true,
@@ -893,6 +896,25 @@ impl Story {
         format!("{session} writes {text:?} in {}", NAMES[channel])
     }
 
+    /// The session that asked for the work that this message ends, when it says what came of it.
+    fn asked(&self, c: usize, message: &Message) -> Option<Session> {
+        let Content::Receipt(Receipt { of, state: State::Done, .. }) = &message.content else {
+            return None;
+        };
+        // One that came while this device was out is not known.
+        let is_it = |(at, author, one): &&(u64, usize, Message)| {
+            identity(*author) == of.author
+                && one.id == of.id
+                && !self.pages.missed.contains(&(c, *at))
+        };
+        let messages = self.world.logs[c].messages();
+        let (_, author, asked) = messages.iter().find(is_it)?;
+        asked.session.clone().filter(|_| *author == ME && message.text != "Done.")
+    }
+    fn is_over(&self, session: &Session) -> bool {
+        self.world.now().abs_diff(self.pages.called[session]) >= 30 * MINUTE
+    }
+
     fn reads_letter(&mut self) -> String {
         let session = self.session();
         let waiting = self.world.inbox(&session);
@@ -910,11 +932,12 @@ impl Story {
                     Address::Person(person) => *person == me().owner,
                 };
                 let is_ours = message.to.is_empty() || message.to.iter().any(ours);
+                // It is for that session alone, as long as it is open.
+                let asked = self.asked(*c, &message);
+                let is_its = asked.is_some_and(|one| one == session || self.is_over(&one));
                 if at <= *read
                     && author != ME
-                    && author != TWIN
-                    && asks
-                    && is_ours
+                    && (asks && is_ours && author != TWIN || is_its)
                     && !self.pages.got.contains_key(&(*c, at))
                     && !self.pages.missed.contains(&(*c, at))
                 {
@@ -945,10 +968,8 @@ impl Story {
             .iter()
             .any(|line| line.policy.class == Class::Restricted);
         if is_restricted {
-            // The class counts for all that the project read there before.
-            let own = self.project(&session);
-            let had = self.pages.had.iter_mut();
-            let had = had.filter(|(project, channel, ..)| (*project, *channel) == (own, c));
+            // The class counts for all that was read there before.
+            let had = self.pages.had.iter_mut().filter(|(_, channel, ..)| *channel == c);
             had.for_each(|(.., restricted)| *restricted = true);
         }
         if line.policy.class != Class::Public {
@@ -961,7 +982,6 @@ impl Story {
 
     /// Claims and what ends them, against a second reading of the log.
     fn works(&mut self) -> String {
-        let session = self.session();
         let (c, at) = {
             let got: Vec<_> = self.pages.got.keys().copied().collect();
             if got.is_empty() {
@@ -969,6 +989,8 @@ impl Story {
             }
             got[self.world.dice.roll(got.len())]
         };
+        // It calls from here on.
+        let session = self.session();
         let name = format!("{}#{at}", NAMES[c]);
         if self.world.dice.chance(3) {
             if self.world.dice.chance(2) {
@@ -994,8 +1016,8 @@ impl Story {
         let from = self.world.keepers[c].back.map_or(0, |at| at as u64);
         let heard = |(number, ..): &&(u64, usize, Message)| (from..=read).contains(number);
         for (number, author, message) in messages.iter().filter(heard) {
-            let time = self.world.logs[c].lines[*number as usize - 1].time;
-            claims.read(&identity(*author), super::world::number(time), message);
+            let time = super::world::number(self.world.logs[c].lines[*number as usize - 1].time);
+            claims.read(entry(*number), &identity(*author), time, message);
         }
         let of = &messages.iter().find(|(number, ..)| *number == at).unwrap();
         let of = Reference { author: identity(of.1), id: of.2.id.clone() };
@@ -1035,6 +1057,21 @@ impl Story {
             2 => vec![to(OTHER, None)],
             _ => vec![],
         };
+        if self.world.dice.chance(6) {
+            // Someone else ends what this agent asked for, and may say what came of it.
+            let messages = self.world.logs[c].messages();
+            let asks = |(_, by, message): &&(u64, usize, Message)| {
+                *by == ME && matches!(message.content, Content::Action | Content::Question)
+            };
+            if let Some((_, _, message)) = messages.iter().rev().find(asks) {
+                let of = Reference { author: identity(ME), id: message.id.clone() };
+                let done = Receipt { of, state: State::Done, generation: None, reason: None };
+                let text = if self.world.dice.chance(4) { "Done." } else { &text };
+                let (at, _) = self.world.says(c, author, Content::Receipt(done), text, vec![]);
+                let asked = &message.text;
+                return format!("{author} ends {asked:?} by {}#{at}, {text:?}", NAMES[c]);
+            }
+        }
         if self.world.dice.chance(8) {
             // Someone else takes something.
             let messages = self.world.logs[c].messages();
@@ -1157,6 +1194,7 @@ impl Story {
         self.world.keepers[c].is_paused = false;
         self.pages.paused.remove(&c);
         self.pages.open.remove(&c);
+        self.pages.fresh.remove(&c);
         self.world.out(c);
         self.world.limbo.retain(|(channel, ..)| *channel != c);
         format!("this device is out of {}", NAMES[c])

@@ -1,13 +1,13 @@
 //! One channel, as far as its keeper has read it.
 
-use super::{Me, home::House};
+use super::{Book, Me, home::House};
 use crate::room::{Room, Standing, Words};
 use agora_contract::{
     claims::{Claims, Effect},
     directory::Owner,
     harness::{Asked, MEMBERS, Unsent},
     ids::{ChannelLabel, DeviceId, EntryNumber, MessageName, Number, RequestId, Session},
-    message::{Address, Content, Identity, Message, Reference},
+    message::{Address, Content, DONE, Identity, Message, Receipt, Reference, State},
     policy::{Class, Policy},
 };
 use serde::{Deserialize, Serialize};
@@ -17,7 +17,7 @@ use std::{
 };
 
 /// How many messages of one channel are known by their number: those that can be answered and
-/// claimed, and whose holder is known.
+/// claimed, and whose holder is known. The receipts and the claims are the first to go.
 pub const KNOWN: usize = 2000;
 /// How many groups of one channel are remembered, to say who had access to a message.
 pub const GROUPS: usize = 32;
@@ -59,8 +59,9 @@ pub(super) struct Known {
     /// What the channel was called then: the agent has the name of the message.
     pub label: ChannelLabel,
     pub session: Option<Session>,
-    /// What it asks for, when it can be taken.
+    /// What it is for an agent. Nothing when it never reaches one.
     pub kind: Option<Asked>,
+    /// Those that it is for. What came of a piece of work is for the session that asked for it.
     pub to: Vec<Address>,
     /// The number of the message that it answers.
     pub answers: Option<EntryNumber>,
@@ -69,17 +70,31 @@ pub(super) struct Known {
     pub ours: bool,
 }
 
+/// The message whose work this one ends, when it says what came of it.
+fn came_of(message: &Message) -> Option<&Reference> {
+    match &message.content {
+        Content::Receipt(Receipt { of, state: State::Done, .. }) if message.text != DONE => {
+            Some(of)
+        }
+        _ => None,
+    }
+}
+
 impl Known {
     pub fn author(&self) -> &Identity {
         &self.name.author
     }
-    /// The first session of this agent that it names, but for the one that wrote it.
-    pub fn names(&self, me: &Me) -> Option<&Session> {
-        let is_its = |one: &Session| {
+    /// Where an answer to it goes.
+    pub fn sender(&self) -> Address {
+        Book::address_of(self.author(), self.session.as_ref())
+    }
+    /// The sessions of this agent that it names, but for the one that wrote it.
+    pub fn names<'a>(&'a self, me: &'a Me) -> impl Iterator<Item = &'a Session> {
+        let is_its = move |one: &Session| {
             self.session.as_ref() == Some(one)
                 && matches!(self.author(), Identity::Agent(agent) if *agent == me.agent)
         };
-        self.to.iter().find_map(|to| match to {
+        self.to.iter().filter_map(move |to| match to {
             Address::Agent(agent, Some(one)) if *agent == me.agent && !is_its(one) => Some(one),
             _ => None,
         })
@@ -159,6 +174,8 @@ pub(super) struct Channel {
     pub start: u64,
     /// The last entry that was read.
     pub last: u64,
+    /// The time of the last message that was read, as the relay gives it.
+    pub time: u64,
     pub members: Vec<(DeviceId, Owner)>,
     /// By the number of the entry that made each group.
     groups: BTreeMap<u64, Group>,
@@ -196,6 +213,7 @@ impl Channel {
             by: by.clone(),
             start: at.get(),
             last: at.get(),
+            time: 0,
             members: room.members.to_vec(),
             groups: BTreeMap::new(),
             newcomer: at.get(),
@@ -222,7 +240,9 @@ impl Channel {
     pub fn again(&mut self, new: Self) {
         let old = std::mem::replace(self, new);
         self.known = old.known;
-        self.known.values_mut().for_each(|known| known.kind = None);
+        self.claims = old.claims;
+        self.claims.close();
+        self.time = old.time;
         self.spoke = old.spoke;
         self.wrote = old.wrote;
         self.lost = old.lost;
@@ -277,34 +297,46 @@ impl Channel {
         message: &Message,
         ours: bool,
     ) -> Effect {
-        let effect = self.claims.read(author, time, message);
+        self.time = time.get();
+        let effect = self.claims.read(number, author, time, message);
         if effect == Effect::Duplicate {
             return effect;
         }
         self.spoke.retain(|one| one != author);
         self.spoke.insert(0, author.clone());
         self.spoke.truncate(MEMBERS);
-        let answered = message.reply_to.as_ref();
-        let answers = answered.and_then(|to| self.known.iter().find(|(_, k)| k.name == *to));
+        let find = |name: &Reference| self.known.iter().find(|(_, known)| known.name == *name);
+        let answered = message.reply_to.as_ref().and_then(find);
+        // What came of a piece of work is for whoever asked for it.
+        let asked = came_of(message).and_then(find).filter(|(_, asked)| {
+            matches!(asked.author(), Identity::Agent(_)) && asked.kind.is_some()
+        });
+        let kind = match message.content {
+            Content::Note => Some(Asked::Note),
+            Content::Question => Some(Asked::Question),
+            Content::Action => Some(Asked::Action),
+            Content::Unknown(_) => Some(Asked::Other),
+            _ => asked.map(|_| Asked::Note),
+        };
+        let to = asked.map(|(_, asked)| vec![asked.sender()]);
+        let answers = answered.or(asked);
         let known = Known {
             name: Reference { author: author.clone(), id: message.id.clone() },
             label: self.label.clone(),
             session: message.session.clone(),
-            kind: match message.content {
-                Content::Note => Some(Asked::Note),
-                Content::Question => Some(Asked::Question),
-                Content::Action => Some(Asked::Action),
-                Content::Unknown(_) => Some(Asked::Other),
-                _ => None,
-            },
-            to: message.to.clone(),
+            kind,
+            to: to.unwrap_or_else(|| message.to.clone()),
             answers: answers.map(|(number, _)| (*number).try_into().expect("it is one")),
             hops: message.hops,
             ours,
         };
+        // An identifier that is used again names the last message that took it.
+        self.known.retain(|_, before| before.name != known.name);
         self.known.insert(number.get(), known);
         while self.known.len() > KNOWN {
-            let (_, old) = self.known.pop_first().expect("there are some");
+            let idle = self.known.iter().find(|(_, one)| one.kind.is_none());
+            let first = idle.or_else(|| self.known.first_key_value()).map(|(number, _)| *number);
+            let old = self.known.remove(&first.expect("there are some")).expect("it was found");
             self.claims.forget(&old.name);
         }
         effect

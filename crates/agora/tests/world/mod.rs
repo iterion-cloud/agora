@@ -56,12 +56,15 @@ pub const GUEST: usize = 5;
 pub const INTRUDER: usize = 6;
 /// Someone whose identifier starts like no other.
 pub const STRANGER: usize = 7;
+/// Someone who chose the identifier of the stranger, but for its last digit.
+pub const LOOKALIKE: usize = 8;
 
 pub fn owner(one: usize) -> Owner {
     match one {
         ME | TWIN => Owner::Agent(id(3, 0), id(2, 0)),
         HELPER => Owner::Agent(id(3, 3), id(2, 3)),
         STRANGER => Owner::Person("5b1c9de0a7f34c2288d1e6f0b3a49c57".try_into().unwrap()),
+        LOOKALIKE => Owner::Person("5b1c9de0a7f34c2288d1e6f0b3a49c58".try_into().unwrap()),
         person => Owner::Person(id(2, person as u64)),
     }
 }
@@ -107,6 +110,8 @@ pub fn session(name: &str) -> Session {
 pub struct Here {
     pub now: AtomicU64,
     pub drawn: AtomicU64,
+    /// The letter that starts the 4 characters of the next session.
+    pub letter: Mutex<Option<u8>>,
     pub files: Mutex<BTreeMap<PathBuf, Result<Carried, Unreadable>>>,
 }
 impl Machine for Here {
@@ -115,7 +120,12 @@ impl Machine for Here {
     }
     fn draw(&self) -> [u8; 16] {
         let n = self.drawn.fetch_add(1, Relaxed);
-        fingerprint(&n.to_be_bytes()).as_bytes()[..16].try_into().unwrap()
+        let mut draw: [u8; 16] = fingerprint(&n.to_be_bytes()).as_bytes()[..16].try_into().unwrap();
+        if let Some(letter) = self.letter.lock().unwrap().take() {
+            // 4 bytes make one character, and 0 is `a`.
+            draw[..4].copy_from_slice(&[0, 0, 0, letter - b'a']);
+        }
+        draw
     }
     fn project(&self, folder: &Path) -> Result<Carried, Unreadable> {
         self.files.lock().unwrap().get(folder).cloned().unwrap_or(Ok(None))
@@ -689,10 +699,12 @@ impl World {
 
     // The agent.
 
-    pub fn join(&mut self, topic: &str, folder: &str) -> Session {
-        let join: harness::Join =
-            serde_json::from_value(json!({"topic": topic, "role": "tests"})).unwrap();
+    /// The 4 characters of its identifier begin with the letter of `name`: [`at_work`] finds its
+    /// folder by it.
+    pub fn join(&mut self, name: &str, folder: &str) -> Session {
+        let join: harness::Join = serde_json::from_value(json!({"role": "tests"})).unwrap();
         let caller = caller(folder);
+        *self.here.letter.lock().unwrap() = name.bytes().next();
         self.act(|book, given| book.join(&caller, join, given)).unwrap().session
     }
     pub fn send(&mut self, from: &Session, channel: usize, text: &str) -> Result<u64, Fault> {
@@ -779,10 +791,13 @@ impl World {
 pub fn caller(folder: &str) -> Caller {
     Caller { folder: folder.into(), program: Some("claude-code".try_into().unwrap()) }
 }
-/// A session works in the folder that its topic names.
+/// The letter that a test gave to this session.
+pub fn letter(session: &Session) -> &str {
+    &session.as_str().rsplit_once('-').unwrap().1[..1]
+}
+/// A session works in the folder of its letter.
 pub fn at_work(session: &Session) -> Caller {
-    let topic = session.as_str().rsplit_once('-').unwrap().0;
-    caller(&format!("/work/{}", topic.split('-').next().unwrap()))
+    caller(&format!("/work/{}", letter(session)))
 }
 
 pub fn in_room<T>(log: &LogId, line: &Line, call: impl FnOnce(Room<'_>) -> T) -> T {

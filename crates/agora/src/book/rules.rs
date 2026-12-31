@@ -1,13 +1,14 @@
 //! What the owner wants, and how the client calls channels and people. `docs/config.md` and
 //! `docs/harness.md` say the rules.
 
-use super::{Book, Me, channel::Channel, channel::Known};
+use super::{Book, Me, channel::Channel};
 use crate::{
-    mail::Seat,
+    mail::{Seat, Signed},
     names::{self, Labels, People},
 };
 use agora_contract::{
     config::{Act, Active, Arriving, Config, Each, Limits, Project, To, Version},
+    harness::Asked,
     ids::{Address, ChannelLabel, Folder, LogId, Party, Program, Session},
     message::{self, Identity},
 };
@@ -176,6 +177,11 @@ fn digits(one: &Identity) -> &str {
 /// No start of an identifier that the client gives as a name is shorter.
 const START: usize = 8;
 
+/// The one or the other needs a longer name.
+pub(super) fn start_alike(one: &Identity, other: &Identity) -> bool {
+    digits(one)[..START] == digits(other)[..START]
+}
+
 impl<'a> Rules<'a> {
     pub fn config(&self) -> &'a Config {
         self.active.map_or(&CAREFUL, |active| &active.config)
@@ -207,8 +213,17 @@ impl<'a> Rules<'a> {
         file.or_else(|| self.labels.find(label)).filter(|log| self.channels.contains_key(*log))
     }
 
-    /// What applies in this channel to a session that works in this folder.
+    /// Whether the owner speaks to this agent there.
+    pub fn is_home(&self, log: &LogId) -> bool {
+        self.channels[log].house.is_some()
+    }
+
+    /// What applies in this channel to a session that works in this folder. A file that anybody
+    /// can write in a project never comes between the agent and its owner.
     pub fn limits(&self, log: &LogId, folder: &Path) -> Result<Limits, Unreadable> {
+        if self.is_home(log) {
+            return Ok(self.without_project(log, folder, None));
+        }
         let project = self.given.project(folder)?.map(|(_, mut project)| {
             // It names channels as the client calls them, and the settings follow their own names.
             project.limits.channels = project.limits.channels.map(|each| {
@@ -228,7 +243,10 @@ impl<'a> Rules<'a> {
 
     pub fn without_project(&self, log: &LogId, folder: &Path, of: Option<&Project>) -> Limits {
         let inside = |limit: &Folder| self.given.inside(limit, folder);
-        self.config().limits(&self.setting(log), inside, of)
+        let limits = self.config().limits(&self.setting(log), inside, of);
+        // A list of channels is about the others.
+        let channels = limits.channels.filter(|_| !self.is_home(log));
+        Limits { channels, ..limits }
     }
 
     /// Whether a message of this channel may reach this session.
@@ -250,11 +268,14 @@ impl<'a> Rules<'a> {
     }
 
     /// Everyone who could have a name that starts so, and those that the owner named.
-    fn near(&self, start: &str) -> Vec<Identity> {
+    fn near(&self, start: &str) -> BTreeSet<Identity> {
         let start = &start[..start.len().min(START)];
-        let met = self.met.iter().filter(|one| digits(one).starts_with(start));
-        let named = self.met.iter().filter(|one| self.is_named(one));
-        met.chain(named).collect::<BTreeSet<_>>().into_iter().cloned().collect()
+        let met = self.met.iter().filter(|one| digits(one).starts_with(start)).cloned();
+        let named = self.people().values().flat_map(|known| {
+            let agents = known.agents.values().cloned().map(Identity::Agent);
+            agents.chain([Identity::Person(known.person.clone())])
+        });
+        met.chain(named).collect()
     }
 
     pub fn address(&self, one: &Identity) -> Address {
@@ -262,7 +283,8 @@ impl<'a> Rules<'a> {
         if !self.met.contains(one) && !self.is_named(one) {
             return digits(one).try_into().expect("digits");
         }
-        names::address(one, self.people(), &self.near(digits(one)))
+        let near: Vec<_> = self.near(digits(one)).into_iter().collect();
+        names::address(one, self.people(), &near)
     }
 
     pub fn party(&self, one: &Identity, session: Option<&Session>) -> Party {
@@ -270,38 +292,47 @@ impl<'a> Rules<'a> {
     }
 
     /// Those that a message names.
-    pub fn parties(&self, known: &Known) -> Vec<Party> {
+    pub fn parties(&self, to: &[message::Address]) -> Vec<Party> {
         let party = |to: &message::Address| match to {
             message::Address::Person(person) => self.party(&Identity::Person(person.clone()), None),
             message::Address::Agent(agent, session) => {
                 self.party(&Identity::Agent(agent.clone()), session.as_ref())
             }
         };
-        known.to.iter().map(party).collect()
+        to.iter().map(party).collect()
     }
 
-    pub fn who(&self, name: &Party) -> Option<(Identity, Option<Session>)> {
-        names::who(name, self.people(), &self.near(name.as_str()))
+    /// Who has this name among those who are there.
+    pub fn who(
+        &self,
+        name: &Party,
+        there: &BTreeSet<Identity>,
+    ) -> Option<(Identity, Option<Session>)> {
+        let mut near = self.near(name.as_str());
+        // One that nobody compared with the others has a whole identifier for a name.
+        let is_whole = |one: &&Identity| name.as_str().starts_with(digits(one));
+        near.extend(there.iter().filter(is_whole).cloned());
+        let near: Vec<_> = near.into_iter().collect();
+        names::who(name, self.people(), &near).filter(|(one, _)| there.contains(one))
     }
 
-    /// What the settings say of a message: whether it wakes, and the programs to try first.
-    /// Nothing when it is not for this agent.
-    pub fn wakes(&self, log: &LogId, known: &Known) -> Option<(bool, Vec<Program>)> {
+    /// What the settings say of a message of this kind: whether it wakes, and the programs to try
+    /// first. Nothing when it is not for this agent.
+    pub fn wakes(&self, log: &LogId, kind: Asked, signed: &Signed) -> Option<(bool, Vec<Program>)> {
         let names = |one: &message::Address| match one {
             message::Address::Agent(agent, _) if *agent == self.me.agent => Some(To::Agent),
             message::Address::Person(person) if *person == self.me.owner => Some(To::Me),
             _ => None,
         };
-        let mut to: Vec<_> = known.to.iter().filter_map(names).collect();
-        if known.to.is_empty() {
+        let mut to: Vec<_> = signed.to.iter().filter_map(names).collect();
+        if signed.to.is_empty() {
             to.push(To::Everyone);
         }
         if to.is_empty() {
             return None;
         }
-        let from = self.is_named(known.author()).then(|| self.address(known.author()));
+        let from = self.is_named(&signed.author).then(|| self.address(&signed.author));
         let setting = self.setting(log);
-        let kind = known.kind?;
         // Looked at once for each of them. The agent comes first.
         to.sort_by_key(|to| *to != To::Agent);
         let mut each = to.into_iter().map(|to| {

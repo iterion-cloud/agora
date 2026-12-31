@@ -12,6 +12,22 @@ use agora_contract::{
 use serde::{Deserialize, Serialize};
 use std::io;
 
+/// A few words of this program, never of someone else, in the two languages of the page.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Words {
+    pub en: String,
+    pub fr: String,
+}
+impl Words {
+    pub fn new(en: impl Into<String>, fr: impl Into<String>) -> Self {
+        Self { en: en.into(), fr: fr.into() }
+    }
+    /// The same, and these after them.
+    pub fn and(self, en: &str, fr: &str) -> Self {
+        Self { en: self.en + en, fr: self.fr + fr }
+    }
+}
+
 /// A channel, once the last entry that was read has done its work.
 #[derive(Clone, Copy, Debug)]
 pub struct Room<'a> {
@@ -67,13 +83,6 @@ pub enum Order {
     /// whether it may leave. The next turn asks again: see [`Desk::has_work`].
     Wait,
     Nothing,
-}
-
-/// A few words of this program, never of someone else, in the two languages of the page.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Words {
-    pub en: String,
-    pub fr: String,
 }
 
 /// Where a channel stands for this device.

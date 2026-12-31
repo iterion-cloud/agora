@@ -9,8 +9,8 @@ use agora::{
 use agora_contract::{
     harness::{Event, Held, Outcome, Unsent},
     ids::{EntryNumber, MessageId, RequestId, Session},
-    message::{Content, Introduction, Message, Scope},
-    policy::Class,
+    message::{Content, Introduction, Message, Receipt, Scope, State},
+    policy::{Class, Writers},
     relay::Position,
 };
 use serde_json::{Value, json};
@@ -107,11 +107,12 @@ fn an_answer_to_the_owner_arrives_in_the_home_at_once() {
 #[test]
 fn the_other_limits_hold_in_the_home() {
     let never = json!({"limits": {"default": {"send": "never"}}});
-    let elsewhere = json!({"limits": {"default": {"channels": ["room"]}}});
-    for config in [never, elsewhere] {
+    let hour = so_many_an_hour(1);
+    for (config, passes) in [(never, 0), (hour, 1)] {
         let mut world = World::running(config);
         let a = world.join("a", "/work/a");
-        assert!(world.send(&a, HOME, "hello").is_err());
+        let sent = [0, 1].map(|_| world.send(&a, HOME, "hello").is_ok());
+        assert_eq!(sent, [passes == 1, false]);
     }
 }
 
@@ -287,6 +288,43 @@ fn a_draft_that_comes_late_is_replaced_too() {
     assert_eq!((world.texts(ROOM).len(), world.drafts().len()), (1, 2));
 }
 
+/// The same, and then someone comes in: the draft that is over is the live one, not the late one.
+#[test]
+fn a_draft_replaces_the_one_that_was_live() {
+    let mut world = World::running(careful());
+    let a = world.join("a", "/work/a");
+    world.sends(&a, to_one("hello")).unwrap();
+    let (request, bytes) = queues(&mut world, HOME, &[]);
+    lets_go(&mut world, HOME, &request, Dropped::Behind);
+    world.configure(json!({"limits": {"default": {"send": "ask"}}}));
+    world.settle();
+    world.put(HOME, Put::Mine(request, bytes));
+    world.settle();
+    let live = world.drafts().iter().position(|(_, one, _)| {
+        matches!(&one.content, Content::Draft(body) if body.why.contains(&Held::Always))
+    });
+    approves(&mut world, live.unwrap(), Scope::Once);
+    world.turn(HOME);
+    world.enters(ROOM, GUEST);
+    world.settle();
+    assert_eq!(replaces(&world).last(), Some(&live));
+}
+
+/// The draft is on its way when the owner wants to see the text for one more reason.
+#[test]
+fn a_draft_in_hand_asks_what_there_is_to_ask() {
+    let mut world = World::running(careful());
+    let a = world.join("a", "/work/a");
+    world.send(&a, ROOM, "hello").unwrap();
+    holds(&mut world, HOME);
+    world.configure(json!({"limits": {"default": {"send": "ask"}}}));
+    world.did.clear();
+    world.settle();
+    assert_eq!((did(&mut world, HOME), world.drafts().len()), ((1, 1, 0), 1));
+    let Content::Draft(body) = world.drafts()[0].1.content.clone() else { panic!() };
+    assert_eq!(body.why.to_vec(), [Held::FirstContact, Held::Always]);
+}
+
 /// The first draft was let go for a day. Another one takes its place, and is declined.
 #[test]
 fn a_day_goes_with_the_draft_that_was_replaced() {
@@ -427,6 +465,22 @@ fn a_text_that_is_refused_is_over_and_everyone_hears_of_it() {
     assert!(matches!(&lost[..], [one] if one.text == Some((a, n)) && one.why == why));
 }
 
+/// The session looks long after the refusal, and no watch told it.
+#[test]
+fn a_refusal_is_said_however_late_the_agent_looks() {
+    let mut world = World::running(free());
+    let a = world.join("a", "/work/a");
+    let n = world.send(&a, ROOM, "too large").unwrap();
+    let (request, _) = queues(&mut world, ROOM, &[]);
+    lets_go(&mut world, ROOM, &request, Dropped::Refused);
+    world.later(3 * DAY);
+    world.tick();
+    let draft = n.try_into().unwrap();
+    let said = Outcome::Refused { draft, why: Unsent::TooLarge };
+    assert_eq!(world.inbox(&a).drafts, [said]);
+    assert_eq!(world.inbox(&a).drafts, []);
+}
+
 /// The draft, or the introduction before the text, cannot leave either.
 #[test]
 fn a_text_goes_with_its_draft_and_with_its_introduction() {
@@ -464,6 +518,16 @@ fn a_text_that_comes_back_for_ever_is_given_up() {
         lets_go(&mut world, ROOM, &request, Dropped::Behind);
     }
     assert_eq!(refused(&world.outcome(&b, n)), Some(Unsent::GivenUp));
+    // Each of the two has its own count.
+    let c = world.join("c", "/work/c");
+    let n = world.send(&c, ROOM, "hello").unwrap();
+    for _ in 0..RETURNS {
+        let who = queues(&mut world, ROOM, &[]).0;
+        let what = queues(&mut world, ROOM, std::slice::from_ref(&who)).0;
+        lets_go(&mut world, ROOM, &what, Dropped::Behind);
+        lets_go(&mut world, ROOM, &who, Dropped::Behind);
+    }
+    assert!(is_queued(&world.outcome(&c, n)));
 }
 
 #[test]
@@ -480,6 +544,10 @@ fn the_owner_sees_the_last_texts_that_were_lost() {
     }
     let lost = followed(&world, "room").lost;
     assert_eq!((lost.len(), lost[LOST - 1].text.as_ref().unwrap().1), (LOST, last));
+    world.out(ROOM);
+    world.back(ROOM);
+    world.settle();
+    assert_eq!(followed(&world, "room").lost, lost);
 }
 
 #[test]
@@ -536,6 +604,48 @@ fn a_text_that_comes_after_all_is_sent() {
     assert!(matches!(&world.events(&a)[..], [Event::Sent { .. }]));
 }
 
+/// The relay said that it would never take it, and had taken an older note of it.
+#[test]
+fn a_text_that_was_refused_and_comes_is_sent() {
+    let mut world = World::running(free());
+    let a = world.join("a", "/work/a");
+    world.send(&a, ROOM, "first").unwrap();
+    world.settle();
+    let n = world.send(&a, ROOM, "hello").unwrap();
+    let (old, bytes) = queues(&mut world, ROOM, &[]);
+    lets_go(&mut world, ROOM, &old, Dropped::Behind);
+    let new = queues(&mut world, ROOM, &[]).0;
+    lets_go(&mut world, ROOM, &new, Dropped::Refused);
+    world.events(&a);
+    world.put(ROOM, Put::Mine(old, bytes));
+    world.settle();
+    assert!(is_sent(&world.outcome(&a, n)));
+    assert!(matches!(&world.events(&a)[..], [Event::Sent { .. }]));
+}
+
+/// It left as its draft, then an older note of it comes: the text keeps its first name.
+#[test]
+fn a_text_that_comes_twice_keeps_its_name() {
+    let mut world = World::running(free());
+    let a = world.join("a", "/work/a");
+    world.send(&a, ROOM, "first").unwrap();
+    world.settle();
+    let n = world.send(&a, ROOM, "hello").unwrap();
+    let (request, bytes) = queues(&mut world, ROOM, &[]);
+    world.configure(json!({"limits": {"default": {"send": "ask"}}}));
+    world.turn(HOME);
+    lets_go(&mut world, ROOM, &request, Dropped::Recalled);
+    world.settle();
+    approves(&mut world, 0, Scope::Once);
+    world.settle();
+    let sent = world.outcome(&a, n);
+    assert!(is_sent(&sent));
+    world.events(&a);
+    world.put(ROOM, Put::Mine(request, bytes));
+    world.settle();
+    assert_eq!((world.outcome(&a, n), world.events(&a)), (sent, vec![]));
+}
+
 /// The session heard that its owner was asked. They let everything go instead of answering.
 #[test]
 fn who_heard_that_a_text_is_held_hears_that_it_left() {
@@ -583,6 +693,29 @@ fn a_text_never_passes_for_another_one() {
     assert!(world.texts(ROOM).contains(&"two".into()));
 }
 
+/// The same, when the keeper has the old note, and never queued the last one.
+#[test]
+fn a_note_that_was_let_go_long_ago_is_not_the_last_one() {
+    let mut world = World::running(so_many_an_hour(3600));
+    let a = world.join("a", "/work/a");
+    world.send(&a, ROOM, "one").unwrap();
+    let who = queues(&mut world, ROOM, &[]).0;
+    let old = queues(&mut world, ROOM, std::slice::from_ref(&who)).0;
+    let mut waiting = vec![who];
+    drops(&mut world, ROOM, &old);
+    for i in 0..agora::book::GONE {
+        if i % 15 == 0 {
+            waiting.push(queues(&mut world, ROOM, &waiting).0);
+            world.send(&a, ROOM, &format!("another {i}")).unwrap();
+        }
+        let what = queues(&mut world, ROOM, &waiting).0;
+        drops(&mut world, ROOM, &what);
+    }
+    assert!(matches!(next(&mut world, ROOM, &waiting), Order::Write(_)));
+    waiting.push(old.clone());
+    assert_eq!(next(&mut world, ROOM, &waiting), Order::Recall(old));
+}
+
 // The hour.
 
 #[test]
@@ -616,6 +749,44 @@ fn an_hour_counts_the_other_machines_of_the_agent() {
         world.later(HOUR);
         assert!(world.send(&a, ROOM, "three").is_ok());
     }
+    // What the client writes alone is none of it.
+    let mut world = World::running(so_many_an_hour(1));
+    let a = world.join("a", "/work/a");
+    let of = world.says(ROOM, OTHER, Content::Note, "hello", vec![]).1;
+    let read = Receipt { of, state: State::Read, generation: None, reason: None };
+    world.says(ROOM, TWIN, Content::Receipt(read), "Read.", vec![]);
+    world.settle();
+    assert!(world.send(&a, ROOM, "one").is_ok());
+}
+
+/// It wrote first, and this machine reads it in the second in which its own note was judged.
+#[test]
+fn a_note_in_hand_counts_what_the_log_shows_before_it() {
+    let mut world = World::running(so_many_an_hour(1));
+    let a = world.join("a", "/work/a");
+    world.send(&a, ROOM, "one").unwrap();
+    holds(&mut world, ROOM);
+    world.says(ROOM, TWIN, Content::Note, "mine", vec![]);
+    world.logs[ROOM].lines.last_mut().unwrap().time -= 10;
+    world.settle();
+    assert_eq!(world.texts(ROOM), [""; 0]);
+}
+
+/// What ends a work is a text of the agent, when it has words.
+#[test]
+fn the_words_of_a_work_make_a_contact() {
+    for (text, is_contact) in [(Some("it works"), true), (None, false)] {
+        let mut world = World::running(free());
+        let a = world.join("a", "/work/a");
+        let at = world.says(ROOM, OTHER, Content::Action, "do it", vec![]).0;
+        world.settle();
+        world.done(&a, &format!("room#{at}"), None, text).unwrap();
+        world.settle();
+        world.configure(careful());
+        world.settle();
+        let n = world.send(&a, ROOM, "hello").unwrap();
+        assert_eq!(is_held(&world.outcome(&a, n)), !is_contact);
+    }
 }
 
 #[test]
@@ -630,6 +801,11 @@ fn a_clock_that_was_ahead_holds_nothing_for_long() {
     world.here.now.fetch_sub(364 * DAY, Relaxed);
     world.settle();
     assert!(world.send(&a, ROOM, "three").is_ok());
+    world.settle();
+    // What is that far ahead is not kept either.
+    let book = serde_json::to_value(&world.book).unwrap();
+    let wrote = book["channels"][world.logs[ROOM].id.as_str()]["wrote"].as_object().unwrap();
+    assert_eq!(wrote.len(), 1);
 }
 
 // Introductions.
@@ -651,6 +827,79 @@ fn a_session_is_introduced_before_its_first_message() {
     let all = all_mine(&world, ROOM);
     assert!(matches!(&all[0].content, Content::Introduction(Introduction { role: None, .. })));
     assert_eq!(world.texts(ROOM), ["one", "two"]);
+}
+
+/// The channel knows the session, which says a new role. That one does not leave the first time.
+#[test]
+fn a_new_role_that_comes_back_is_said_again() {
+    let mut world = World::running(free());
+    let [a, b] = ["a", "b"].map(|name| world.join(name, &format!("/work/{name}")));
+    for one in [&a, &b] {
+        world.send(one, ROOM, "one").unwrap();
+    }
+    world.settle();
+    world.send(&a, ROOM, "before").unwrap();
+    holds(&mut world, ROOM);
+    says_role(&mut world, &a, "release");
+    world.send(&a, ROOM, "after").unwrap();
+    world.send(&b, ROOM, "beside").unwrap();
+    holds(&mut world, ROOM);
+    let who = world.keepers[ROOM].outbox[1].0.clone();
+    world.did.clear();
+    lets_go(&mut world, ROOM, &who, Dropped::Behind);
+    // Only what this session wrote after it comes back too.
+    world.turn(ROOM);
+    assert_eq!(did(&mut world, ROOM), (2, 1, 0));
+    let said = all_mine(&world, ROOM).into_iter().filter_map(|one| match one.content {
+        Content::Introduction(who) if one.session.as_ref() == Some(&a) => who.role,
+        _ => None,
+    });
+    assert_eq!(said.map(|role| role.to_string()).collect::<Vec<_>>(), ["tests", "release"]);
+}
+
+/// Two of them wait when this device is put out: the channel heard neither.
+#[test]
+fn a_session_that_was_never_heard_says_so() {
+    let mut world = World::running(free());
+    let a = world.join("a", "/work/a");
+    for role in ["one", "two", "three", "four"] {
+        says_role(&mut world, &a, role);
+        world.send(&a, ROOM, role).unwrap();
+        holds(&mut world, ROOM);
+    }
+    world.out(ROOM);
+    world.back(ROOM);
+    world.settle();
+    let Content::Introduction(who) = &all_mine(&world, ROOM)[0].content else { panic!() };
+    assert!(!who.again);
+}
+
+/// The introduction of a text for the home comes back. The draft of another text stays.
+#[test]
+fn a_draft_needs_no_introduction() {
+    let mut world = World::running(careful());
+    let a = world.join("a", "/work/a");
+    world.send(&a, HOME, "hello").unwrap();
+    world.send(&a, ROOM, "hello").unwrap();
+    holds(&mut world, HOME);
+    let who = world.keepers[HOME].outbox[0].0.clone();
+    world.did.clear();
+    lets_go(&mut world, HOME, &who, Dropped::Behind);
+    world.settle();
+    assert_eq!((did(&mut world, HOME), world.drafts().len()), ((2, 1, 0), 1));
+}
+
+/// Agents may not write any more, and the keeper did not let go of its notes yet.
+#[test]
+fn nothing_in_hand_leaves_where_agents_may_not_write() {
+    let mut world = World::running(free());
+    let a = world.join("a", "/work/a");
+    world.send(&a, ROOM, "hello").unwrap();
+    holds(&mut world, ROOM);
+    world.change(ROOM, |line| line.policy.writers = Writers::People);
+    reads_one(&mut world, ROOM);
+    let notes: Vec<_> = world.keepers[ROOM].outbox.iter().map(|out| out.0.clone()).collect();
+    assert!(!notes.iter().any(|note| world.may_leave(ROOM, note)));
 }
 
 /// The introduction alone comes back, in the second in which the rest was judged.
@@ -729,11 +978,18 @@ fn a_keeper_that_waits_hears_when_it_is_over() {
     let a = world.join("a", "/work/a");
     world.send(&a, ROOM, "hello").unwrap();
     holds(&mut world, ROOM);
+    let note = world.keepers[ROOM].outbox[0].0.clone();
     world.restart();
+    // Neither this channel nor the home is read, then one of the two.
+    let read = world.book.clone();
+    world.turn(HOME);
+    assert!(!world.may_leave(ROOM, &note));
+    world.book = read;
     world.turn(ROOM);
+    assert!(!world.may_leave(ROOM, &note));
     assert!(!world.has_work(ROOM));
     world.turn(HOME);
-    assert!(world.has_work(ROOM));
+    assert!(world.has_work(ROOM) && world.may_leave(ROOM, &note));
 }
 
 /// It could not read what made this channel restricted, and the program was updated.

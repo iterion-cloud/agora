@@ -91,7 +91,7 @@ configurations. An owner who confirms too early confirms once more.
 ## A draft
 
 **Nothing that is written in the home itself is a draft**: its owner alone reads it there, so the
-client asks nothing, not even with `send: ask`. The other limits hold.
+client asks nothing, not even with `send: ask`. `never`, `hops` and `per_hour` hold.
 
 When [the client has to ask](config.md#when-the-client-asks), it puts the message in the home
 and sends nothing. The text of the draft, its `session`, `to`, `reply_to` and `hops` are those

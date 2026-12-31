@@ -6,7 +6,7 @@
 use crate::{
     ids::{
         Address, ChannelLabel, EntryNumber, Harness, Key, MessageName, Model, Number, Party, Role,
-        Session, Topic,
+        Session,
     },
     json,
     message::{TEXT_BYTES, tidy},
@@ -55,12 +55,10 @@ pub const TOOLS: [Tool; 6] = [
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Join {
-    /// For a session that has no identifier yet. Exactly one of the two.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub topic: Option<Topic>,
+    /// Absent: a new session begins, and its client gives it an identifier.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<Session>,
-    /// Always there with a topic.
+    /// Always there for a new session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub role: Option<Role>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -313,7 +311,8 @@ pub struct Done {
     /// The one of the claim, when there was one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub generation: Option<NonZeroU32>,
-    /// What came of it, for its author.
+    /// What came of it, for the author of the message: a session receives it as a note.
+    /// Without it, no session hears that the work is finished.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
 }
@@ -474,9 +473,8 @@ fn clean(text: &mut String) -> Result<(), Error> {
 
 impl Request for Join {
     fn check(&mut self) -> Result<(), Error> {
-        let one = self.topic.is_some() != self.session.is_some();
-        let told = self.topic.is_none() || self.role.is_some();
-        if one && told { Ok(()) } else { Err(Error::Malformed) }
+        let is_told = self.session.is_some() || self.role.is_some();
+        if is_told { Ok(()) } else { Err(Error::Malformed) }
     }
 }
 impl Request for Inbox {}
