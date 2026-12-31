@@ -12,7 +12,7 @@ use fake::{Home, Program, question, until};
 use serde_json::{Value, json};
 use std::{
     fs,
-    io::{BufRead, BufReader, Read, Write, pipe},
+    io::{BufRead, BufReader, Read, Write},
     path::Path,
     process::{Command, Stdio},
     sync::mpsc::{Receiver, channel},
@@ -352,12 +352,23 @@ fn it_goes_on_and_ends_when_nobody_hears_its_errors() {
 #[cfg(target_os = "linux")]
 #[test]
 fn its_last_words_do_not_hold_it_back() {
+    use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
+    use std::{
+        io::{PipeWriter, pipe},
+        os::fd::AsFd,
+    };
+
     let home = Home::new();
     let daemon = home.listen();
-    let (mut reader, writer) = pipe().unwrap();
-    let mut fill = writer.try_clone().unwrap();
-    let fill = thread::spawn(move || fill.write_all(&[b'x'; 65536]).unwrap());
-    until("a full pipe", || fill.is_finished());
+    let (mut reader, mut writer) = pipe().unwrap();
+    // An account that has many pipes open gets smaller ones: this one is filled until it refuses.
+    let has_room = |writer: &PipeWriter| {
+        let mut out = [PollFd::new(writer.as_fd(), PollFlags::POLLOUT)];
+        poll(&mut out, PollTimeout::ZERO).unwrap() > 0
+    };
+    while has_room(&writer) {
+        writer.write_all(&[b'x'; 4096]).unwrap();
+    }
     reader.read_exact(&mut [0; 4096]).unwrap();
     let mut command = home.agora(&["watch"]);
     command.stdout(fs::File::create(home.path().join("lines")).unwrap()).stderr(writer);
