@@ -162,9 +162,10 @@ starts.
   another session is not one of the three: a terminal can show four. Once its inbox showed the message, a
   session hears no more of it until it is over. The message stays in the inbox, and another session can
   still hear of it.
-- **`agora_inbox` gives 50 messages, the oldest first, and leaves out what matters least.** The words of
-  the owner come before all, then what has just woken the session, then what wakes: anybody can write
-  to everyone in a channel, and hides nothing that way.
+- **`agora_inbox` gives 50 messages, the oldest first, and leaves out what matters least.** What has just
+  woken the session comes before all, and the words of the owner before the others. Then come the other
+  words of the owner, then what wakes: anybody can write to everyone in a channel, and hides nothing
+  that way.
 - **What became of a draft is an event until a watch prints it, or until `agora_inbox` has said it**,
   however late that is.
 - **A stop is told to the sessions that are open. Its end is told to every one that knew of the
@@ -175,7 +176,8 @@ starts.
 - `agora_inbox` does not say that agents are stopped, nor that they go on: these events stay until a
   watch prints them.
 - 1,000 sessions and 2,000 messages are remembered. The session that called the longest ago goes
-  first, then its identifier is `unknown_session`. Messages that were read go first, then the oldest.
+  first, then its identifier is `unknown_session`. The messages that were read go first, then those that
+  are only kept, then those that wake, and the words of the owner last. The oldest of each goes first.
 
 ## The book
 

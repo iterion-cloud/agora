@@ -54,6 +54,10 @@ fn came(number: u64, to: Option<&str>, wakes: bool) -> Arrived {
         prefer: vec![],
     }
 }
+fn from(standing: Standing, came: Arrived) -> Arrived {
+    let letter = Letter { standing, ..came.letter };
+    Arrived { letter, ..came }
+}
 /// The same, that names these sessions.
 fn names(number: u64, to: &[&str]) -> Arrived {
     Arrived { to: to.iter().map(|one| session(one)).collect(), ..came(number, None, true) }
@@ -112,6 +116,10 @@ impl Agent {
         self.call(one);
         let (list, _) = self.mail.inbox(&session(one), all, self.now).unwrap();
         list.iter().map(|envelope| number(envelope.message.as_str())).collect()
+    }
+    /// Whether this message is still here.
+    fn has(&self, number: u64) -> bool {
+        self.mail.letter(&format!("room#{number}").try_into().unwrap()).is_some()
     }
     /// What waits for it, looked at from outside.
     fn finds(&self, one: &str) -> Vec<u64> {
@@ -668,17 +676,13 @@ fn the_shares_of_two_sessions_make_one_line() {
 #[test]
 fn what_is_only_kept_hides_nothing_that_matters() {
     let mut agent = Agent::new(&["a"]);
-    let from = |standing, came: Arrived| {
-        let letter = Letter { standing, ..came.letter };
-        Arrived { letter, ..came }
-    };
     for number in 1..=60 {
         agent.arrives(from(Standing::Information, came(number, None, false)));
     }
     for number in 61..=61 + LISTED as u64 {
         agent.arrives(from(Standing::Information, came(number, None, true)));
     }
-    // What has just woken it comes before what it has seen, then what its owner says.
+    // What has just woken it comes before what it has seen, and what its owner says between them.
     let list = agent.inbox("a");
     assert_eq!((list.len(), list[0], list[49]), (LISTED, 61, 110));
     let list = agent.inbox("a");
@@ -687,6 +691,36 @@ fn what_is_only_kept_hides_nothing_that_matters() {
     agent.arrives(from(Standing::Information, came(201, None, false)));
     let list = agent.inbox("a");
     assert_eq!((list.len(), list[0], list[49]), (LISTED, 61, 200), "the oldest one is first");
+    // The owner writes to a whole channel too, and its watch says to look at the last one.
+    for number in 301..=350 {
+        agent.arrives(from(Standing::Owner, came(number, None, false)));
+    }
+    agent.arrives(from(Standing::Information, came(400, None, true)));
+    assert_eq!(agent.told("a"), [400]);
+    let list = agent.inbox("a");
+    assert_eq!((list.len(), list[0], list[49]), (LISTED, 200, 400));
+    let list = agent.inbox("a");
+    assert_eq!((list.len(), list[0], list[49]), (LISTED, 200, 349));
+}
+
+/// They can write as many as they want, too.
+#[test]
+fn what_matters_least_is_forgotten_first() {
+    use Standing::{Information, Owner};
+    let first = [(Owner, true), (Owner, false), (Information, true), (Information, false)];
+    for (many, gone) in [
+        ((Information, false), [4, 5, 6]),
+        ((Information, true), [3, 4, 5]),
+        ((Owner, true), [2, 3, 4]),
+    ] {
+        let mut agent = Agent::new(&["a"]);
+        let each = first.into_iter().chain(std::iter::repeat(many));
+        for (number, (standing, wakes)) in (1..=LETTERS as u64 + 3).zip(each) {
+            agent.mail.arrive(from(standing, came(number, None, wakes)), agent.now);
+        }
+        let is_gone = |number: &u64| !agent.has(*number);
+        assert_eq!((1..=10).filter(is_gone).collect::<Vec<_>>(), gone, "{many:?}");
+    }
 }
 
 /// Anyone in a channel that the owner closed to this session can name it.
@@ -1149,16 +1183,14 @@ fn what_is_remembered_is_bounded() {
     // What was read goes first, then the oldest.
     agent.read("a", 7);
     agent.comes(LETTERS as u64 + 1, None);
-    let is_there =
-        |agent: &Agent, n| agent.mail.letter(&format!("room#{n}").try_into().unwrap()).is_some();
-    assert!(!is_there(&agent, 7) && is_there(&agent, 1));
+    assert!(!agent.has(7) && agent.has(1));
     agent.comes(LETTERS as u64 + 2, None);
-    assert!(!is_there(&agent, 1) && is_there(&agent, 2));
+    assert!(!agent.has(1) && agent.has(2));
     // Nothing says any more that one waits when it is gone.
     let next = LISTED as u64 + 1;
     assert!(agent.told("a").contains(&next));
     (3..100).for_each(|n| agent.comes(LETTERS as u64 + n, None));
-    assert!(!is_there(&agent, next) && !agent.told("a").contains(&next));
+    assert!(!agent.has(next) && !agent.told("a").contains(&next));
     // As the store keeps it.
     let whole = serde_json::to_vec(&agent.mail).unwrap();
     assert_eq!(serde_json::from_slice::<Mail>(&whole).unwrap(), agent.mail);

@@ -175,6 +175,9 @@ impl Held {
     fn is_of(&self, session: &Session) -> bool {
         self.came.by.as_ref() == Some(session)
     }
+    fn is_of_the_owner(&self) -> bool {
+        self.came.letter.standing == Standing::Owner
+    }
     fn waits(&self) -> bool {
         self.shares.iter().any(|share| share.waits)
     }
@@ -351,9 +354,12 @@ impl Mail {
         let shares = named.chain(nobody).map(|to| Share { to, waits: true, told: None }).collect();
         self.letters.push_back(Held { came, shares, heard: BTreeMap::new() });
         while self.letters.len() > LETTERS {
-            // What was read goes first.
-            let read = self.letters.iter().position(|held| !held.waits());
-            self.letters.remove(read.unwrap_or(0));
+            // What was read goes first, then what is only kept, and the words of the owner last.
+            let rank =
+                |held: &Held| held.waits().then(|| (held.is_of_the_owner(), held.came.wakes));
+            let ranks = self.letters.iter().map(rank).enumerate();
+            let (first, _) = ranks.min_by_key(|(_, rank)| *rank).expect("there are some");
+            self.letters.remove(first);
             self.settle();
         }
     }
@@ -554,12 +560,12 @@ impl Mail {
         let found = self.letters.iter().enumerate().filter(found).map(|(i, _)| i);
         let mut list: Vec<_> = found.collect();
         let more = list.len() > LISTED;
-        // The words of its owner come first, then what has just woken it, then what wakes: the
-        // messages that are only kept hide none of these.
+        // What has just woken it comes first: its watch says to look here. Then the words of its
+        // owner, then what wakes: the messages that are only kept hide none of these.
         list.sort_by_key(|i| {
             let held = &self.letters[*i];
             let is_news = held.is_told(session) && !held.said(session).listed;
-            (held.came.letter.standing != Standing::Owner, !is_news, !held.came.wakes)
+            (!is_news, !held.is_of_the_owner(), !held.came.wakes)
         });
         list.truncate(LISTED);
         list.sort_unstable();
