@@ -770,6 +770,57 @@ fn a_text_that_was_refused_and_comes_is_sent() {
     assert!(matches!(&world.events(&a)[..], [Event::Sent { .. }]));
 }
 
+/// The program stopped between a call and its answer. The text can be anywhere by then, and the daemon
+/// can have started again.
+#[test]
+fn the_same_call_writes_once_wherever_its_text_is() {
+    for restarts in [false, true] {
+        for stage in ["not written yet", "encrypted", "posted", "in the log"] {
+            for how in ["send", "done", "done with words"] {
+                let mut world = World::running(free());
+                let a = world.join("a", "/work/a");
+                world.says(ROOM, HELPER, Content::Action, "do it", vec![to(ME, Some(&a))]);
+                world.settle();
+                let send =
+                    json!({"channel": "room", "text": "one", "key": "k", "answers": "room#2"});
+                let call = |world: &mut World| match how {
+                    "send" => world.sends(&a, send.clone()).unwrap(),
+                    "done" => world.done(&a, "room#2", None, None).unwrap(),
+                    _ => world.done(&a, "room#2", None, Some("one")).unwrap(),
+                };
+                let first = call(&mut world);
+                let mut lands = vec![];
+                match stage {
+                    "encrypted" => holds(&mut world, ROOM),
+                    "posted" => {
+                        holds(&mut world, ROOM);
+                        world.keepers[ROOM].outbox.iter_mut().for_each(|out| out.3 = true);
+                        lands = world.keepers[ROOM].outbox.clone();
+                    }
+                    "in the log" => world.settle(),
+                    _ => {}
+                }
+                if restarts {
+                    world.restart();
+                }
+                let again = call(&mut world);
+                for (request, bytes, ..) in lands {
+                    world.put(ROOM, Put::Mine(request, bytes));
+                }
+                world.settle();
+                let last = call(&mut world);
+                world.settle();
+                let said = world.mine(ROOM).into_iter().filter(|one| match &one.content {
+                    Content::Receipt(receipt) => receipt.state == State::Done,
+                    content => *content == Content::Note,
+                });
+                let told = (again, last, said.count());
+                assert_eq!(told, (first, first, 1), "{how}, {stage}, {restarts}");
+            }
+        }
+    }
+}
+
 /// It left as its draft, then an older note of it comes: the text keeps its first name.
 #[test]
 fn a_text_that_comes_twice_keeps_its_name() {
