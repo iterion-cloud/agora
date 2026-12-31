@@ -107,9 +107,13 @@ fn the_first_change_of_a_channel_can_be_an_invitation() {
     alice.invite(&to).unwrap();
     alice.flush(&link);
     assert_eq!(alice.read(&link).1, ["change"]);
+    assert!(alice.client().owes_welcome().unwrap());
     alice.welcome().unwrap().unwrap();
     alice.queue(b"hello").unwrap();
     alice.flush(&link);
+    assert!(alice.client().owes_welcome().unwrap());
+    alice.read(&link);
+    assert!(!alice.client().owes_welcome().unwrap());
     assert_eq!(carol.enter(&log).unwrap(), [b"hello"]);
 }
 

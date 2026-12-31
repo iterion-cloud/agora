@@ -159,7 +159,7 @@ The newcomer makes a log for `members`, appends one entry of kind `join`, and ad
 - **`Presentation` holds no secret, and says all that is sent.** Keep it on the disk before `send`. The relay knows its requests again, so a second `send` gives the same line.
 - `send` refuses the keys of another device than the one of the token: `OtherDevice`.
 - An account that hosts itself is not added: it administers the log already.
-- **Every device of both accounts sees this log** among those it can read, until it is closed, and after. **It is no channel.** Its audience is `members`, and its first entry is a `join` whose payload starts with `{`, where the one of a [frame](frame.md) starts with a length. A daemon posts nothing there. A log without any entry is neither yet.
+- **Every device of both accounts sees this log** among those it can read, until it is closed, and after. **It is no channel.** Its audience is `members`. It starts with a `join` whose payload starts with `{`, where the one of a [frame](frame.md) starts with a length: nobody has to check that. A daemon looks for its welcome there as in every log, finds none, and posts nothing.
 
 ### The call code
 

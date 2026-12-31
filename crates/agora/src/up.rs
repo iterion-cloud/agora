@@ -4,20 +4,24 @@
 use crate::{
     follow::{self, Ends, Follow, Told, folder},
     keeper::{
-        Decision, Keeper, LATER, Next, Place, REREAD, Two, identity, of_follow, post_blank, words,
+        Answer, Decision, Keeper, LATER, Next, Place, REREAD, Two, Undone, Wish, identity,
+        of_follow, post_blank, words,
     },
     room::{Desk, Standing, Words},
 };
 use agora_awslc::AwsLc;
-use agora_client::{Arrival, Arrivals, Error, Look, Transport, logs};
+use agora_client::{
+    Arrival, Arrivals, Client, Error, Look, Provider, Transport, logs, make, twice,
+};
 use agora_contract::{
     frame::Point,
-    ids::{DeviceId, Digest, EntryNumber, LogId, Number},
-    relay::{Audience, Log, Progress, Ready, WAIT_LOGS, Wait},
+    ids::{DeviceId, Digest, EntryNumber, LogId, Number, RequestId},
+    policy::{Class, InForce, Rejected},
+    relay::{Audience, Chain, Kind, Log, Progress, Ready, Slot, WAIT_LOGS, Wait},
 };
 use agora_core::{
     directory::Sight,
-    group,
+    group::{self, Snapshot},
     keys::{Key as PublicKey, Machine, Pair, Seed},
 };
 use agora_transport::{Https, Invalid, Token};
@@ -240,15 +244,28 @@ impl From<io::Error> for Down {
     }
 }
 
-type Asked = (LogId, Decision, Sender<Result<(), Error>>);
+impl From<Down> for Undone {
+    fn from(why: Down) -> Self {
+        Self::Stopped(why.words())
+    }
+}
+
+/// What the owner asks for one channel.
+enum Asked {
+    Decide(Decision, Sender<Result<(), Error>>),
+    Grant(Wish, Answer),
+    Rules(Sender<Result<InForce, Undone>>),
+}
+type Make = (RequestId, Audience, Sender<Result<LogId, Undone>>);
 #[derive(Default)]
 struct Rung {
     news: bool,
     /// The relay says that a log goes further.
     moved: bool,
     stop: bool,
-    asked: Vec<Asked>,
-    /// For the door alone.
+    asked: Vec<(LogId, Asked)>,
+    /// For the door alone, as what follows.
+    makes: Vec<Make>,
     chosen: Vec<Chosen>,
 }
 type Chosen = (Point, Sender<Result<(), follow::Error>>);
@@ -270,7 +287,8 @@ impl Bell {
     /// Until something rings, up to that long. A stop stays.
     fn wait(&self, up_to: Duration) -> Rung {
         let quiet = |rung: &mut Rung| {
-            let is_asked = !rung.asked.is_empty() || !rung.chosen.is_empty();
+            let is_asked =
+                !(rung.asked.is_empty() && rung.makes.is_empty() && rung.chosen.is_empty());
             !rung.news && !rung.moved && !rung.stop && !is_asked
         };
         let held = self.moved.wait_timeout_while(lock(&self.rung), up_to, quiet);
@@ -357,7 +375,32 @@ impl Control {
     /// other end hangs up, and nobody knows: ask again at the next start.
     pub fn decide(&self, log: &LogId, decision: Decision) -> Receiver<Result<(), Error>> {
         let (answer, answered) = channel();
-        self.give((log.clone(), decision, answer));
+        self.give(log, Asked::Decide(decision, answer));
+        answered
+    }
+    /// Make a log for a new channel of that class. The policy names it, so it comes first. Write
+    /// the request down before: the same one gives the same log, after a crash or an error too.
+    pub fn make(&self, request: &RequestId, class: Class) -> Receiver<Result<LogId, Undone>> {
+        let (answer, answered) = channel();
+        let make = (request.clone(), audience(class), answer);
+        let shared = lock(&self.shared);
+        if !shared.stopped {
+            self.door.ring(|rung| rung.makes.push(make));
+        }
+        answered
+    }
+    /// Have this channel be as the owner wants it. **The answer comes once it is so**, so it can
+    /// take as long as the relay is away. When the other end hangs up instead, nobody knows: ask
+    /// for the same again.
+    pub fn ask(&self, log: &LogId, wish: Wish) -> Receiver<Result<(), Undone>> {
+        let (answer, answered) = channel();
+        self.give(log, Asked::Grant(wish, answer));
+        answered
+    }
+    /// The policy in force there, and the digest that the next one has to name.
+    pub fn rules(&self, log: &LogId) -> Receiver<Result<InForce, Undone>> {
+        let (answer, answered) = channel();
+        self.give(log, Asked::Rules(answer));
         answered
     }
     /// The owner says that the directory that goes by this point is the right one, whatever this
@@ -372,12 +415,12 @@ impl Control {
         answered
     }
     /// To the keeper of this channel, or to the door when there is none.
-    fn give(&self, asked: Asked) {
+    fn give(&self, log: &LogId, asked: Asked) {
         let shared = lock(&self.shared);
         // Nobody takes it once all is stopping: whoever asked hears that at once.
         if !shared.stopped {
-            let bell = shared.keepers.get(&asked.0).map_or(&self.door, Arc::as_ref);
-            bell.ring(|rung| rung.asked.push(asked));
+            let bell = shared.keepers.get(log).map_or(&self.door, Arc::as_ref);
+            bell.ring(|rung| rung.asked.push((log.clone(), asked)));
         }
     }
     /// What keeps this machine from coming in a channel, or in any when none is named.
@@ -424,7 +467,7 @@ impl Control {
         if left.news {
             self.door.ring(|rung| rung.news = true);
         }
-        left.asked.into_iter().for_each(|asked| self.give(asked));
+        left.asked.into_iter().for_each(|(log, asked)| self.give(&log, asked));
     }
 
     /// The directory can be read, as far as that. `changed` when the owner has chosen it: its
@@ -806,14 +849,18 @@ impl<'s, T: Relay> Door<'s, '_, T> {
             if rung.news || !rung.asked.is_empty() || !rung.chosen.is_empty() {
                 next = Instant::now();
             }
+            // Whoever asked may be gone.
             for (point, answer) in rung.chosen {
                 let Ways { relay, follow, .. } = self.ways;
                 let done = follow.change(relay, point).map(|_| control.directory(follow, true));
                 _ = answer.send(done);
             }
-            for (log, decision, answer) in rung.asked {
-                // Whoever asked may be gone.
-                _ = answer.send(self.decide(&log, decision));
+            for (request, audience, answer) in rung.makes {
+                let Ways { relay, machine, .. } = self.ways;
+                _ = answer.send(make(relay, &machine.id, &request, audience).map_err(Undone::from));
+            }
+            for (log, asked) in rung.asked {
+                self.answer(&log, asked);
             }
         }
         // First: a keeper may wait for whoever asked.
@@ -906,6 +953,68 @@ impl<'s, T: Relay> Door<'s, '_, T> {
         let Ways { relay, follow, .. } = self.ways;
         let found = self.arrivals()?.look(relay, &follow.ledger(), log);
         self.settle(found).map_err(of_welcome)
+    }
+
+    /// What came for a channel that had no keeper.
+    fn answer(&mut self, log: &LogId, asked: Asked) {
+        let control = self.ways.control;
+        if control.has(log) {
+            // It has one since.
+            return control.give(log, asked);
+        }
+        // Whoever asked may be gone.
+        match asked {
+            Asked::Decide(decision, answer) => _ = answer.send(self.decide(log, decision)),
+            Asked::Rules(answer) => match self.restart(log) {
+                Ok(()) => control.give(log, Asked::Rules(answer)),
+                Err(why) => _ = answer.send(Err(why)),
+            },
+            Asked::Grant(wish, answer) => match (self.restart(log), &wish) {
+                (Ok(()), _) => control.give(log, Asked::Grant(wish, answer)),
+                (Err(Undone::Outside), Wish::Open(policy)) => {
+                    _ = answer.send(self.open(log, policy));
+                }
+                (Err(why), _) => _ = answer.send(Err(why)),
+            },
+        }
+    }
+    /// The keeper of a channel where this device has a store. One that had failed goes on. One
+    /// that had ended says why again.
+    fn restart(&mut self, log: &LogId) -> Result<(), Undone> {
+        let known = self.stores.known().map_err(Down::from)?;
+        let nth = known.get(log).ok_or(Undone::Outside)?;
+        let fell = self.running.remove(log).is_some_and(|keeper| keeper.join().is_err());
+        let failed = fell || self.owed.get(log) == Some(&true);
+        self.next.insert(log.clone(), nth + 1);
+        self.start(log, failed).map_err(Undone::Stopped)
+    }
+    /// Make the group of this device alone, in a log that has none.
+    fn open(&mut self, log: &LogId, policy: &[u8]) -> Result<(), Undone> {
+        let Ways { relay, machine, follow, .. } = self.ways;
+        let ledger = follow.read(relay).map_err(Down::from)?;
+        let (id, p) = (identity(machine), Provider::default());
+        let group = id.create(&p, log, Snapshot::last(&ledger)?, policy)?;
+        let audience = audience(group.policy().policy.class);
+        let mut logs = logs(relay, id.device)?.into_iter();
+        if !logs.any(|one| one.log == *log && one.audience == audience) {
+            return Err(group::Error::Rejected(Rejected::Class).into());
+        }
+        // Whoever came in by this group would be apart from those of the other one.
+        let has_group = |slot: &Slot| match slot {
+            Slot::Entry(entry) => entry.kind == Kind::Change,
+            Slot::Emptied(_) => true,
+        };
+        if twice(relay, log, Number::default())?.0.iter().any(has_group) {
+            return Err(Error::Exists.into());
+        }
+        let nth = self.nth(log);
+        let place = self.stores.place(log, nth, self.stores.channel(log).join(nth.to_string()))?;
+        let start = Chain::start(log).position();
+        let made = Client::create(&place.root, *place.key, machine.id.clone(), start, p, group);
+        drop(made.map_err(|why| why.error)?);
+        self.next.insert(log.clone(), nth + 1);
+        // From here on the store is there: the next round tries again when no keeper starts.
+        self.start(log, false).map_err(Undone::Stopped)
     }
 
     fn round(&mut self) -> Result<(), Down> {
@@ -1153,6 +1262,11 @@ impl<'s, T: Relay> Door<'s, '_, T> {
     }
 }
 
+/// Who the relay lets read the log of a channel of this class.
+fn audience(class: Class) -> Audience {
+    if class == Class::Public { Audience::Organisation } else { Audience::Members }
+}
+
 /// However a keeper ends, a panic too, what comes for its channel is for the door from then on.
 struct Leaves<'a>(&'a Control, LogId);
 impl Drop for Leaves<'_> {
@@ -1174,13 +1288,19 @@ fn keep<T: Relay>(ways: Ways<'_, T>, bell: &Bell, mut keeper: Keeper<'_>, rest: 
         let beyond = |last| ways.control.goes_beyond(keeper.log(), last);
         let moved = rung.moved && keeper.followed().is_none_or(beyond);
         let is_due = moved || rung.news || !rung.asked.is_empty() || Instant::now() >= next;
-        for (_, decision, answer) in rung.asked {
-            let done = keeper.decide(ways.relay, ways.desk, decision);
-            if let Decision::Forget = decision {
-                ways.control.forget(keeper.log());
-            }
+        for (_, asked) in rung.asked {
             // Whoever asked may be gone.
-            _ = answer.send(done);
+            match asked {
+                Asked::Decide(decision, answer) => {
+                    let done = keeper.decide(ways.relay, ways.desk, decision);
+                    if let Decision::Forget = decision {
+                        ways.control.forget(keeper.log());
+                    }
+                    _ = answer.send(done);
+                }
+                Asked::Grant(wish, answer) => keeper.ask(wish, answer),
+                Asked::Rules(answer) => _ = answer.send(keeper.rules()),
+            }
         }
         // The turn finds the same error again, and tells it.
         if !is_due && !keeper.is_asked(ways.desk).unwrap_or(true) {
@@ -1381,7 +1501,10 @@ mod tests {
         control.leave(&log(1));
         let taken = control.door.wait(Duration::ZERO);
         assert!(taken.news);
-        assert!(matches!(&taken.asked[..], [(one, Decision::Forget, _)] if *one == log(1)));
+        let [(one, Asked::Decide(Decision::Forget, _))] = &taken.asked[..] else {
+            panic!("another question")
+        };
+        assert_eq!(*one, log(1));
         assert_eq!(left.try_recv().err(), Some(TryRecvError::Empty));
         // Nobody is left to answer.
         let never = control.decide(&log(1), Decision::Forget);

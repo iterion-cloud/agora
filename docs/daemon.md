@@ -126,12 +126,13 @@ a text, and the desk sees no key.
 `Keeper::turn` does one whole turn and never sleeps:
 
 1. Read the directory to its end, before anything else: nothing else tells who was revoked.
-2. Say who let this device in, once.
+2. Say who let this device in, once. It names itself for a channel that it opened.
 3. Read the log to its end. Each entry goes to `Desk::came` inside the transaction that settles it.
 4. Tell the desk which notes will not leave, with `Desk::dropped`.
 5. Do what the group asks: post a welcome that is owed, announce a revocation, take a device out. For
    the last two, wait up to 10 seconds first, drawn at random, and read again. **While a member is to
-   be taken out, the desk is not asked and no note leaves.**
+   be taken out, the desk is not asked and no note leaves.** Then make one change for [what the owner
+   asked](#what-the-owner-asks-of-a-channel).
 6. Follow the orders of `Desk::next` until it has none, then send. **Nothing is sent before the desk has
    judged all that waits**: neither after `Order::Wait`, which is no failure, nor when it had more to say
    than one turn takes.
@@ -207,11 +208,10 @@ badly. The rest is told at once.
 - A note given back to the desk may still come: the desk then hears `Sent`. Once, a member may have
   read it and this device never will: when the relay put it twice where this device had already read.
   The [message identifier](message.md) tells readers that it is the same one.
-- **`Keeper::invite` lets devices in.** The turns that follow post the change and its welcome. When
-  one of them is revoked first, that welcome does not leave: the keeper takes the others out again,
-  since they can read nothing, or warns the owner when only an administrator may. It leaves alone those
-  who came in by another change since. The welcome leaves before the desk is asked: nobody else can make
-  it. Nobody calls `invite` yet: whom to let in is for the [policy](policy.md) and the owner.
+- **When one of those let in is revoked before their welcome leaves, it does not leave.** The keeper
+  takes the others out again, since they can read nothing, or warns the owner when only an
+  administrator may. It leaves alone those who came in by another change since. The welcome leaves before
+  the desk is asked: nobody else can make it.
 - **A member whose welcome never came is not taken out by itself**: it may only have asked between the
   change and its welcome. See [letting others in](client.md#letting-others-in).
 - When several members write after a change that this device does not have, it says so and goes on. An
@@ -308,6 +308,54 @@ directory, makes the way to the relay from the token, and calls `Control::stop` 
 same entries again. The other values come only through `troubles`. One of them stays until the owner does
 something: **a vault that came from an older copy may lack the key of `arrivals/`**. The channels go on,
 and this device comes in no new one. Put the right copy of the vault back, or enrol the machine again.
+
+### What the owner asks of a channel
+
+The program of the owner runs the same `up`, with a folder and a desk of its own. By `Control`, it
+opens a channel, lets devices in, takes one out and changes the rules. **It signs the policies itself**,
+with the key named `authority`: neither `up` nor a keeper ever holds that key.
+
+1. Draw a request, **write it down**, and call `make` with it and the class of the channel. It answers
+   the log. The same request gives the same log, however often it is asked.
+2. Write the log down. Sign the first [policy](policy.md), which names it, and ask for `Open`.
+3. Ask for `Invite`, with every device that has to be in, or for `Remove`, with one that has to be out.
+4. To change the policy, read the one in force with `rules`: the next one gives its digest in
+   `replaces`. Sign it, write it down, and ask for `Rules`.
+
+**`Control::ask` takes a state, not an order.** The answer is yes once the log shows that it is so:
+for `Invite`, once the welcome is there too. What is so already sends nothing. So **write down each
+step before you ask, and mark it once it is answered. After a crash, ask again for the one that was not
+answered, and for none before it**: someone may have changed since what it had done, and asking again
+would undo that. One channel makes one change at a time, in the order of the questions.
+
+| Answer | What to do |
+|---|---|
+| Yes | It is so |
+| `Unreachable(device)` | It has published no key package, or was [off for too long](client.md#being-reachable). Start Agora there, or ask without it. Nobody of the list came in |
+| `Device(device, why)` | The same for another reason: the policy does not let it in, or the directory does not have it or revokes it |
+| `Client(Group(Rejected(rule)))` | The [policy](policy.md#what-is-refused) refuses it. `replaces`: someone changed the rules first, so show the new ones and sign again. `removes`: this device may not take that one out, or it is itself. `class`: the log was made for another class |
+| `Client(Exists)`, for `Open` | The log has a channel already, that this policy did not open or whose rules changed since. Make another log, with a new request |
+| `Client(_)` | The relay, the store or the group refuses it |
+| `Mute(device)` | It is in and reads nothing: its welcome could not leave, and this device may not take it out. An administrator does, then it can be invited again |
+| `Overtaken` | The log counted none of 8 changes. Others were first each time, or the clocks are far apart. Ask again later |
+| `Outside` | This device has never been in that channel. For `rules`, also when it is out |
+| `Stopped(words)` | The channel cannot go on now: the words are those of `Standing`. When it is over for this device, those that it had just invited may be in without a welcome: an administrator takes them out |
+| None: the other end hung up | The daemon or the keeper ended first. Nobody knows: ask for the same again |
+
+- **After an error, the group is as it was**, except where the table says otherwise. A device may have been put on the access list
+  of the log. When the same question was asked before a restart, its change can still come.
+- **No answer comes as long as a signed change waits for the relay**: it could still count. `Standing`
+  says what holds it.
+- **A device does not take itself out**: MLS does not allow it. Whoever leaves asks an administrator. The
+  last one in a channel stays there.
+- **Only the device that let someone in can make the welcome.** Stopped in between, it makes it at its
+  next start, without being asked.
+- A log that was made and never opened stays empty. What a guest writes before the first change does
+  nothing: each device looks for its welcome in the whole log.
+- `Open` looks in the log first, and refuses one where a change was posted: two groups in one log could
+  not read each other.
+- Two programs of one owner are two devices, each with its folder. When both ask for a change at once, one
+  of them is second and makes its own again.
 
 ## What is not written yet
 

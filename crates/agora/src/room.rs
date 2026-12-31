@@ -123,6 +123,8 @@ pub trait Desk: Send + Sync {
     /// This device came in this channel, let in by that one: its owner has to see who. The room
     /// starts at the change that did it: nothing before can be read. The same change can be said
     /// again after a crash. A later one means that this device was out, and came back.
+    /// When `by` is this very device, it opened the channel itself: `at` is then the start of the
+    /// log, number 0, and every entry is to come.
     fn entered(&self, room: Room<'_>, by: &DeviceId, at: Position) -> io::Result<()>;
 
     /// The keeper has read this entry, and settles it after this call. After a crash, the same
