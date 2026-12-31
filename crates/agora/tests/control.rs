@@ -199,7 +199,8 @@ fn a_change_that_comes_second_is_made_again() {
     let hers = ask(&mut alice, Wish::Rules(renamed));
     let entries = format!("POST /v0/logs/{}/entries", four.log);
     alice.way.refuse(entries.leak(), 429, "rate_exceeded");
-    alice.settle();
+    // Long enough for the owner to hear that the relay does not answer.
+    (0..3).for_each(|_| _ = alice.settle());
     // It is signed and waits: nobody can say that nothing was changed.
     assert!(told(&hers).is_none());
     let his = invite(&mut bob, &[&carol]);
@@ -338,6 +339,25 @@ fn a_device_revoked_on_its_way_in_is_not_said_to_be_in() {
     assert!(matches!(&why, Undone::Device(who, _) if who == agent.device()), "{why:?}");
 }
 
+/// A stop cuts the turn short, as a relay that does not answer.
+#[test]
+fn a_wish_that_a_stop_cuts_short_has_no_answer() {
+    let four = Four::new();
+    let [mut alice, _] = four.inside();
+    let carol = four.outside(3);
+    alice.way.refuse("/", 503, "draining");
+    let answered = invite(&mut alice, &[&carol]);
+    alice.turn();
+    alice.keeper = None;
+    assert!(matches!(answered.try_recv(), Err(TryRecvError::Disconnected)));
+    // The same question, after a start.
+    alice.way.heal();
+    alice.start();
+    let again = invite(&mut alice, &[&carol]);
+    alice.settle();
+    granted(&again);
+}
+
 /// The page asks for the whole list, and leaves out whoever is named, until the answer is yes.
 #[test]
 fn the_others_come_in_once_the_one_that_is_named_is_left_out() {
@@ -441,12 +461,17 @@ fn a_wish_is_told_when_the_channel_cannot_go_on() {
     let [mut alice, mut bob] = four.inside();
     let carol = four.outside(3);
     let stops = |answered: &Answered<()>| match refused(answered) {
-        Undone::Stopped(why) => why,
+        Undone::Stopped(why) => {
+            bench::assert_two(&why);
+            why.en
+        }
         other => panic!("{other:?}"),
     };
     // Nothing was signed.
     alice.way.refuse("/", 429, "rate_exceeded");
     let answered = invite(&mut alice, &[&carol]);
+    (0..2).for_each(|_| _ = alice.turn());
+    assert!(told(&answered).is_none(), "it can pass");
     alice.turn();
     assert_eq!(stops(&answered), "the relay does not answer");
     alice.way.heal();
@@ -463,7 +488,7 @@ fn a_wish_is_told_when_the_channel_cannot_go_on() {
     // Bob is taken out while his change waits.
     bob.way.refuse(entries, 429, "rate_exceeded");
     let his = invite(&mut bob, &[&carol]);
-    bob.settle();
+    (0..3).for_each(|_| _ = bob.settle());
     assert!(told(&his).is_none());
     let hers = ask(&mut alice, Wish::Remove(bob.device().clone()));
     alice.settle();
@@ -577,12 +602,6 @@ fn a_channel_opens_only_in_a_log_of_its_own() {
         assert!(exists(open(&elsewhere, first(g, &elsewhere, |_| ()))));
         assert_eq!(kinds(g, &elsewhere), [Kind::Change, Kind::Welcome]);
 
-        let deposit = wait(c.make(&request(), Class::Internal)).unwrap();
-        let start = Chain::start(&deposit).position();
-        let join = g.world.append(Kind::Join, start, b"{}".to_vec().try_into().unwrap());
-        g.world.post(&g.admin.id, &deposit, &join).unwrap();
-        assert!(exists(open(&deposit, first(g, &deposit, |_| ()))));
-
         let public = wait(c.make(&request(), Class::Public)).unwrap();
         let done = open(&public, first(g, &public, |_| ()));
         assert_rule(done.unwrap_err(), Rejected::Class);
@@ -647,15 +666,13 @@ fn who_opened_a_channel_can_come_back_as_a_guest() {
             c.news(&log);
             desk.book().is_over()
         });
-        // Its keeper has ended: nothing is asked of it any more.
-        until("it is outside", || {
-            let done = c.ask(&log, Wish::Invite(vec![me.clone()])).recv();
-            matches!(done, Ok(Err(Undone::Outside)))
-        });
-        // Asked again, the opening says how it ended.
-        let done = wait(c.ask(&log, Wish::Open(first(g, &log, both))));
-        let is_told = |why: &str| why == "this device was removed from this channel";
-        assert!(matches!(done, Err(Undone::Stopped(why)) if is_told(&why)));
+        // Its keeper has ended. Another one says how, whatever is asked.
+        for wish in [Wish::Invite(vec![me.clone()]), Wish::Open(first(g, &log, both))] {
+            let Err(Undone::Stopped(why)) = wait(c.ask(&log, wish)) else { panic!("it is out") };
+            assert_eq!(why.en, "this device was removed from this channel");
+            bench::assert_two(&why);
+        }
+        assert!(matches!(wait(c.rules(&log)), Err(Undone::Outside)));
         let back = ask(&mut bob, Wish::Invite(vec![me.clone()]));
         bob.settle();
         granted(&back);

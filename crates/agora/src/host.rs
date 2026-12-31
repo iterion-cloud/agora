@@ -2,7 +2,7 @@
 //! See `docs/daemon.md`, "A device and its folder".
 
 use crate::{
-    room::Desk,
+    room::{Desk, Words},
     up::{Control, Down, Relay, Setup, drawn, token, up},
 };
 use agora_contract::ids::{AccountId, LogId, Nickname};
@@ -90,7 +90,7 @@ impl Host {
     /// The key of a store of the host, drawn and kept at the first call. Ask before
     /// [`Host::run`], which holds the vault.
     pub fn key(&self, entry: &str) -> Result<Zeroizing<[u8; 32]>, Down> {
-        Ok(drawn(&mut self.vault()?, entry)?.into())
+        Ok(drawn(&mut self.vault()?, entry)?)
     }
 
     /// Runs the device until [`Line::stop`]. When it falls, by an error or a panic, it starts
@@ -115,9 +115,12 @@ impl Host {
             let start = Instant::now();
             let run = || up(&self.setup, self.secret.key(), &connect, desk, &control);
             let why = match catch_unwind(AssertUnwindSafe(run)) {
-                Ok(Ok(())) => "it was stopped, and starts again".to_owned(),
-                Ok(Err(why)) => why.to_string(),
-                Err(_) => "a part of this program failed".to_owned(),
+                Ok(Ok(())) => Words::new("it was stopped", "il a été arrêté"),
+                Ok(Err(why)) => why.words(),
+                Err(_) => Words::new(
+                    "a part of this program failed",
+                    "une partie de ce programme a échoué",
+                ),
             };
             if start.elapsed() > rests.1 {
                 rest = rests.0;
@@ -140,7 +143,7 @@ struct Held {
     control: Arc<Control>,
     stopped: bool,
     /// Why it does not run now.
-    fell: Option<String>,
+    fell: Option<Words>,
 }
 impl Line {
     pub fn new() -> Self {
@@ -175,7 +178,7 @@ impl Line {
     }
 
     /// Why the device does not run now. It tries again by itself.
-    pub fn why(&self) -> Option<String> {
+    pub fn why(&self) -> Option<Words> {
         self.held().fell.clone()
     }
 
@@ -193,7 +196,7 @@ impl Line {
     }
 
     /// Says why, and rests. A stop ends the rest.
-    fn fell(&self, why: String, rest: Duration) {
+    fn fell(&self, why: Words, rest: Duration) {
         let mut held = self.held();
         // Whatever ended the start, nobody answers there any more.
         held.control.stop();

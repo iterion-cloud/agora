@@ -154,7 +154,9 @@ fn a_stop_ends_a_rest_and_comes_before_a_start() {
     thread::scope(|scope| {
         let _ends = Ends(&line);
         let runs = scope.spawn(|| host.run_by(&agent.desk, &line, refuse, LONG));
-        until("it fell", || line.why().is_some_and(|why| why.contains("the relay cannot be used")));
+        until("it fell", || {
+            line.why().is_some_and(|why| why.en.contains("the relay cannot be used"))
+        });
         let start = Instant::now();
         line.stop();
         runs.join().unwrap();

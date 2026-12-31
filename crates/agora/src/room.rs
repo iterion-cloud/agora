@@ -12,6 +12,22 @@ use agora_contract::{
 use serde::{Deserialize, Serialize};
 use std::io;
 
+/// A few words of this program, never of someone else, in the two languages of the page.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Words {
+    pub en: String,
+    pub fr: String,
+}
+impl Words {
+    pub fn new(en: impl Into<String>, fr: impl Into<String>) -> Self {
+        Self { en: en.into(), fr: fr.into() }
+    }
+    /// The same, and these after them.
+    pub fn and(self, en: &str, fr: &str) -> Self {
+        Self { en: self.en + en, fr: self.fr + fr }
+    }
+}
+
 /// A channel, once the last entry that was read has done its work.
 #[derive(Clone, Copy, Debug)]
 pub struct Room<'a> {
@@ -69,30 +85,21 @@ pub enum Order {
     Nothing,
 }
 
-/// A few words of this program, never of someone else, in the two languages of the page.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Words {
-    pub en: String,
-    pub fr: String,
-}
-
 /// Where a channel stands for this device.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Standing {
     /// It is read to its end, or was a moment ago.
     Follows,
-    /// The same, and its owner has to know this: notes still leave. In a few words of this
-    /// program, and never of someone else.
-    Warns(String),
+    /// The same, and its owner has to know this: notes still leave.
+    Warns(Words),
     /// The relay does not answer.
     Away,
-    /// Nothing leaves before the owner or the relay does something. In the same kind of words. It
-    /// can pass on its own.
-    Paused(String),
+    /// Nothing leaves before the owner or the relay does something. It can pass on its own.
+    Paused(Words),
     /// This device is no longer in it, or nobody can write there any more. The notes that waited
     /// were given back before, by [`Desk::dropped`]. Not when this device was revoked: it reads
     /// nothing more, so a note that waited may have left, and nobody will say.
-    Over(String),
+    Over(Words),
 }
 
 /// Why a note comes back to the desk.
