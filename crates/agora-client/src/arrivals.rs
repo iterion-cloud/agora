@@ -47,12 +47,26 @@ impl State {
         self.kept.push(Kept { offer, until, storage: p.save()?, published: false });
         Ok(())
     }
+    fn seen(&self) -> BTreeMap<LogId, Seen> {
+        let seen = |door: &Door| Seen { after: door.after, refused: door.refused };
+        self.doors.iter().map(|(log, door)| (log.clone(), seen(door))).collect()
+    }
+}
+/// What a host asks of each log, without the rest of the store.
+#[derive(Clone, Copy, Default)]
+struct Seen {
+    /// How far this device looked for a welcome.
+    after: Number,
+    refused: bool,
 }
 
 /// The store of one device, beside those of its channels.
 pub struct Arrivals {
     pub(crate) store: Store<State>,
     pub(crate) device: DeviceId,
+    seen: BTreeMap<LogId, Seen>,
+    /// The store does not know yet how far this device looked.
+    ahead: bool,
 }
 impl Arrivals {
     fn lock(root: &Path, key: [u8; 32], device: &DeviceId) -> Result<Store<State>, Error> {
@@ -60,17 +74,49 @@ impl Arrivals {
         Store::lock(root, key, aad.done())
     }
     pub fn create(root: &Path, key: [u8; 32], device: DeviceId) -> Result<Self, Error> {
-        let mut store = Self::lock(root, key, &device)?;
+        let store = Self::lock(root, key, &device)?;
         if store.exists()? {
             return Err(Error::Exists);
         }
-        store.commit(&State::default())?;
-        Ok(Self { store, device })
+        let mut arrivals = Self { store, device, seen: BTreeMap::new(), ahead: false };
+        arrivals.commit(&mut State::default())?;
+        Ok(arrivals)
     }
     pub fn open(root: &Path, key: [u8; 32], device: DeviceId) -> Result<Self, Error> {
         let store = Self::lock(root, key, &device)?;
-        store.read()?;
-        Ok(Self { store, device })
+        let seen = store.read()?.seen();
+        Ok(Self { store, device, seen, ahead: false })
+    }
+    /// Every write also says how far this device looked meanwhile.
+    pub(crate) fn commit(&mut self, state: &mut State) -> Result<(), Error> {
+        for (log, seen) in &self.seen {
+            let door = state.doors.entry(log.clone()).or_default();
+            door.after = door.after.max(seen.after);
+        }
+        self.store.commit(state)?;
+        (self.seen, self.ahead) = (state.seen(), false);
+        Ok(())
+    }
+    /// How far this device looked for a welcome in this log: nothing there is for it any more.
+    pub fn looked(&self, log: &LogId) -> Number {
+        self.seen.get(log).map(|seen| seen.after).unwrap_or_default()
+    }
+    /// Whether a welcome that named this device there was refused. It stays so until another one
+    /// lets it in: a member has to take it out of the group first.
+    pub fn refused(&self, log: &LogId) -> bool {
+        self.seen.get(log).is_some_and(|seen| seen.refused)
+    }
+    pub(crate) fn passed(&mut self, log: &LogId, number: Number) {
+        self.seen.entry(log.clone()).or_default().after = number;
+        self.ahead = true;
+    }
+    /// Write down how far this device looked. Without it, the next start looks there again.
+    pub fn keep(&mut self) -> Result<(), Error> {
+        if self.ahead {
+            let mut state = self.store.read()?;
+            self.commit(&mut state)?;
+        }
+        Ok(())
     }
     /// Keep enough key packages at the relay for others to let this device in, and one of
     /// last resort. `now` is in seconds since 1970. Each private half is stored before its
@@ -107,7 +153,7 @@ impl Arrivals {
         for _ in 0..missing.min(room) {
             state.make(id, now, false)?;
         }
-        self.store.commit(&state)?;
+        self.commit(&mut state)?;
 
         // The answer to an earlier attempt may be lost: the relay counts each one once.
         let unsent = state.kept.iter().enumerate().filter(|(_, kept)| unsent(kept));
@@ -121,7 +167,7 @@ impl Arrivals {
                 serde_json::to_vec(&Publish { packages }).map_err(|_| Error::StorageFormat)?;
             stock = call(t, PATH, Some(&body))?;
             some.iter().for_each(|i| state.kept[*i].published = true);
-            self.store.commit(&state)?;
+            self.commit(&mut state)?;
         }
         Ok(stock)
     }

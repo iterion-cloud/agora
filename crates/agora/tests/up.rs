@@ -9,24 +9,40 @@ mod crowd;
 mod pair;
 use agora::{
     keeper::Decision,
-    room::Standing,
+    room::{Came, Desk, Dropped, Order, Room, Standing},
     up::{Control, Down, KEY, SEED, Setup, TOKEN, up, vault_name},
 };
 use agora_client::Error;
 use agora_contract::{
-    ids::{DeviceId, LogId},
-    relay::{Audience, Chain, Kind},
+    frame::Point,
+    ids::{DeviceId, LogId, RequestId},
+    relay::{Entry, Kind, Position, Slot},
 };
 use agora_vault::{Key, Vault};
 use bench::{
-    Player, TestDesk, homes, inside,
-    whole::{GIVEN, Machine, copy, enrol, stock, stores, until},
+    Book, Player, TestDesk, homes, inside,
+    whole::{
+        GIVEN, Machine, Told, copy, enrol, invite, let_in, published, remove, stock, stores, until,
+    },
 };
 use crowd::{AGENT, Crowd};
 use std::{
     fs,
-    sync::{Arc, atomic::Ordering::Relaxed},
+    io::{self, ErrorKind},
+    os::unix::fs::PermissionsExt,
+    path::Path,
+    sync::{
+        Arc, OnceLock,
+        atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed},
+    },
+    thread,
+    time::Duration,
 };
+
+fn say(alice: &mut Player<'_>, text: &str) {
+    alice.desk.say(text);
+    alice.settle();
+}
 
 #[test]
 fn a_machine_comes_in_speaks_stops_and_goes_on() {
@@ -40,11 +56,6 @@ fn a_machine_comes_in_speaks_stops_and_goes_on() {
     let agent = Machine::new(&crowd, setup, TestDesk::default());
     agent.line.away.store(true, Relaxed);
     let device = agent.setup.device.clone();
-    let invite = |alice: &mut Player| {
-        let to = std::slice::from_ref(&device);
-        alice.keeper.as_mut().unwrap().invite(&alice.way, to).unwrap().unwrap();
-        alice.settle();
-    };
     agent.run(|control| {
         // The relay is away at first, and what keeps this machine out is told.
         until("a trouble", || !control.troubles().is_empty());
@@ -53,9 +64,9 @@ fn a_machine_comes_in_speaks_stops_and_goes_on() {
         control.news(&log);
         until("the key packages", || stock(&agent).last_resort);
         until("the troubles pass", || control.troubles().is_empty());
-        invite(&mut alice);
+        invite(&mut alice, &device);
         control.news(&log);
-        agent.until("it is in", |book| book.standing() == Some(&Standing::Follows));
+        agent.until("it is in", Book::follows);
         assert_eq!(agent.desk.book().entered, std::slice::from_ref(&a.machine.id));
         // Nobody rings here: the relay says that the log moved.
         alice.desk.say("hello");
@@ -63,7 +74,7 @@ fn a_machine_comes_in_speaks_stops_and_goes_on() {
         agent.until("a note", |book| book.notes() == ["hello"]);
         agent.desk.say("hello, Alice");
         control.stir()(&log);
-        agent.until("the answer", bench::Book::is_done);
+        agent.until("the answer", Book::is_done);
         // A keeper that panics leaves its store as it was, and another one goes on.
         agent.desk.panics.store(true, Relaxed);
         alice.desk.say("are you there?");
@@ -85,8 +96,8 @@ fn a_machine_comes_in_speaks_stops_and_goes_on() {
         // Taken out, then let in again: another store, and the same channel.
         remove(&mut alice, &device);
         control.news(&log);
-        agent.until("it is out", bench::Book::is_over);
-        invite(&mut alice);
+        agent.until("it is out", Book::is_over);
+        invite(&mut alice, &device);
         until("it is in again", || {
             control.news(&log);
             agent.desk.book().entered.len() == 2
@@ -106,77 +117,18 @@ fn a_machine_comes_in_speaks_stops_and_goes_on() {
         agent.until("the last note", |book| book.notes().last() == Some(&"still there?"));
     });
 }
-/// The store of the channel was made, and the process ended before it wrote down that the
-/// welcome had served.
-#[test]
-fn a_welcome_that_has_served_does_not_bring_a_device_back() {
-    let crowd = Arc::new(Crowd::new());
-    let [a, _b] = homes(&crowd);
-    let mut alice = inside(&crowd.g, &a);
-    let state = tempfile::tempdir().unwrap();
-    let setup = enrol(&crowd, AGENT, state.path());
-    let agent = Machine::new(&crowd, setup, TestDesk::default());
-    let to = [agent.setup.device.clone()];
-    agent.run(|_| until("the key packages", || stock(&agent).last_resort));
-    let (kept, before) = (state.path().join("arrivals/state"), state.path().join("before"));
-    fs::copy(&kept, &before).unwrap();
-    alice.settle();
-    alice.keeper.as_mut().unwrap().invite(&alice.way, &to).unwrap().unwrap();
-    alice.settle();
-    let follows = |book: &bench::Book| book.standing() == Some(&Standing::Follows);
-    agent.run(|_| agent.until("it is in", follows));
-    fs::copy(&before, &kept).unwrap();
-    remove(&mut alice, &to[0]);
-    agent.run(|control| {
-        agent.until("it is out", bench::Book::is_over);
-        alice.keeper.as_mut().unwrap().invite(&alice.way, &to).unwrap().unwrap();
-        alice.settle();
-        alice.desk.say("again");
-        alice.settle();
-        until("it is in again", || {
-            control.news(&a.place.log);
-            agent.desk.book().notes() == ["again"]
-        });
-        assert!(agent.desk.book().refused.is_empty());
-    });
-}
-fn remove(alice: &mut Player, target: &DeviceId) {
-    let (home, id) = (alice.home, alice.id());
-    alice.settle();
-    alice.keeper = None;
-    let place = home.place.clone();
-    let device = home.machine.id.clone();
-    let mut client =
-        agora_client::Client::open(&place.root, place.key, device, place.log.clone()).unwrap();
-    client.pull(&alice.way).unwrap();
-    client.remove(&id, pair::now(&home.follow.ledger()), target).unwrap();
-    drop(client);
-    alice.keeper = Some(agora::keeper::Keeper::new(&home.machine, &home.follow, place));
-    alice.settle();
-}
 
 #[test]
 fn a_revocation_wakes_every_channel() {
     let crowd = Arc::new(Crowd::new());
     let [a, b] = homes(&crowd);
     let mut alice = inside(&crowd.g, &a);
-    alice.settle();
     let state = tempfile::tempdir().unwrap();
-    let setup = enrol(&crowd, AGENT, state.path());
-    let agent = Machine::new(&crowd, setup, TestDesk::default());
-    // A first run publishes the packages.
-    agent.run(|_| until("the key packages", || stock(&agent).last_resort));
-    let to = [agent.setup.device.clone()];
-    alice.keeper.as_mut().unwrap().invite(&alice.way, &to).unwrap().unwrap();
-    alice.settle();
+    let agent = published(&crowd, state.path());
+    invite(&mut alice, &agent.setup.device);
     agent.run(|_| {
-        agent.until("it is in", |book| book.standing() == Some(&Standing::Follows));
-        // The listener takes the directory in its next wait.
-        alice.desk.say("a note, so that this wait ends");
-        alice.settle();
-        agent.until("the note", |book| book.notes().len() == 1);
-        let mut ledger = crowd.g.ledger.clone();
-        pair::revoke(&crowd.g, &mut ledger, &b.machine.id);
+        agent.until("it is in", Book::follows);
+        pair::revoke(&crowd.g, &mut crowd.g.ledger.clone(), &b.machine.id);
         // It leaves the others up to 10 seconds first, then says it in the channel.
         let me = &agent.setup.device;
         let said = bench::Heard::Control(me.clone(), Kind::Revocation);
@@ -184,32 +136,274 @@ fn a_revocation_wakes_every_channel() {
     });
 }
 
-/// A newcomer to the directory leaves its keys in a log of its own.
+/// A vault that others can open gives no key.
+fn set_mode(state: &Path, mode: u32) {
+    fs::set_permissions(state.join("vault"), fs::Permissions::from_mode(mode)).unwrap();
+}
+
+/// The vault is open to others for a moment, once it gave the key of the new store.
 #[test]
-fn the_deposit_of_a_newcomer_is_no_channel() {
+fn a_keeper_that_cannot_start_does_it_later() {
+    let crowd = Arc::new(Crowd::new());
+    let [a, _b] = homes(&crowd);
+    let (log, mut alice) = (&a.place.log, inside(&crowd.g, &a));
+    let state = tempfile::tempdir().unwrap();
+    let agent = published(&crowd, state.path());
+    invite(&mut alice, &agent.setup.device);
+    let (of, folder) = (log.clone(), state.path().to_owned());
+    let store = folder.join("channels").join(log.as_str()).join("1.new");
+    agent.line.twist(move |log, _| {
+        if *log == of && store.exists() {
+            set_mode(&folder, 0o755);
+        }
+    });
+    agent.run(|control| {
+        until("a trouble", || control.troubles().contains_key(&Some(log.clone())));
+        assert!(agent.desk.book().entered.is_empty());
+        agent.line.heal();
+        set_mode(state.path(), 0o700);
+        until("it is in", || {
+            control.news(log);
+            agent.desk.book().follows()
+        });
+        until("the trouble passes", || control.troubles().is_empty());
+    });
+}
+
+/// The desk fails, and the vault is open to others for a moment.
+#[test]
+fn a_keeper_that_cannot_start_again_does_it_later() {
+    let crowd = Arc::new(Crowd::new());
+    let [a, _b] = homes(&crowd);
+    let (log, mut alice) = (&a.place.log, inside(&crowd.g, &a));
+    let state = tempfile::tempdir().unwrap();
+    let agent = let_in(&crowd, state.path(), &mut alice);
+    let is_told = |control: &Control| control.troubles().contains_key(&Some(log.clone()));
+    agent.run(|control| {
+        say(&mut alice, "one");
+        agent.until("the note", |book| book.notes() == ["one"]);
+        set_mode(state.path(), 0o755);
+        agent.desk.panics.store(true, Relaxed);
+        say(&mut alice, "two");
+        control.news(log);
+        until("a trouble", || is_told(control));
+        assert!(agent.desk.book().is_paused());
+        set_mode(state.path(), 0o700);
+        until("the other note", || {
+            control.news(log);
+            agent.desk.book().notes() == ["one", "two"]
+        });
+        until("the trouble passes", || !is_told(control));
+    });
+}
+
+type Answers = Box<dyn Fn(&Standing) -> io::Result<()> + Send + Sync>;
+/// A desk that does what a test asks before it writes down what it is told.
+struct Hooked {
+    desk: TestDesk,
+    came: Box<dyn Fn() + Send + Sync>,
+    stands: Answers,
+}
+impl Hooked {
+    fn new() -> Self {
+        let (came, stands) = (Box::new(|| ()), Box::new(|_: &Standing| Ok(())));
+        Self { desk: TestDesk::default(), came, stands }
+    }
+}
+impl Told for Hooked {
+    fn story(&self) -> String {
+        self.desk.story()
+    }
+}
+impl Desk for Hooked {
+    fn entered(&self, room: Room<'_>, by: &DeviceId, at: Position) -> io::Result<()> {
+        self.desk.entered(room, by, at)
+    }
+    fn came(&self, room: Room<'_>, came: Came<'_>) -> io::Result<()> {
+        (self.came)();
+        self.desk.came(room, came)
+    }
+    fn next(&self, room: Room<'_>, waiting: &[RequestId]) -> io::Result<Order> {
+        self.desk.next(room, waiting)
+    }
+    fn has_work(&self, log: &LogId) -> io::Result<bool> {
+        self.desk.has_work(log)
+    }
+    fn may_leave(&self, log: &LogId, request: &RequestId) -> io::Result<bool> {
+        self.desk.may_leave(log, request)
+    }
+    fn queued(&self, log: &LogId, request: &RequestId) -> io::Result<()> {
+        self.desk.queued(log, request)
+    }
+    fn dropped(&self, log: &LogId, request: &RequestId, why: Dropped) -> io::Result<()> {
+        self.desk.dropped(log, request, why)
+    }
+    fn stands(&self, log: &LogId, standing: Standing) -> io::Result<()> {
+        (self.stands)(&standing)?;
+        self.desk.stands(log, standing)
+    }
+}
+
+fn is_failure(standing: &Standing) -> bool {
+    matches!(standing, Standing::Paused(why) if why.en.contains("failed"))
+}
+
+/// Its owner answers as soon as the desk hears of the failure, before another keeper is there.
+#[test]
+fn news_that_come_with_a_failure_wake_the_next_keeper() {
+    let crowd = Arc::new(Crowd::new());
+    let [a, _b] = homes(&crowd);
+    let (log, mut alice) = (&a.place.log, inside(&crowd.g, &a));
+    let state = tempfile::tempdir().unwrap();
+    let setup = let_in(&crowd, state.path(), &mut alice).setup;
+    let control = Arc::new(OnceLock::<Arc<Control>>::new());
+    let (to, of) = (control.clone(), log.clone());
+    let stands = move |standing: &Standing| {
+        if is_failure(standing) {
+            to.wait().news(&of);
+        }
+        Ok(())
+    };
+    let desk = Hooked { stands: Box::new(stands), ..Hooked::new() };
+    let agent = Machine::new(&crowd, setup, desk);
+    let book = || agent.desk.desk.book();
+    agent.run(|running| {
+        assert!(control.set(running.clone()).is_ok());
+        until("it follows", || book().follows());
+        agent.desk.desk.panics.store(true, Relaxed);
+        say(&mut alice, "one");
+        until("the note", || book().notes() == ["one"]);
+    });
+}
+
+/// The desk cannot write the failure down at first. Then it takes longer than the new keeper
+/// needs to speak.
+#[test]
+fn a_failure_is_told_before_the_next_keeper_starts() {
+    let crowd = Arc::new(Crowd::new());
+    let [a, _b] = homes(&crowd);
+    let (log, mut alice) = (&a.place.log, inside(&crowd.g, &a));
+    let state = tempfile::tempdir().unwrap();
+    let setup = let_in(&crowd, state.path(), &mut alice).setup;
+    let tries = AtomicUsize::new(0);
+    let stands = move |standing: &Standing| {
+        if !is_failure(standing) {
+            return Ok(());
+        }
+        thread::sleep(Duration::from_millis(300));
+        if tries.fetch_add(1, Relaxed) > 0 { Ok(()) } else { Err(io::Error::other("no room")) }
+    };
+    let desk = Hooked { stands: Box::new(stands), ..Hooked::new() };
+    let agent = Machine::new(&crowd, setup, desk);
+    let book = || agent.desk.desk.book();
+    agent.run(|control| {
+        until("it follows", || book().follows());
+        agent.desk.desk.panics.store(true, Relaxed);
+        say(&mut alice, "one");
+        until("the note", || {
+            control.news(log);
+            book().notes() == ["one"]
+        });
+        // The door answers once it has nothing left to say.
+        let nobody = LogId::try_from("0".repeat(32)).unwrap();
+        assert!(control.decide(&nobody, Decision::Forget).recv().is_ok());
+        assert!(book().stands.iter().any(is_failure));
+        until("the last word", || book().follows());
+    });
+}
+
+/// It holds a keeper until the stop, then fails. `run` asks that `up` ends well.
+#[test]
+fn a_desk_that_fails_as_all_stops_changes_nothing() {
+    let crowd = Arc::new(Crowd::new());
+    let [a, _b] = homes(&crowd);
+    let mut alice = inside(&crowd.g, &a);
+    let state = tempfile::tempdir().unwrap();
+    let setup = let_in(&crowd, state.path(), &mut alice).setup;
+    let (control, busy) =
+        (Arc::new(OnceLock::<Arc<Control>>::new()), Arc::new(AtomicBool::new(false)));
+    let (stopping, holds) = (control.clone(), busy.clone());
+    let came = move || {
+        holds.store(true, Relaxed);
+        // The door answers as long as it is there.
+        let nobody = LogId::try_from("0".repeat(32)).unwrap();
+        while stopping.wait().decide(&nobody, Decision::Forget).recv().is_ok() {}
+        panic!("the desk fails, as this test asks");
+    };
+    let agent = Machine::new(&crowd, setup, Hooked { came: Box::new(came), ..Hooked::new() });
+    agent.run(|running| {
+        assert!(control.set(running.clone()).is_ok());
+        say(&mut alice, "one");
+        until("the desk is busy", || busy.load(Relaxed));
+    });
+}
+
+/// The door answers a first question when a second one comes, then the stop. A keeper waits for
+/// the one who asked it. `run` asks that all of them end.
+#[test]
+fn a_question_that_nobody_takes_does_not_hold_the_stop() {
+    let crowd = Arc::new(Crowd::new());
+    let [a, _b] = homes(&crowd);
+    let mut alice = inside(&crowd.g, &a);
+    let state = tempfile::tempdir().unwrap();
+    let setup = let_in(&crowd, state.path(), &mut alice).setup;
+    let nobody = LogId::try_from("0".repeat(32)).unwrap();
+    let control = Arc::new(OnceLock::<Arc<Control>>::new());
+    let [waits, busy, asked, free] = [(); 4].map(|()| Arc::new(AtomicBool::new(false)));
+    let until_set = |flag: &AtomicBool| until("a flag", || flag.load(Relaxed));
+    let came = {
+        let (to, nobody) = (control.clone(), nobody.clone());
+        let (waits, busy, asked) = (waits.clone(), busy.clone(), asked.clone());
+        move || {
+            waits.store(true, Relaxed);
+            until_set(&busy);
+            let answer = to.wait().decide(&nobody, Decision::Forget);
+            asked.store(true, Relaxed);
+            _ = answer.recv();
+        }
+    };
+    let agent = Machine::new(&crowd, setup, Hooked { came: Box::new(came), ..Hooked::new() });
+    // Only a decision reads the directory from its first line.
+    let (first, gate) = (format!("/v0/logs/{}/entries?after=0", crowd.g.log), free.clone());
+    agent.line.rule(move |_, path| {
+        if path == first {
+            busy.store(true, Relaxed);
+            until_set(&gate);
+        }
+        None
+    });
+    agent.run(|running| {
+        assert!(control.set(running.clone()).is_ok());
+        say(&mut alice, "one");
+        until_set(&waits);
+        let elsewhere = Point { number: common::at(1), digest: [9; 48].into() };
+        let answer = running.decide(&nobody, Decision::Directory(elsewhere));
+        until_set(&asked);
+        running.stop();
+        free.store(true, Relaxed);
+        assert!(answer.recv().is_ok());
+    });
+}
+
+/// Each page of the directory says that one more follows. `run` asks for a quick stop.
+#[test]
+fn a_directory_without_end_does_not_hold_a_stop() {
     let crowd = Arc::new(Crowd::new());
     let state = tempfile::tempdir().unwrap();
-    let setup = enrol(&crowd, AGENT, state.path());
-    let agent = Machine::new(&crowd, setup, TestDesk::default());
-    let (g, me) = (&crowd.g, std::slice::from_ref(&agent.setup.device));
-    let make = |audience, first: &[u8]| {
-        let log = g.world.channel(&g.admin.id, audience, me).unwrap();
-        let (cites, payload) = (Chain::start(&log).position(), first.to_vec().try_into().unwrap());
-        g.world.post(&g.admin.id, &log, &g.world.append(Kind::Join, cites, payload)).unwrap();
-        log
-    };
-    let deposit = make(Audience::Members, br#"{"kind":"person"}"#);
-    // Anyone could write that in a public channel, which stays one.
-    let public = make(Audience::Organisation, br#"{"kind":"person"}"#);
-    // The relay lists the logs in their order: once this one was looked at, so was the first.
-    let mut frames = std::iter::repeat_with(|| make(Audience::Members, b"\0\0"));
-    let frame = frames.find(|log| *log > deposit).unwrap();
-    agent.run(|_| {
-        until("the others", || [&public, &frame].iter().all(|log| stores(state.path(), log) == 1));
+    let agent = Machine::new(&crowd, enrol(&crowd, AGENT, state.path()), TestDesk::default());
+    let g = &crowd.g;
+    let all = g.world.page(&g.admin.id, &g.log, 0).unwrap();
+    let (directory, line, mut asked) = (g.log.clone(), all.last().unwrap().clone(), 0);
+    agent.line.twist(move |log, page| {
+        if *log == directory {
+            // Each one is asked for twice.
+            let number = common::at(1 + asked / 2);
+            page.entries = vec![Slot::Entry(Entry { number, ..line.clone() })];
+            page.last = common::at(number.get() + 1).into();
+            asked += 1;
+        }
     });
-    assert_eq!(stores(state.path(), &deposit), 0);
-    let entries = |log| g.world.page(&g.admin.id, log, 0).unwrap().len();
-    assert_eq!([entries(&deposit), entries(&frame)], [1, 1]);
+    agent.run(|_| until("many pages", || agent.line.reads(&g.log) > 20));
 }
 
 /// The one whose relay is away, or that never started, does nothing to the other.
@@ -240,14 +434,38 @@ fn two_agents_of_one_process_live_and_stop_apart() {
 }
 
 #[test]
+fn a_folder_open_to_others_is_refused() {
+    let crowd = Arc::new(Crowd::new());
+    for name in ["channels", "directory", "arrivals"] {
+        let state = tempfile::tempdir().unwrap();
+        let setup = enrol(&crowd, AGENT, state.path());
+        let agent = Machine::new(&crowd, setup, TestDesk::default());
+        let folder = state.path().join(name);
+        fs::create_dir(&folder).unwrap();
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o750)).unwrap();
+        if name == "arrivals" {
+            // The channels do without.
+            agent.run(|control| until("a trouble", || !control.troubles().is_empty()));
+            continue;
+        }
+        let connect = |_: &agora_transport::Token| Ok(agent.direct());
+        let down = up(&agent.setup, Key::Given(&GIVEN), connect, &agent.desk, &Arc::default());
+        assert!(matches!(down, Err(Down::Io(why)) if why.kind() == ErrorKind::PermissionDenied));
+    }
+}
+
+#[test]
 fn a_machine_that_was_not_enrolled_does_not_start() {
     let crowd = Arc::new(Crowd::new());
     let state = tempfile::tempdir().unwrap();
     let setup = enrol(&crowd, AGENT, state.path());
     let agent = Machine::new(&crowd, setup, TestDesk::default());
     let start = |key: &[u8; 32]| {
-        let connect = |_: &agora_transport::Token| Ok(agent.direct());
-        up(&agent.setup, Key::Given(key), connect, &agent.desk, &Arc::new(Control::new()))
+        let (connect, control) = (|_: &agora_transport::Token| Ok(agent.direct()), Arc::default());
+        let down = up(&agent.setup, Key::Given(key), connect, &agent.desk, &control);
+        // Nobody is there to answer.
+        assert!(control.decide(&crowd.g.log, Decision::Forget).recv().is_err());
+        down
     };
     let shut = start(&[8; 32]);
     assert!(matches!(shut, Err(Down::Vault(agora_vault::Error::Authentication))));

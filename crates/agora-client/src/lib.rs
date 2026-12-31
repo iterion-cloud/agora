@@ -30,7 +30,7 @@ mod enter;
 mod invite;
 mod store;
 pub use arrivals::Arrivals;
-pub use enter::{Arrival, twice};
+pub use enter::{Arrival, Look, twice};
 
 #[derive(Debug)]
 pub enum Error {

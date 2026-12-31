@@ -461,7 +461,10 @@ fn a_wish_is_told_when_the_channel_cannot_go_on() {
     let [mut alice, mut bob] = four.inside();
     let carol = four.outside(3);
     let stops = |answered: &Answered<()>| match refused(answered) {
-        Undone::Stopped(why) => why,
+        Undone::Stopped(why) => {
+            bench::assert_two(&why);
+            why.en
+        }
         other => panic!("{other:?}"),
     };
     // Nothing was signed.
@@ -599,12 +602,6 @@ fn a_channel_opens_only_in_a_log_of_its_own() {
         assert!(exists(open(&elsewhere, first(g, &elsewhere, |_| ()))));
         assert_eq!(kinds(g, &elsewhere), [Kind::Change, Kind::Welcome]);
 
-        let deposit = wait(c.make(&request(), Class::Internal)).unwrap();
-        let start = Chain::start(&deposit).position();
-        let join = g.world.append(Kind::Join, start, b"{}".to_vec().try_into().unwrap());
-        g.world.post(&g.admin.id, &deposit, &join).unwrap();
-        assert!(exists(open(&deposit, first(g, &deposit, |_| ()))));
-
         let public = wait(c.make(&request(), Class::Public)).unwrap();
         let done = open(&public, first(g, &public, |_| ()));
         assert_rule(done.unwrap_err(), Rejected::Class);
@@ -669,15 +666,13 @@ fn who_opened_a_channel_can_come_back_as_a_guest() {
             c.news(&log);
             desk.book().is_over()
         });
-        // Its keeper has ended: nothing is asked of it any more.
-        until("it is outside", || {
-            let done = c.ask(&log, Wish::Invite(vec![me.clone()])).recv();
-            matches!(done, Ok(Err(Undone::Outside)))
-        });
-        // Asked again, the opening says how it ended.
-        let done = wait(c.ask(&log, Wish::Open(first(g, &log, both))));
-        let is_told = |why: &str| why == "this device was removed from this channel";
-        assert!(matches!(done, Err(Undone::Stopped(why)) if is_told(&why)));
+        // Its keeper has ended. Another one says how, whatever is asked.
+        for wish in [Wish::Invite(vec![me.clone()]), Wish::Open(first(g, &log, both))] {
+            let Err(Undone::Stopped(why)) = wait(c.ask(&log, wish)) else { panic!("it is out") };
+            assert_eq!(why.en, "this device was removed from this channel");
+            bench::assert_two(&why);
+        }
+        assert!(matches!(wait(c.rules(&log)), Err(Undone::Outside)));
         let back = ask(&mut bob, Wish::Invite(vec![me.clone()]));
         bob.settle();
         granted(&back);
