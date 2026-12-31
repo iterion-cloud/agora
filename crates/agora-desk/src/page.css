@@ -25,6 +25,7 @@
 }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
+html { scroll-padding-top: 7.5rem; }
 body {
   margin: 0;
   min-height: 100vh;
@@ -50,6 +51,8 @@ header {
   background: var(--raised);
   border-bottom: 1px solid var(--line);
 }
+/* What stops every agent stays in sight, unless it would take most of a small window. */
+@media (min-height: 30rem) { header { position: sticky; top: 0; z-index: 1; } }
 .name { font-weight: 700; }
 #link { flex: 1; color: var(--quiet); }
 /* A full disc when linked, a ring when cut off: the shape says it as well as the word. */
@@ -63,6 +66,7 @@ header {
   border-radius: 50%;
 }
 #link[data-state="linked"]::before { border-color: var(--act); background: var(--act); }
+#link:not(.wrong) { white-space: nowrap; }
 #link.wrong { color: var(--wrong); overflow-wrap: anywhere; }
 #link.wrong::before { border-color: var(--wrong); }
 
@@ -124,7 +128,8 @@ article > button, article > a { justify-self: start; }
 article ul { padding-inline-start: 1.25rem; }
 .alarm { border-color: var(--wrong); }
 .row { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
-.text { white-space: pre-wrap; overflow-wrap: anywhere; }
+/* Signs that pile up on a letter stay in their own text: they cover no line of the page. */
+.text { white-space: pre-wrap; overflow-wrap: anywhere; overflow: clip; }
 .sign, .messages li { padding: 0.75rem 1rem; background: var(--raised); border-inline-start: 3px solid var(--edge); }
 .sign { width: 100%; }
 .effect { font-weight: 600; margin-bottom: 0.5rem; }

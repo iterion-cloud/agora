@@ -71,7 +71,7 @@ class Element extends Node {
     return !this.hidden && (this.tag === "html" || (this.parentNode?.shown ?? false));
   }
   get value() {
-    return this.typed ?? this.getAttribute("value") ?? "";
+    return this.typed ?? this.getAttribute("value") ?? (this.tag === "textarea" ? this.textContent : "");
   }
   set value(value) {
     this.typed = value;

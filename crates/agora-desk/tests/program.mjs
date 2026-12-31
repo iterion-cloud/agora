@@ -32,6 +32,7 @@ export class Program {
   }
   text(goal, lang) {
     const [[kind, given]] = Object.entries(goal);
+    const say = (en, fr) => ({ en, fr })[lang];
     const known = this.state.agents.find(({ id }) => id === given.agent);
     const draft = this.state.drafts.find(({ id }) => id === given.id);
     const effect = {
@@ -41,8 +42,21 @@ export class Program {
       settings: words(`${known?.name} follows these settings.`, `${known?.name} suit ces réglages.`),
       draft: words("This message leaves.", "Ce message part."),
     }[kind][lang];
-    const whole = draft?.text ?? known?.settings.text ?? JSON.stringify(given, null, 2);
-    return `${effect}\n${whole}${this.extra}`;
+    const name = ({ id, name: own }) => own ?? id.slice(0, 8);
+    const about = draft ? [
+      `${say("From", "De")}: ${name(draft.agent)}`,
+      `${say("In", "Dans")}: ${this.state.channels.find(({ log }) => log === draft.channel).name}`,
+      `${say("To", "Pour")}: ${draft.to.map(name).join(", ") || say("the whole channel", "tout le canal")}`,
+      draft.reply_to && `${say("In answer to", "En réponse à")} ${name(draft.reply_to.by)}: ${draft.reply_to.text}`,
+      `${say("It has read", "Il a lu")}: ${draft.sources.join(", ")}`,
+      given.scope === "day" ? say("For 24 hours, for this channel, these sources and this reason.", "Pendant 24 heures, pour ce canal, ces sources et cette raison.") : say("Once.", "Une fois."),
+      "", draft.text,
+    ] : known ? [
+      known.runs === "stopped" ? say("It is stopped since 08:00. It starts again.", "Il est arrêté depuis 08:00. Il repart.") : say("It runs since 08:00.", "Il est en marche depuis 08:00."),
+      `${say("What changes", "Ce qui change")}: ${known.settings.changed ? "+ limits" : say("nothing", "rien")}`,
+      "", known.settings.text,
+    ] : [JSON.stringify(given, null, 2)];
+    return `${[effect, ...about.filter((line) => typeof line === "string")].join("\n")}${this.extra}`;
   }
   show({ goal, gesture, lang }) {
     const real = goal ?? this.state.gestures.find(({ id }) => id === gesture)?.real;
@@ -86,7 +100,7 @@ export class Program {
     if (done.digest !== digest) return refused("changed", words("The text changed."), done);
     if (what.gesture) return void (this.state.gestures.find(({ id }) => id === what.gesture).next = "later");
     const [[goal, given]] = Object.entries(what.goal);
-    if (goal === "draft") return void this.decline({ draft: given.id });
+    if (goal === "draft") return void Object.assign(this.state.drafts.find(({ id }) => id === given.id), { state: "released" });
     const name = given.name ?? this.state.agents.find(({ id }) => id === given.agent)?.name;
     const guests = (given.guests ?? []).map((id) => ({ step: "enter", state: "ahead", who: this.who(id) }));
     const steps = [...STEPS[goal].map((step) => ({ step, state: "ahead" })), ...guests];
@@ -94,8 +108,9 @@ export class Program {
     if (goal === "found") this.state.setup = "founding";
   }
   who(id) {
-    const { name } = this.state.agents.find((agent) => agent.id === id);
-    return { id, name, mine: true, agent: true };
+    const agent = this.state.agents.find((one) => one.id === id);
+    if (agent) return { id, name: agent.name, mine: true, agent: true };
+    return this.state.channels.flatMap(({ members }) => members).find((one) => one.id === id);
   }
   approve() {
     return { done: { address: "https://server.example/agora-auth?code_challenge=other" } };
@@ -113,8 +128,10 @@ export class Program {
     if (this.state.open?.log === log) this.open({ log });
   }
   write({ log, to, text, key }) {
-    if (this.key === key) return;
-    this.key = key;
+    const content = JSON.stringify([log, to, text]);
+    if ((this.keys ??= {})[key] === content) return;
+    if (this.keys[key]) return refused("key_used", words("This key served for another message.", "Cette clé a servi pour un autre message."));
+    this.keys[key] = content;
     this.say(log, ME, text, { to: to.map((id) => this.who(id)) });
   }
   page(log, before = Infinity) {
@@ -131,12 +148,17 @@ export class Program {
     const agents = this.state.agents.filter(({ id }) => !agent || id === agent);
     const absent = agents.filter(({ runs }) => runs === "absent");
     for (const one of agents) if (one.runs === "yes") one.runs = "stopped";
+    // What was confirmed before the stop starts no agent after it.
+    for (const one of this.state.gestures) if (["agent", "settings"].includes(one.goal) && (!agent || one.real.settings?.agent === agent)) one.next = "confirm";
     const failed = absent.map(({ id }) => ({ id, words: words("Agora does not run there.", "Agora n’y tourne pas.") }));
     return { done: { here: agents.filter(({ runs }) => runs === "stopped").map(({ id }) => id), told: [], failed } };
   }
   /** One step further, for what waits on others. Answers whether something moved. */
   tick() {
     if (this.soon) return (this.soon(), (this.soon = null), true);
+    // A draft leaves once nothing holds it back.
+    const sent = this.state.drafts.findIndex(({ agent, state }) => state === "released" && this.runs(agent.id));
+    if (sent >= 0) return (this.state.drafts.splice(sent, 1), true);
     const gesture = this.state.gestures.find(({ next }) => ["later", "approve"].includes(next));
     if (!gesture) return false;
     const step = gesture.steps.find(({ state }) => state !== "done");
@@ -148,6 +170,9 @@ export class Program {
       step.state = "done";
     } else this.finish(gesture);
     return true;
+  }
+  runs(id) {
+    return this.state.agents.some((agent) => agent.id === id && agent.runs === "yes");
   }
   finish({ id, goal, name, real }) {
     this.state.gestures = this.state.gestures.filter((gesture) => gesture.id !== id);
@@ -187,6 +212,7 @@ export function busy() {
   program.state.drafts.push({
     id: program.id(), agent: program.who(builder.id), channel: room.log, kind: "question", to: [STRANGER], day: true,
     text: "The key is sk-example-0000. Can you try it?", why: ["wider_audience", "secret"], sources: ["finance", "legal"],
+    state: "waits", reply_to: { by: STRANGER, text: "Do you have the key?" },
   });
   const steps = STEPS.agent.map((step, i) => ({ step, state: i ? "ahead" : "asked" }));
   const real = { agent: { name: "tester", preset: "quiet" } };

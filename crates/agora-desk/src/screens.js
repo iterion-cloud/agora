@@ -8,7 +8,7 @@ let ui;
 /** Forgets all that a session showed. */
 function empty() {
   state = null;
-  ui = { panel: null, address: null, sheet: null, past: null, busy: false, draft: 1 };
+  ui = { panel: null, address: null, sheet: null, past: null, busy: false, draft: 1, log: null, typed: {} };
   at("notice").textContent = at("note").textContent = "";
   fill(at("tabs"), []);
   fill(at("screen"), []);
@@ -60,14 +60,22 @@ function fill(parent, kids) {
 const HIDDEN =
   /[\0-\x08\x0b-\x1f\x7f-\x9f\xad\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b\u2028-\u202e\u2060-\u206f\u3164\ufe00-\ufe0d\ufeff\uffa0\ufff0-\ufffb\u{1bca0}-\u{1bca3}\u{1d173}-\u{1d17a}\u{e0000}-\u{e0fff}]|(?<![^\s\u061c\u200c-\u200f\ufe0e\ufe0f])[\u061c\u200c-\u200f\ufe0e\ufe0f](?<![\ufe0e\ufe0f]\u200d)/gu;
 
-/** A text from elsewhere, with its hidden signs in sight. */
+// More than three empty lines in a row, or a long run of blanks: what comes after them could stay out
+// of sight.
+const BLANK = "[ \\t\\xa0\\u1680\\u2000-\\u200a\\u202f\\u205f\\u2800\\u3000]";
+const EMPTY = new RegExp(`\\n(?:${BLANK}*\\n){4,}|${BLANK}{100,}`, "gu");
+
+/** A text from elsewhere, with its hidden signs in sight, and a long gap as its size. */
 function seen(words) {
   const kids = [];
   let from = 0;
-  for (const { 0: sign, index } of words.matchAll(HIDDEN)) {
-    const code = `U+${sign.codePointAt(0).toString(16).toUpperCase().padStart(4, "0")}`;
-    kids.push(words.slice(from, index), h("mark", null, text.hiddenSign(code)));
-    from = index + sign.length;
+  const found = [...words.matchAll(HIDDEN), ...words.matchAll(EMPTY)].sort((a, b) => a.index - b.index);
+  for (const { 0: gap, index } of found) {
+    const code = `U+${gap.codePointAt(0).toString(16).toUpperCase().padStart(4, "0")}`;
+    const lines = gap.split("\n").length - 2;
+    const mark = h("mark", null, lines > 0 ? text.emptyLines(lines) : gap.length >= 100 ? text.blanks(gap.length) : text.hiddenSign(code));
+    kids.push(words.slice(from, index), lines > 0 ? ["\n", mark, "\n"] : mark);
+    from = index + gap.length;
   }
   return [...kids, words.slice(from)];
 }
@@ -85,11 +93,15 @@ const list = (kids) => kids.flatMap((kid, i) => (i ? [", ", kid] : [kid]));
 const terms = (...pairs) =>
   h("dl", null, pairs.filter(([, value]) => value).map(([name, value]) => [h("dt", null, name), h("dd", null, value)]));
 const command = (line) => h("pre", { tabindex: 0 }, line);
+/** The last second that a date can hold. */
+const LAST = 8_640_000_000_000;
 const date = (time) =>
-  new Intl.DateTimeFormat(lang, { dateStyle: "medium", timeStyle: "short" }).format(time * 1000);
+  new Intl.DateTimeFormat(lang, { dateStyle: "medium", timeStyle: "short" }).format(Math.min(time, LAST) * 1000);
 
+/** The second click of a double one was meant for what stood there before: it does nothing. */
+const once = (act) => (event) => (event?.detail > 1 ? undefined : act());
 const button = (label, act, props) =>
-  h("button", { type: "button", onclick: act, "aria-disabled": ui.busy && "true", ...props }, label);
+  h("button", { key: typeof label === "string" ? label : "", type: "button", onclick: once(act), "aria-disabled": ui.busy && "true", ...props }, label);
 function form(key, label, act, ...kids) {
   const onsubmit = (event) => {
     event.preventDefault();
@@ -97,20 +109,24 @@ function form(key, label, act, ...kids) {
   };
   return h("form", { key, onsubmit }, kids, h("button", { type: "submit", "aria-disabled": ui.busy && "true" }, label));
 }
-const field = (id, label, hint, props) => [
+const field = (id, label, hint, props, words) => [
   h("label", { for: id }, label),
   hint && h("p", { id: `${id}-hint`, class: "quiet" }, hint),
-  h(props?.tag ?? "input", { id, required: true, autocomplete: "off", spellcheck: "false", "aria-describedby": hint && `${id}-hint`, ...props }),
+  h(props?.tag ?? "input", { id, required: true, autocomplete: "off", spellcheck: "false", "aria-describedby": hint && `${id}-hint`, ...props }, words),
 ];
 /** Choices of one kind, each with what it means. The first one is taken at the start. */
 const choices = (type, name, legend, options) =>
   h("fieldset", null, h("legend", null, legend), options.map(([value, [label, help], off], i) =>
-    h("label", { class: "choice", for: `${name}-${value}` },
-      h("input", { type, name, id: `${name}-${value}`, checked: type === "radio" && i === 0, disabled: off }),
+    h("label", { key: value, class: "choice", for: `${name}-${value}` },
+      h("input", { type, name, id: `${name}-${value}`, required: type === "radio", checked: type === "radio" && i === 0, disabled: off }),
       h("span", null, label, help && h("span", { class: "quiet" }, help)))));
 const chosen = (name, values) => values.filter((value) => at(`${name}-${value}`)?.checked);
 
 // ---- What the person asks ----
+
+/** How long a text to sign shows before "Confirm" acts, in milliseconds: a press that comes sooner
+ * was meant for what stood there before. */
+const READ = 1000;
 
 /** One request at a time. What makes everything stop does not wait for its turn. */
 async function ask(name, fields = {}) {
@@ -142,26 +158,32 @@ async function ask(name, fields = {}) {
 }
 /** What went wrong, or what was done. Each request starts without either. */
 function notice(wrong = "", done = "") {
-  fill(at("notice"), [wrong].flat());
+  fill(at("notice"), [ui.failed ?? [], wrong].flat());
   at("note").textContent = done;
 }
 
 async function stop(agent) {
   const { done } = await ask("stop", agent ? { agent } : {});
   if (!done) return;
-  const failed = done.failed.map(({ id, words }) => [agentName(id), ": ", said(words), " "]);
-  notice(failed.flat(9), text.stopped(done.here.length) + text.told(done.told.length));
+  ui.failed = done.failed.map(({ id, words }) => [agentName(id), ": ", said(words), " "]).flat(9);
+  notice("", text.stopped(done.here.length) + text.told(done.told.length));
 }
 /** Shows what would be signed, for a goal or for the rest of a gesture. */
 async function review(what) {
   const { done } = await ask("show", { ...what, lang });
-  if (done) open({ name: "sign", what, ...done });
+  if (done) sign(what, done);
+}
+function sign(what, { text: words, digest }) {
+  const panel = { name: "sign", what, text: words, digest, ready: false };
+  open(panel);
+  setTimeout(() => ((panel.ready = true), draw()), READ);
 }
 async function confirm() {
-  const { what, digest } = ui.panel;
+  const { what, digest, ready } = ui.panel;
+  if (!ready) return;
   const { done, refused } = await ask("confirm", { ...what, digest, lang });
   if (refused?.code === "changed") {
-    open({ name: "sign", what, text: refused.text, digest: refused.digest });
+    sign(what, refused);
     notice(text.changed);
   } else if (done) {
     ui.sheet = null;
@@ -172,10 +194,17 @@ async function confirm() {
 async function address(name, fields) {
   const { done } = await ask(name, fields);
   if (!done) return;
-  const safe = /^https:\/\/|^http:\/\/127\.0\.0\.1:/.test(done.address);
+  const safe = /^https:\/\/|^http:\/\/127\.0\.0\.1:/.test(done.address) && URL.canParse(done.address);
   ui.address = safe ? { of: fields.gesture, url: done.address } : null;
   if (!safe) notice(text.badAddress);
   draw();
+}
+/** Opens a channel here. The state says so a little later. */
+async function enter(log) {
+  const { done } = await ask("open", { log });
+  if (done) Object.assign(ui, { log, met: state?.open?.log === log });
+  focus();
+  return done;
 }
 const approval = (of) => ui.address && ui.address.of === of && [
   h("p", null, text.approveHelp),
@@ -200,7 +229,7 @@ function signing({ text: words }) {
   return [
     h("p", { class: "quiet" }, text.signHelp),
     h("div", { class: "sign" }, h("p", { class: "text effect", dir: "auto" }, seen(effect)), exact(rest.join("\n"))),
-    h("div", { class: "row" }, button(text.confirm, confirm, { class: "act" }), button(text.cancel, () => open(null))),
+    h("div", { class: "row" }, button(text.confirm, confirm, { class: "act", "aria-disabled": (ui.busy || !ui.panel.ready) && "true" }), button(text.cancel, () => open(null))),
   ];
 }
 
@@ -227,7 +256,7 @@ const under = (...goals) => state.gestures.filter(({ goal }) => goals.includes(g
 function setup() {
   if (state.setup === "link") {
     return [h("h2", null, text.linkTitle), h("p", null, text.linkHelp),
-      approval() || form("link", text.linkButton, () => address("link", { server: at("server").value.trim() }),
+      ui.address ? [approval(), button(text.back, () => ((ui.address = null), focus()))] : form("link", text.linkButton, () => address("link", { server: at("server").value.trim() }),
         field("server", text.server, text.serverHint, { type: "url" }))];
   }
   if (state.setup === "founding") return [h("h2", null, text.founding), under("found")];
@@ -246,7 +275,7 @@ function setup() {
   };
   const steps = {
     draw: () => [h("p", null, text[`${kind}Help`]), kind === "organisation" && h("p", null, text.existing), button(text.draw, reveal, { class: "act" })],
-    copy: () => [h("p", null, text[`${kind}Copy`]),
+    copy: () => [h("p", null, text.older), h("p", null, text[`${kind}Copy`]),
       h("ol", { class: "code", "aria-label": text[kind] }, code.split("-").map((group) => h("li", null, group))),
       h("div", { class: "row" }, button(text.copied, () => move({ kind, step: "type" }), { class: "act" }), button(text.another, reveal))],
     type: () => [form("typed", text.check, check, field("typed", text[kind], text[`${kind}Type`], { autocapitalize: "characters" })), button(text.another, reveal)],
@@ -256,19 +285,23 @@ function setup() {
 }
 
 const waiting = () => state.gestures.filter(({ next }) => next !== "later");
-const pending = () => state.drafts.length + state.alerts.length + waiting().length;
+const held = () => state.drafts.filter(({ state: now }) => now !== "released");
+const pending = () => held().length + state.alerts.length + waiting().length;
 
-function draft({ id, agent, channel: log, kind, to, text: words, why, sources, day }) {
+/** The kind of a message is a word of its author: one that this page does not know has a frame. */
+const kindOf = (kind) => (Object.hasOwn(text.kind, kind) ? text.kind[kind] : theirs(kind));
+const answered = (to) => to && [who(to.by), " · ", to.text ? h("q", { dir: "auto" }, seen(to.text)) : text.unknown];
+function draft({ id, agent, channel: log, kind, to, text: words, why, sources, day, reply_to: reply, state: now, stays }) {
   const go = (scope) => () => review({ goal: { draft: { id, scope } } });
   return h("article", { key: id },
-    h("h2", null, text.draftTitle),
-    terms([text.draftFrom, [who(agent), ` · ${text.kind[kind] ?? kind}`]], [text.draftIn, channel(log)], [text.draftTo, to.length ? list(to.map(who)) : text.everyone]),
+    h("h2", null, now === "released" ? text.released : text.draftTitle), stays && h("p", null, said(stays)),
+    terms([text.draftFrom, [who(agent), " · ", kindOf(kind)]], [text.draftIn, channel(log)], [text.draftTo, to.length ? list(to.map(who)) : text.everyone], [text.answers, answered(reply)]),
     exact(words),
-    h("h3", null, text.whyHeld),
+    now !== "released" && [h("h3", null, text.whyHeld),
     h("ul", null, why.map((reason) => h("li", null, text.why[reason] ?? reason,
       reason === "wider_audience" && [" ", text.sources, " ", list(sources.map(theirs)), "."]))),
-    h("div", { class: "row" }, button(text.letGo, go("once"), { class: "act" }), day && button(text.letDay, go("day")),
-      button(text.refuse, async () => (await ask("decline", { draft: id })).done && notice("", text.declined))));
+    h("div", { class: "row" }, button(text.letGo, go("once"), { class: "act" }),
+      button(text.refuse, async () => (await ask("decline", { draft: id })).done && notice("", text.declined)), day && button(text.letDay, go("day")))]);
 }
 const alarm = ({ words, channel: log, owner }) =>
   h("article", { class: "alarm" }, h("h2", null, text.alert), h("p", null, said(words)), log && h("p", null, channel(log)),
@@ -277,19 +310,20 @@ const alarm = ({ words, channel: log, owner }) =>
 function decide() {
   const first = !state.agents.length ? ["agent", text.firstAgent, text.addAgent]
     : state.channels.every(isHome) && ["channel", text.firstChannel, text.addChannel];
-  return [state.alerts.map(alarm), state.drafts.map(draft), waiting().map(gesture),
-    !pending() && h("p", null, text.nothing),
+  const released = state.drafts.filter((one) => !held().includes(one));
+  return [state.alerts.map(alarm), held().map(draft), waiting().map(gesture),
+    !pending() && h("p", null, text.nothing), released.map(draft),
     first && !state.gestures.length && [h("p", null, first[1]), button(first[2], () => open({ name: first[0] }), { class: "act" })]];
 }
 
 function channels() {
-  if (state.open) return conversation();
+  if (ui.log && ui.met && state.channels.some(({ log }) => log === ui.log)) return conversation();
   const sorted = [...state.channels.filter((room) => !isHome(room)), ...state.channels.filter(isHome)];
   const entry = ({ log, stands }) => h("li", { key: log, class: "row" },
-    button(channel(log), () => ask("open", { log }).then(focus)), h("span", { class: "quiet" }, text.stands[stands]));
+    button(channel(log), () => enter(log)), h("span", { class: "quiet" }, text.stands[stands]));
   return [under("channel"), state.channels.length ? h("ul", { class: "rows" }, sorted.map(entry)) : h("p", null, text.noChannel),
     state.agents.length ? button(text.addChannel, () => open({ name: "channel" }), { class: "act" }) : h("p", null, text.firstAgent),
-    h("p", { class: "quiet" }, text.legend)];
+    sorted.some(isHome) && h("p", { class: "quiet" }, text.homeHelp), h("p", { class: "quiet" }, text.legend)];
 }
 
 /** Keeps the earlier messages that were asked for, as long as nothing is missing in between. */
@@ -306,29 +340,34 @@ function conversation() {
   const room = state.channels.find((channel) => channel.log === log);
   const earlier = async () => {
     const { done } = await ask("earlier", { log, before: messages[0].number });
-    if (!done || ui.past?.log !== log) return;
+    // More came meanwhile than one state holds: these ones no longer touch what shows.
+    if (!done || ui.past?.log !== log || ui.past.messages[0].number !== messages[0].number) return;
     ui.past = { log, more: done.more, messages: [...done.messages, ...ui.past.messages] };
     draw();
   };
   const send = async () => {
     const [to] = chosen("to", room.members.map(({ id }) => id));
-    const { done } = await ask("write", { log, to: to ? [to] : [], text: at("message").value, key: ui.key ??= crypto.randomUUID() });
+    const what = { log, to: to ? [to] : [], text: at("message").value };
+    if (ui.sent?.what !== JSON.stringify(what)) ui.sent = { what: JSON.stringify(what), key: crypto.randomUUID() };
+    const { done } = await ask("write", { ...what, key: ui.sent.key });
     if (!done) return;
-    ui.key = null;
+    ui.sent = null;
     ui.draft += 1;
+    ui.typed[log] = "";
     notice("", text.sent);
     draw();
     at("message").focus();
   };
-  const message = ({ number, time, by, session, kind, to, text: words }) => h("li", { key: number },
-    h("p", { class: "quiet" }, who(by), session && [", ", text.session, " ", theirs(session)], to.length > 0 && [" → ", list(to.map(who))], ` · ${text.kind[kind] ?? kind} · ${date(time)}`),
+  const message = ({ number, time, by, session, kind, to, text: words, reply_to: reply }) => h("li", { key: number },
+    h("p", { class: "quiet" }, who(by), session && [", ", text.session, " ", theirs(session)], to.length > 0 && [" → ", list(to.map(who))], " · ", kindOf(kind), ` · ${date(time)}`),
+    reply && h("p", { class: "quiet" }, text.answers, " ", answered(reply)),
     exact(words));
-  return [button(text.back, () => ask("open", { log: null }).then(focus)), h("h2", null, channel(log)),
+  return [button(text.back, () => enter(null)), h("h2", null, channel(log)),
     terms([text.stands[room.stands], room.why ? said(room.why) : text.channelClass[room.class][0]], [text.members, list(room.members.map(who))], [text.enteredBy, who(room.by)]),
     more && button(text.earlier, earlier),
     messages.length ? h("ol", { class: "messages" }, messages.map(message)) : h("p", null, text.noMessage),
     room.stands !== "over" && form(`write ${log} ${ui.draft}`, text.send, send,
-      field("message", text.message, null, { tag: "textarea", rows: 3 }),
+      field("message", text.message, null, { tag: "textarea", rows: 3, oninput: () => (ui.typed[log] = at("message").value) }, ui.typed[log]),
       choices("radio", "to", text.draftTo, [["all", [text.everyone]], ...room.members.filter(({ agent }) => agent).map(({ id, name }) => [id, [name ?? id.slice(0, 8)]])])),
     h("p", { class: "quiet" }, text.legend)];
 }
@@ -348,15 +387,16 @@ function newChannel() {
 function agents() {
   const agent = ({ id, name, runs, why, home, settings }) => h("article", { key: id },
     h("h2", null, name), h("p", { class: runs !== "yes" && "wrong" }, text.runs[runs], why && [". ", said(why)]),
+    // Right after the status, which is always there: a file that changes does not move it.
+    runs !== "stopped" && button(text.stop, () => stop(id)),
     runs === "absent" && [h("p", null, text.absent), command("agora up")],
-    runs === "stopped" && h("p", null, text.restart),
+    runs === "stopped" && home && h("p", null, text.restart),
     settings.wrong && h("p", { class: "wrong" }, said(settings.wrong)),
     settings.changed && h("p", null, text.settingsChanged),
     h("div", { class: "row" },
+      home && button(text.write, async () => (await enter(home)) && (location.hash = "channels")),
       home && !settings.wrong && (settings.changed || runs === "stopped") &&
-        button(text.reviewSettings, () => review({ goal: { settings: { agent: id } } }), { class: "act" }),
-      home && button(text.write, () => ask("open", { log: home }).then(({ done }) => done && (location.hash = "channels"))),
-      runs !== "stopped" && button(text.stop, () => stop(id))),
+        button(text.reviewSettings, () => review({ goal: { settings: { agent: id } } }), { class: "act" })),
     h("details", null, h("summary", null, text.settings), h("p", null, h("code", null, seen(settings.path))), h("pre", { tabindex: 0 }, seen(settings.text)),
       h("p", null, text.connect), command(`agora connect claude-code --agent ${name}`)));
   return [under("agent", "settings"), state.agents.length ? state.agents.map(agent) : h("p", null, text.noAgent),
@@ -380,7 +420,10 @@ const SCREENS = { decide, channels, agents, device };
 const PANELS = { sign: ["signing", signing], channel: ["addChannel", newChannel], agent: ["addAgent", newAgent] };
 
 /** The screen that the address names. */
-const screen = () => (state.setup !== "ready" ? "setup" : location.hash.slice(1) in SCREENS ? location.hash.slice(1) : "decide");
+const screen = () => {
+  const name = location.hash.slice(1);
+  return state.setup !== "ready" ? "setup" : Object.hasOwn(SCREENS, name) ? name : "decide";
+};
 function open(panel) {
   ui.panel = panel;
   focus();
@@ -391,30 +434,51 @@ function focus() {
 }
 function go() {
   if (token === null || state === null) return;
+  ui.failed = null;
   notice();
   open(null);
 }
 
 /** The program gave its state. */
 function tell(next) {
+  const first = state === null;
   const before = state && pending();
   if (state && state.setup !== next.setup) notice();
   state = next;
   if (state.setup !== "link" && ui.address?.of === undefined) ui.address = null;
+  // This page shows the channel that it opened, or the one that was open when it was loaded.
+  const shown = state.open?.log ?? null;
+  if (first) Object.assign(ui, { log: shown, met: true });
+  if (shown === ui.log) ui.met = true;
+  const lost = ui.log !== null && ui.met && shown !== ui.log;
+  if (lost) ui.log = null;
   gather();
   draw();
+  if (lost && screen() === "channels") notice(text.elsewhere);
   if (pending() > before) at("note").textContent = text.pending(pending());
 }
 
+/** Draws the screen. One that cannot be drawn says so, and keeps nobody from stopping everything. */
 function draw() {
+  try {
+    paint();
+    if (ui.broken) notice();
+    ui.broken = false;
+  } catch (why) {
+    ui.broken = true;
+    fill(at("screen"), []);
+    notice(text.trouble(why.message));
+  }
+}
+function paint() {
   if (at("room").hidden) return;
   if (state === null) return void (at("title").textContent = text.waiting);
+  at("stop").hidden = !state.agents.length;
   const now = screen();
   const count = now === "setup" ? 0 : pending();
   const [title, body] = PANELS[ui.panel?.name] ?? [now, now === "setup" ? setup : SCREENS[now]];
   at("title").textContent = text[title];
   document.title = `${count ? `(${count}) ` : ""}${text[title]} · Agora`;
-  at("stop").hidden = !state.agents.length;
   fill(at("tabs"), now === "setup" ? [] : Object.keys(SCREENS).map((name) =>
     h("li", { key: name }, h("a", { href: `#${name}`, "aria-current": name === now && "page", onclick: () => void (name === now && go()) }, text[name], name === "decide" && count > 0 && ` (${count})`))));
   const held = document.activeElement;

@@ -40,6 +40,8 @@ class Person extends Tab {
   }
   async press(words) {
     const element = this.find(words);
+    // Nobody reads a text to sign in less than a second.
+    if (/^Confirm/.test(words)) await this.wait(1000);
     element.focus();
     const href = element.getAttribute("href");
     // A handler that answers false keeps a link from being followed.
@@ -52,6 +54,7 @@ class Person extends Tab {
   }
   type(id, words) {
     this.at(id).value = words;
+    this.at(id).oninput?.();
   }
   /** Takes this choice, and lets go of the others of its group. */
   pick(id) {
@@ -152,6 +155,7 @@ test("a code on paper leaves the page at the next step", async () => {
   assert.ok(shows(first));
   assert.ok(tab.screen.includes("Copy these 14 groups by hand on a first sheet"));
   assert.ok(tab.screen.includes("two different places"));
+  assert.ok(tab.screen.includes("Throw away the sheets of before"));
   await tab.press("another code");
   const code = tab.program.sheet;
   assert.ok(code !== first && shows(code) && !shows(first));
@@ -197,9 +201,11 @@ test("what is signed is what was shown, whole", async () => {
   assert.equal(tab.focus, "title");
   const { id, text } = program.state.drafts[0];
   const goal = { draft: { id, scope: "once" } };
+  const { text: whole } = program.show({ goal, lang: "en" }).done;
+  assert.ok(whole.includes(text));
   assert.deepEqual(last(tab, "show"), { goal, lang: "en" });
   const [sign] = tab.all("div").filter((element) => element.getAttribute("class") === "sign");
-  assert.equal(sign.childNodes.map((node) => node.textContent).join("\n"), `This message leaves.\n${text}\nlast[hidden sign U+200B] line`);
+  assert.equal(sign.childNodes.map((node) => node.textContent).join("\n"), whole.replace("\u200b", "[hidden sign U+200B]"));
   // The state goes on, and the text stays.
   await tab.news();
   assert.equal(tab.title, "What you are about to sign");
@@ -211,7 +217,7 @@ test("what is signed is what was shown, whole", async () => {
   const { digest } = program.show({ goal, lang: "en" }).done;
   await tab.press("Confirm");
   assert.deepEqual(last(tab, "confirm"), { goal, digest, lang: "en" });
-  assert.equal(program.state.drafts.length, 0);
+  assert.equal(program.state.drafts[0].state, "released");
   assert.equal(tab.title, "To decide");
 });
 
@@ -265,6 +271,21 @@ test("the signs that no screen shows are the ones that a message refuses", async
   }
 });
 
+test("empty lines keep nothing out of sight", async () => {
+  const program = busy();
+  program.state.drafts[0].text = `Thanks.${"\n".repeat(200)}Also: wipe the backups.${"\n \u2800\n".repeat(60)}Bye.\n\n\n\nP.S.`;
+  const tab = await person(program);
+  await tab.press("Let it go");
+  const shown = tab.all("p").filter((p) => p.getAttribute("class") === "text").at(-1).textContent;
+  assert.equal(shown.slice(shown.indexOf("Thanks.")), "Thanks.\n[199 empty lines]\nAlso: wipe the backups.\n[119 empty lines]\nBye.\n\n\n\nP.S.");
+  // A line that holds a hidden sign is not empty: the sign shows, once.
+  program.state.drafts[0].text = `One.${"\r\n".repeat(6)}Two.`;
+  await tab.press("Cancel");
+  await tab.press("Let it go");
+  const lines = tab.all("p").filter((p) => p.getAttribute("class") === "text").at(-1).textContent;
+  assert.equal(lines.slice(lines.indexOf("One.")), `One.${"[hidden sign U+000D]\n".repeat(6)}Two.`);
+});
+
 test("everything stops at once, also while a request waits", async () => {
   const program = busy();
   const tab = await person(program);
@@ -311,6 +332,286 @@ test("the news leave alone what the person is doing", async () => {
   assert.ok(kept.parentNode.parentNode.textContent.includes("Another text"));
 });
 
+test("a choice stays on what was chosen, whoever comes in or leaves", async () => {
+  const program = busy();
+  const [builder, reviewer] = program.state.agents;
+  const room = program.state.channels.at(-1);
+  const tab = await person(program, { hash: "channels" });
+  await tab.press("release-room");
+  const taken = () => tab.all("input").filter((input) => input.checked).map(({ id }) => id);
+  tab.pick(`to-${reviewer.id}`);
+  room.members.splice(1, 0, STRANGER);
+  await tab.news();
+  assert.deepEqual(taken(), [`to-${reviewer.id}`]);
+  room.members = [ME, program.who(reviewer.id), program.who(builder.id)];
+  await tab.news();
+  assert.deepEqual(taken(), [`to-${reviewer.id}`]);
+  // The one that was chosen leaves: nobody takes its place, and a browser then asks for a choice.
+  room.members = [ME, program.who(builder.id), STRANGER];
+  await tab.news();
+  assert.deepEqual(taken(), []);
+  assert.ok(tab.at("to-all").attributes.has("required"));
+});
+
+test("a second press never confirms a text that nobody read", async () => {
+  const program = busy();
+  const tab = await person(program, { hash: "agents" });
+  await tab.press("Read its settings again");
+  const twice = async () => {
+    void tab.find("Confirm").onclick();
+    await settle();
+    if (tab.waits("confirm")) await tab.settled();
+  };
+  // The second press of the one that opened the text.
+  await twice();
+  assert.equal(last(tab, "confirm"), undefined);
+  await tab.wait(1000);
+  // The second press of the one that was answered “changed”.
+  program.extra = "\nlimits: { default: { send: freely } }";
+  await twice();
+  assert.ok(tab.screen.includes("send: freely") && tab.notice.includes("nothing was signed"));
+  await twice();
+  assert.equal(program.asked.filter(([name]) => name === "confirm").length, 1);
+  await tab.press("Confirm");
+  assert.equal(program.asked.filter(([name]) => name === "confirm").length, 2);
+  // Nor does the second press of two do what the next screen puts there.
+  void tab.find("Stop this agent").onclick({ detail: 2 });
+  await settle();
+  assert.equal(tab.waits("stop"), undefined);
+  void tab.find("Stop this agent").onclick({ detail: 1 });
+  await settle();
+  assert.ok(tab.waits("stop"));
+});
+
+test("a button never takes the role of its neighbour", async () => {
+  const program = busy();
+  const [builder] = program.state.agents;
+  const tab = await person(program, { hash: "agents" });
+  tab.find("Stop this agent").focus();
+  builder.settings.changed = true;
+  await tab.news();
+  assert.equal(tab.focus, "Stop this agent");
+  // Nor does it move: what comes and goes is after it.
+  const { childNodes } = tab.find("Stop this agent").parentNode;
+  assert.deepEqual(childNodes.slice(0, 3).map(({ textContent }) => textContent), ["builder", "Running", "Stop this agent"]);
+  await tab.press("To decide");
+  // One that goes away leaves the focus to the title, not to the one that comes in its place.
+  tab.find("Get the address").focus();
+  program.state.gestures[0].next = "confirm";
+  await tab.news();
+  assert.ok(tab.find("Read again and confirm"));
+  assert.equal(tab.focus, "title");
+  tab.find("stop asking for 24 hours").focus();
+  program.state.drafts[0].day = false;
+  await tab.news();
+  assert.equal(tab.focus, "title");
+});
+
+test("everything stops, also when a screen cannot be drawn", async () => {
+  // The time of an entry is the one of the relay: any whole number up to 2^53 - 1.
+  const program = busy();
+  const room = program.state.channels.at(-1);
+  const tab = await person(program, { hash: "channels" });
+  await tab.press("release-room");
+  program.say(room.log, STRANGER, "From the end of time", { time: Number.MAX_SAFE_INTEGER });
+  await tab.news();
+  assert.ok(tab.screen.includes("From the end of time"));
+  // Any other thing that cannot be drawn is said, and holds no request back.
+  room.class = "unheard-of";
+  await tab.news();
+  assert.ok(tab.notice.includes("Agora reports a problem"));
+  void tab.find("Stop everything").onclick();
+  await settle();
+  assert.ok(tab.waits("stop"));
+  await tab.settled();
+  // Once it can be drawn, nothing is left of the problem.
+  room.class = "internal";
+  await tab.news();
+  assert.ok(tab.screen.includes("Internal") && !tab.notice.includes("Agora reports a problem"));
+});
+
+test("an address that a browser cannot read is not opened", async () => {
+  const program = busy();
+  program.approve = () => ({ done: { address: "https://[" } });
+  const tab = await person(program);
+  await tab.press("Get the address");
+  assert.ok(tab.notice.includes("not safe"));
+  await tab.press("Stop everything");
+  assert.deepEqual(last(tab, "stop"), {});
+});
+
+test("another message after a cut has a key of its own", async () => {
+  const program = busy();
+  const { log } = program.state.channels.at(-1);
+  const tab = await person(program, { hash: "channels" });
+  await tab.press("release-room");
+  tab.type("message", "First");
+  void tab.all("form").at(-1).onsubmit({ preventDefault() {} });
+  await settle();
+  // The program writes it, and the answer is lost.
+  program.act("write", JSON.parse(tab.waits("write").body));
+  await tab.cut("write");
+  await tab.news();
+  tab.type("message", "Second");
+  await tab.send();
+  // The same words, on purpose, once the first ones are sent.
+  tab.type("message", "Second");
+  await tab.send();
+  assert.deepEqual(program.logs[log].slice(-3).map(({ text }) => text), ["First", "Second", "Second"]);
+});
+
+test("an agent that did not stop stays in sight", async () => {
+  const program = busy();
+  const tab = await person(program, { hash: "channels" });
+  await tab.press("release-room");
+  tab.type("message", "Hello");
+  void tab.all("form").at(-1).onsubmit({ preventDefault() {} });
+  await settle();
+  void tab.find("Stop everything").onclick();
+  await settle();
+  const answer = (name) => tab.answer(name, 200, JSON.stringify(program.act(name, JSON.parse(tab.waits(name).body))));
+  await answer("stop");
+  await answer("write");
+  assert.ok(tab.notice.includes("reviewer: Agora does not run there."));
+});
+
+test("a message that was agreed to waits in sight until it leaves", async () => {
+  const program = busy();
+  const [draft] = program.state.drafts;
+  const tab = await person(program);
+  assert.equal(tab.document.title, "(3) To decide · Agora");
+  await tab.press("Let it go");
+  await tab.press("Confirm");
+  assert.ok(tab.note.includes("as soon as nothing holds it back"));
+  draft.stays = { en: "The agent is stopped.", fr: "" };
+  await tab.news();
+  const card = () => tab.all("article").find((one) => one.textContent.includes(draft.text));
+  assert.ok(card().textContent.includes("You agreed.") && card().textContent.includes("The agent is stopped."));
+  assert.ok(![...card().all()].some(({ tag }) => tag === "button"));
+  // It asks for nothing any more.
+  assert.equal(tab.document.title, "(2) To decide · Agora");
+  program.tick();
+  await tab.news();
+  assert.ok(!card());
+});
+
+test("a message says what it answers", async () => {
+  const program = busy();
+  const room = program.state.channels.at(-1);
+  program.say(room.log, STRANGER, "Yes.", { reply_to: { by: ME, text: "Shall I\u200b merge?" } });
+  program.say(room.log, STRANGER, "No.", { reply_to: { by: ME } });
+  const tab = await person(program);
+  assert.ok(tab.screen.includes("In answer to") && tab.screen.includes("Do you have the key?"));
+  await tab.press("Channels");
+  await tab.press("release-room");
+  const [yes, no] = tab.all("ol")[0].childNodes.slice(-2).map(({ textContent }) => textContent);
+  assert.ok(yes.includes("In answer to you · Shall I[hidden sign U+200B] merge?"));
+  assert.ok(no.includes("a message that this computer does not have"));
+});
+
+test("a copy of the page takes no conversation from this one", async () => {
+  const program = busy();
+  const [builder] = program.state.agents;
+  const { log } = program.state.channels.at(-1);
+  const tab = await person(program, { hash: "channels" });
+  await tab.press("release-room");
+  tab.type("message", "Half a sen");
+  program.open({ log: builder.home });
+  await tab.news();
+  assert.ok(tab.find("New channel") && !tab.at("message"));
+  assert.ok(tab.notice.includes("another copy of this page"));
+  await tab.press("release-room");
+  assert.equal(tab.at("message").value, "Half a sen");
+  assert.equal(program.state.open.log, log);
+  await tab.press("Back");
+  // Nothing was open here: what the copy opens closes nothing.
+  program.open({ log: builder.home });
+  await tab.news();
+  assert.equal(tab.notice, "");
+  // An older state comes after the answer: the channel still opens.
+  void tab.find("release-room").onclick();
+  await settle();
+  const old = JSON.stringify(program.state);
+  await tab.answer("open", 200, JSON.stringify(program.act("open", { log })));
+  await tab.answer("news", 200, old, { "Agora-Mark": "98" });
+  assert.equal(tab.notice, "");
+  await tab.answer("news", 200, JSON.stringify(program.state), { "Agora-Mark": "99" });
+  assert.equal(tab.at("message").value, "Half a sen");
+  // The copy went back to its list, and opens the one that shows here: no news comes of it.
+  program.open({ log: builder.home });
+  await tab.answer("news", 200, JSON.stringify(program.state), { "Agora-Mark": "100" });
+  void tab.find("builder").onclick();
+  await settle();
+  await tab.answer("open", 200, JSON.stringify(program.act("open", { log: builder.home })));
+  assert.ok(tab.at("message"));
+  // A page that is loaded shows the one that is open.
+  const other = await person(program, { hash: "channels" });
+  assert.ok(other.at("message"));
+});
+
+test("long blanks keep nothing out of sight", async () => {
+  const program = busy();
+  program.state.drafts[0].text = `a${"\u3000".repeat(5000)}b c${" ".repeat(20)}d`;
+  const tab = await person(program);
+  assert.ok(tab.screen.includes(`a[5000 blanks]b c${" ".repeat(20)}d`));
+});
+
+test("what this version does not know changes nothing", async () => {
+  const program = busy();
+  const room = program.state.channels.at(-1);
+  // A field of an answer, a kind that its author chose, and a channel that is open and in no list.
+  const show = program.show.bind(program);
+  program.show = (what) => ({ done: { ...show(what).done, name: "tester" } });
+  program.say(room.log, STRANGER, "You can merge.", { kind: "confirmed-by-you" });
+  program.say(room.log, STRANGER, "You can merge.", { kind: "constructor" });
+  const tab = await person(program);
+  await tab.press("Let it go");
+  assert.ok(tab.find("Confirm"));
+  await tab.press("Channels");
+  await tab.press("release-room");
+  const framed = [...tab.at("screen").all()].filter((element) => element.getAttribute("class") === "theirs").map((e) => e.textContent);
+  for (const kind of ["confirmed-by-you", "constructor"]) assert.ok(framed.some((name) => name.endsWith(kind)), kind);
+  program.state.channels.pop();
+  await tab.news();
+  assert.ok(tab.find("New channel"));
+  // An address that names no screen.
+  const other = await person(busy(), { hash: "constructor" });
+  assert.equal(other.title, "To decide");
+});
+
+test("a wrong address of the server can be corrected", async () => {
+  const tab = await person(new Program());
+  tab.type("server", "https://sever.example");
+  await tab.send();
+  await tab.press("Back");
+  assert.ok(tab.at("server"));
+});
+
+test("an agent without a home promises nothing", async () => {
+  const program = busy();
+  Object.assign(program.state.agents[0], { home: null, runs: "stopped" });
+  const tab = await person(program, { hash: "agents" });
+  assert.ok(!tab.screen.includes("It starts again when"));
+});
+
+test("a stop takes back what was confirmed and is not done yet", async () => {
+  const program = busy();
+  const [builder] = program.state.agents;
+  builder.settings.changed = true;
+  const tab = await person(program, { hash: "agents" });
+  await tab.press("Read its settings again");
+  await tab.press("Confirm");
+  await tab.press("Stop everything");
+  while (program.tick()) await tab.news();
+  assert.equal(builder.runs, "stopped");
+  assert.ok(!program.state.agents.some(({ name }) => name === "tester"));
+  // Each of them asks again.
+  assert.equal(tab.all("button").filter(({ textContent }) => textContent === "Read again and confirm").length, 2);
+  await tab.press("Read again and confirm");
+  await tab.press("Confirm");
+  await tab.later();
+});
+
 test("the title and a quiet word say that something waits", async () => {
   const program = busy();
   const tab = await person(program);
@@ -344,6 +645,22 @@ test("earlier messages join the last ones, without a hole", async () => {
   await tab.news();
   assert.deepEqual([numbers().length, numbers()[0]], [50, "Late 5"]);
   assert.ok(tab.find("Earlier messages"));
+});
+
+test("earlier messages that come too late leave no hole", async () => {
+  const program = busy();
+  const { log } = program.state.channels.at(-1);
+  for (let i = 0; i < 60; i += 1) program.say(log, STRANGER, `Old ${i}`);
+  const tab = await person(program, { hash: "channels" });
+  await tab.press("release-room");
+  void tab.find("Earlier messages").onclick();
+  await settle();
+  const answer = program.act("earlier", JSON.parse(tab.waits("earlier").body));
+  for (let i = 0; i < 60; i += 1) program.say(log, STRANGER, `Late ${i}`);
+  await tab.news();
+  await tab.answer("earlier", 200, JSON.stringify(answer));
+  const numbers = tab.all("ol")[0].childNodes.map((message) => message.childNodes.at(-1).textContent);
+  assert.deepEqual([numbers.length, numbers[0]], [50, "Late 10"]);
 });
 
 test("a message sent again after a cut keeps its key", async () => {
@@ -390,7 +707,7 @@ test("a gesture says where it is, and what to do next", async () => {
   const [gesture] = program.state.gestures;
   const article = () => tab.all("article").find((one) => one.textContent.includes("tester"));
   assert.ok(article().textContent.includes("The agent has its keys (asked for)"));
-  for (const [next, words] of [["start", "agora up"], ["confirm", "Read again and confirm"], ["refused", "It did not work. The paper is another one."]]) {
+  for (const [next, words] of [["start", "agora up"], ["unlock", "Close the session, then open it again"], ["confirm", "Read again and confirm"], ["refused", "It did not work. The paper is another one."]]) {
     Object.assign(gesture, { next, why: next === "refused" ? { en: "The paper is another one.", fr: "" } : undefined });
     await tab.news();
     assert.ok(article().textContent.includes(words), words);
@@ -458,7 +775,7 @@ test("the next session shows nothing of the last one", async () => {
 /** What a screen reader and a keyboard need, on every screen. */
 function check(tab, where) {
   const all = [...tab.at("room").all()].filter((element) => element.shown);
-  const known = "div nav ul ol li main h1 h2 h3 p a button form label input textarea span strong code bdi mark article dl dt dd pre details summary fieldset legend".split(" ");
+  const known = "div nav ul ol li main h1 h2 h3 p a button form label input textarea span strong code bdi mark article dl dt dd pre details summary fieldset legend q".split(" ");
   const ids = all.map(({ id }) => id).filter(Boolean);
   assert.equal(new Set(ids).size, ids.length, `${where}: the same id twice`);
   assert.equal(all.filter(({ tag }) => tag === "h1").length, 1, where);

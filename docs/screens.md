@@ -16,16 +16,19 @@ Everything is JSON in UTF-8. `words` is a text of the program for the person: `{
 | `device` | `account`, `server`, `level` (`shared` or `own`), `token_ends` in seconds since 1970, or null |
 | `agents` | `id`, `name`, `runs` (`yes`, `stopped` or `absent`), `why` (words), `home` (its log, or null), `guest` (it can be let in a channel), `settings` |
 | `settings` | `path` and `text` of the file, `wrong` (words) when it cannot be read, `changed` when it is not the one that was last confirmed |
-| `channels` | `log`, `name`, `class`, `writers`, `stands` (`follows`, `warns`, `away`, `paused` or `over`), `why` (words), `by` and `members` (who). The homes are among them |
+| `channels` | `log`, `name` (the [label](harness.md#names) that the program gives, with a suffix such as `release-room.3f2b` when two channels have the same name), `class`, `writers`, `stands` (`follows`, `warns`, `away`, `paused` or `over`), `why` (words), `by` and `members` (who). The homes are among them |
 | `open` | Null, or the channel that the page has opened: `log`, the last 50 `messages`, and `more` when there are earlier ones |
-| `messages` | `number`, `time`, `by` (who), `session`, `kind`, `to` (who), `text`. The oldest first |
-| `drafts` | `id`, `agent` (who), `channel` (a log), `kind`, `to` (who), `text`, `why`, `sources` (names of channels), `day` when a day can be given |
+| `messages` | `number`, `time`, `by` (who), `session`, `kind`, `to` (who), `text`, `reply_to`. The oldest first |
+| `drafts` | `id`, `agent` (who), `channel` (a log), `kind`, `to` (who), `text`, `why`, `sources` (names of channels), `day` when a day can be given, `reply_to`, `state` (`waits`, or `released` once the person agreed), `stays` (words) that say what holds back a released one, absent when the program does not know |
 | `gestures` | `id`, `goal` (`found`, `agent`, `channel` or `settings`), `name`, `steps`, `next`, `why` (words) |
 | `alerts` | `words`, `channel` (a log), `owner` when it waits for a decision of the person |
 
+- **`reply_to`** is null, or the message that this one answers: `by` (who) and the first 200 signs of its `text`. Without `text`, the program does not have that message.
+- **A draft that is released stays in the state until the same message of the same agent shows in its channel**, or for a day when this computer does not see it there. When the agent has to ask again, another draft takes its place.
+- **A `kind` that the program does not know is `other`.** Its author chose the word, so the program does not pass it on.
 - **Who** is `id`, `name`, `mine`, `agent`. **`name` is there only when the person gave it.** The name of a channel, a session and a source were chosen by someone else: the page puts a frame around them.
-- **`step`, `state` and `next` are those of the notebook, which keeps the gestures under way**: `machine`, `line`, `make`, `open`, `enter` (with `who`) and `configure`; `ahead`, `asked` and `done`; `confirm`, `approve`, `start`, `later` and `refused`. A gesture that is done leaves the state.
-- **"To decide" is no field**: the page makes it of the drafts, the alerts, and the gestures whose `next` is not `later`.
+- **`step`, `state` and `next` are those of the notebook, which keeps the gestures under way**: `machine`, `line`, `make`, `open`, `enter` (with `who`) and `configure`; `ahead`, `asked` and `done`; `confirm`, `unlock`, `approve`, `start`, `later` and `refused`. A gesture that is done leaves the state.
+- **"To decide" is no field**: the page makes it of the drafts that wait, the alerts, and the gestures whose `next` is not `later`.
 - **Never in the state**: a code on paper, a token, the address of an approval.
 - In a channel where nobody wrote, the page says so, and proposes to write the first message.
 
@@ -43,22 +46,37 @@ The body is one object. The answer is `{"done": …}`, or `{"refused": {"code", 
 | `approve` | `gesture` | `address` | `gone` |
 | `forget` | `gesture` | `left`: words that say what is done, and what may still happen | `gone` |
 | `decline` | `draft` | | `gone` |
-| `write` | `log`, `to`, `text`, `key` | | `not_allowed`, `text` |
+| `write` | `log`, `to`, `text`, `key` | | `not_allowed`, `text`, `key_used` |
 | `open` | `log`, or null | | `gone` |
 | `earlier` | `log`, `before` | 50 `messages` at most, and `more` | `gone` |
 | `stop` | `agent`, or nothing for all | `here` and `told` (identifiers), `failed` (`id`, `words`) | |
 
 - **A goal is what the person chose**, and the program makes the real one of it: `{"found": {}}`, `{"agent": {"name", "preset"}}`, `{"channel": {"name", "class", "writers", "guests"}}`, `{"settings": {"agent"}}`, `{"draft": {"id", "scope"}}`.
+- **The goal `found` is made once**, and kept from `show` to `confirm`: it holds what is drawn at random, so another one would always answer `changed`.
 - **No request waits for the network.** It writes, comes back within two seconds, and the rest comes with the news. The page sends one at a time. `stop` and `close` do not wait for their turn.
+- **A stop makes each gesture under way for that agent ask again**: whatever its step, a gesture `agent` or `settings` gets the `next` `confirm`, and nothing more is signed for it before the person confirms again. A stop that was typed in a terminal does the same.
 - `lang` is `en` or `fr`, and the program refuses anything else. A gesture keeps its own.
-- `key` is the same when the page sends the same message again after a cut: the program writes it once.
+- `key` is the same when the page sends the same message again after a cut: the program writes it once. The same key with another content is refused: `key_used`.
 - **An address starts with `https:`**, or with `http://127.0.0.1:` for a test. The program checks it, and so does the page. It opens by a link that the person presses, never by the command line of a browser.
 
 ## What the digest covers
 
 - **The goal that the program made, whole, and the text that was shown**, byte for byte: `Goal::digest`. The first line of the text says the effect. The rest shows all that will be signed.
-- **The page shows this text and nothing else.** It changes one thing: a sign that no screen shows appears as its code, such as `[hidden sign U+200B]`.
+- **The page shows this text and nothing else.** It changes two things: a sign that no screen shows appears as its code, such as `[hidden sign U+200B]`, and more than three empty lines in a row appear as their number, such as `[199 empty lines]`.
 - For a draft: the SHA-384 of the message that carries it, the `scope`, and the text shown.
+
+**After the effect, the text says what the person needs to judge it**, before any word that someone else wrote:
+
+| Goal | What the text says, in this order |
+|---|---|
+| `draft` | The agent, the channel, whom the message is for, the message that it answers with its author and its start, the sources, and the scope: once, or 24 hours for this channel, these sources and this reason. Then the message, whole |
+| `settings`, and the rest of an `agent` | What the agent does now, and since when: a stopped one starts again. The lines that change since the last confirmation. What each name of the file means, and the folders that are not there. Then the file, whole |
+
+**The page lets one second go by before "Confirm" acts**, from the moment when the text shows or changes. Otherwise the second press of two would sign a text that nobody read.
+
+## One page at a time
+
+`open` is one channel for the whole program, and a copy of the tab has the same session. **The page shows the channel that it opened itself.** When `open` names another one, it goes back to the list and says so, and keeps what the person was writing. A page that is loaded shows the one that is open.
 
 ## A code on paper
 
