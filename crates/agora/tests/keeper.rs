@@ -992,6 +992,9 @@ fn an_entry_that_cites_a_line_to_come_is_passed_once_it_cannot_come() {
         let wrong = Decision::Skip(common::at(entry.get() + 1));
         assert!(decide(&mut bob, wrong).is_err());
         assert_eq!(lines(g, bob.device()), 0);
+        // The relay takes nothing more from this account: the entry stays, and he hears why.
+        bob.way.refuse("POST", 507, "volume_exceeded");
+        assert!(matches!(decide(&mut bob, Decision::Skip(entry)), Err(Error::Refused(_))));
         // The relay says that it has his line, and it is not so.
         *bob.way.rule.borrow_mut() = Some(Box::new(|method, path| {
             let is_line = method == "POST" && path.ends_with("/entries");
