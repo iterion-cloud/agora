@@ -47,12 +47,19 @@ impl State {
         self.kept.push(Kept { offer, until, storage: p.save()?, published: false });
         Ok(())
     }
+    fn looked(&self) -> BTreeMap<LogId, Number> {
+        self.doors.iter().map(|(log, door)| (log.clone(), door.after)).collect()
+    }
 }
 
 /// The store of one device, beside those of its channels.
 pub struct Arrivals {
     pub(crate) store: Store<State>,
     pub(crate) device: DeviceId,
+    /// How far this device looked for a welcome in each log.
+    looked: BTreeMap<LogId, Number>,
+    /// The store does not know all of it yet.
+    ahead: bool,
 }
 impl Arrivals {
     fn lock(root: &Path, key: [u8; 32], device: &DeviceId) -> Result<Store<State>, Error> {
@@ -60,17 +67,44 @@ impl Arrivals {
         Store::lock(root, key, aad.done())
     }
     pub fn create(root: &Path, key: [u8; 32], device: DeviceId) -> Result<Self, Error> {
-        let mut store = Self::lock(root, key, &device)?;
+        let store = Self::lock(root, key, &device)?;
         if store.exists()? {
             return Err(Error::Exists);
         }
-        store.commit(&State::default())?;
-        Ok(Self { store, device })
+        let mut arrivals = Self { store, device, looked: BTreeMap::new(), ahead: false };
+        arrivals.commit(&mut State::default())?;
+        Ok(arrivals)
     }
     pub fn open(root: &Path, key: [u8; 32], device: DeviceId) -> Result<Self, Error> {
         let store = Self::lock(root, key, &device)?;
-        store.read()?;
-        Ok(Self { store, device })
+        let looked = store.read()?.looked();
+        Ok(Self { store, device, looked, ahead: false })
+    }
+    /// Every write also says how far this device looked meanwhile.
+    pub(crate) fn commit(&mut self, state: &mut State) -> Result<(), Error> {
+        for (log, after) in &self.looked {
+            let door = state.doors.entry(log.clone()).or_default();
+            door.after = door.after.max(*after);
+        }
+        self.store.commit(state)?;
+        (self.looked, self.ahead) = (state.looked(), false);
+        Ok(())
+    }
+    /// How far this device looked for a welcome in this log: nothing there is for it any more.
+    pub fn looked(&self, log: &LogId) -> Number {
+        self.looked.get(log).copied().unwrap_or_default()
+    }
+    pub(crate) fn passed(&mut self, log: &LogId, number: Number) {
+        self.looked.insert(log.clone(), number);
+        self.ahead = true;
+    }
+    /// Write down how far this device looked. Without it, the next start looks there again.
+    pub fn keep(&mut self) -> Result<(), Error> {
+        if self.ahead {
+            let mut state = self.store.read()?;
+            self.commit(&mut state)?;
+        }
+        Ok(())
     }
     /// Keep enough key packages at the relay for others to let this device in, and one of
     /// last resort. `now` is in seconds since 1970. Each private half is stored before its
@@ -107,7 +141,7 @@ impl Arrivals {
         for _ in 0..missing.min(room) {
             state.make(id, now, false)?;
         }
-        self.store.commit(&state)?;
+        self.commit(&mut state)?;
 
         // The answer to an earlier attempt may be lost: the relay counts each one once.
         let unsent = state.kept.iter().enumerate().filter(|(_, kept)| unsent(kept));
@@ -121,7 +155,7 @@ impl Arrivals {
                 serde_json::to_vec(&Publish { packages }).map_err(|_| Error::StorageFormat)?;
             stock = call(t, PATH, Some(&body))?;
             some.iter().for_each(|i| state.kept[*i].published = true);
-            self.store.commit(&state)?;
+            self.commit(&mut state)?;
         }
         Ok(stock)
     }

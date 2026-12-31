@@ -185,15 +185,22 @@ directory, makes the way to the relay from the token, and calls `Control::stop` 
 | `vault/` | The secrets, and the key of every store below |
 | `directory/<log>/` | The lines as the relay gave them twice alike, one file for each reading. They are checked again at each start. A directory that the owner approved in the place of another one starts a new series, and the former files stay |
 | `arrivals/` | The key packages by which others let this device in |
-| `channels/<log>/<n>/` | One store for each time that this device came in. The last one serves |
+| `channels/<log>/<n>/` | One store for each time that this device came in. The last one serves. Its name is `<n>.new` until `arrivals/` knows that the welcome has served |
 
 - **One thread waits for all the logs**, the directory among them: a line there wakes every keeper. A
   wait names 256 logs at most. Beyond that, each wait takes another part of them. A channel that is
   new here is read every 5 seconds until a wait names it.
-- **Every minute, one thread looks for new channels**, and in each one for a welcome. A channel that
-  has not moved is not read again. A log for `members` whose first entry is a `join` that
-  starts with `{` is the deposit of a newcomer, and no channel: nothing is read there after that entry,
-  nor posted. An empty log is neither yet. It publishes key packages at the start, then every day.
+- **What the relay announced has to be shown.** Its servers lag behind each other. The daemon keeps the
+  highest number that a wait, a list or a page gave for each log. As long as the pages of the directory
+  end before it, no note leaves. As long as those of a channel do, it is read again after 5 seconds,
+  then more and more rarely, up to a minute.
+- **Every minute, one thread looks for new channels**, and in each one for a welcome that names this
+  device. It writes down how far it looked, so nothing is read twice, even after a restart. Before such
+  a welcome it makes nothing and posts nothing: a log can be the deposit of a newcomer, or none of its
+  business. It publishes key packages at the start, then every day.
+- **It reads the directory again in front of a welcome**: the one who lets this device in may have been
+  revoked a moment before. When the directory cannot be read, it comes in later. An arrival that a crash
+  cut is judged again at the next start.
 - **A machine that slept reads everything again**: two clocks are compared, and one of them stops
   meanwhile.
 - `Control::stir` gives the desk what it calls to wake the keeper of a channel, and that returns at

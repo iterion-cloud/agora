@@ -71,14 +71,15 @@ When a note never gets through, `abandon` gives it up whatever the relay said. I
 A device that is not in a channel has only its `Arrivals`. To come in:
 
 1. If nobody expects it, or if it still waits after a day, call `ask`: it signs a request, and the members see it. **Write down that it asked**: once the log shows the request, another call signs another one, and each stays in the log.
-2. Read the [directory](directory.md) to its end, then call `enter`, again and again, with an empty directory and a fresh key for the new store. It sends the request, reads the log, and stops at the first welcome for this device. The new client goes by the directory that you gave, however far the change that lets this device in had read it. After a crash, give the same empty directory and the same key again.
+2. Call `look` in each log that the relay lists, again and again, until it answers `Welcome`: a member lets this device in. It needs neither a place nor a key, sends nothing, and can go by the directory that you read last. `Nothing(More)` means that more is there to read. `looked` says how far that went. `keep` writes it down, and without it the next start reads the same entries again. Only `enter` sends the request of a device that asked.
+3. In front of a welcome, **read the [directory](directory.md) to its end, then call `enter`**, again and again, with an empty directory and a fresh key for the new store. The one who lets this device in may have been revoked since you read it last: when the directory cannot be read, try later. `enter` sends the request, reads the log, and stops at the first welcome for this device. The new client goes by the directory that you gave, however far the change that lets this device in had read it.
 
 | `enter` answers | What to do |
 |---|---|
 | `Waits(More)` | Call it again |
 | `Waits(_)` | Nobody let this device in yet. Try later |
-| `In { client, by }` | It is in. **Write that down before the client reads anything**: after a crash, call `enter` again with the same directory and the same key before anything else. It gives this again if the client has not moved. Only if it answers `Waits`, and a store is there, `open` it. **Show the owner who let it in, `by`, and who is there, `members`**: only that author vouches for the group. Read the log to its end before you write |
-| `Refused { by, why }` | This welcome lets nobody in, and the next call goes on after it. `Revoked`: the directory has revoked its author. `Mls("stage welcome")`: it was made with a key package that this device does not have any more. `Invitation`: what it needs has passed its retention, or its author read another log. `Identity`: the change that lets this device in does not count. The members have this device in their group all the same, until one of them removes it and invites it again: wait an hour, then `ask` |
+| `In { client, by }` | It is in. **Give the store its [name](#coming-in) before the client reads anything. Show the owner who let it in, `by`, and who is there, `members`**: only that author vouches for the group. Read the log to its end before you write |
+| `Refused { by, why }` | This welcome lets nobody in, and the next call goes on after it. If a store is in the directory given, leave it there, and give an empty one. `Revoked`: the directory has revoked its author. `Mls("stage welcome")`: it was made with a key package that this device does not have any more. `Invitation`: what it needs has passed its retention, or its author read another log. `Identity`: the change that lets this device in does not count. The members have this device in their group all the same, until one of them removes it and invites it again: wait an hour, then `ask` |
 | `Unjudged { number, why, .. }` | `Directory(Ahead)`: read the directory further. Otherwise update the client, or tell the owner. If it stays, `skip` goes past it. Once the directory revokes its author, it is `Refused` |
 | `Refused` with `unknown_log`, as an error | This account is not on the access list yet. The invitation puts it there |
 | `Exists` | The directory given has the store of an earlier time in this channel. Give an empty one |
@@ -86,7 +87,7 @@ A device that is not in a channel has only its `Arrivals`. To come in:
 
 `let_in_by` names the author of the welcome again, until you call `know_who_let_in`: a crash may come before you have shown it.
 
-**A device that comes in again calls `was_in` first**, with how far its former store went: a crash may have hidden that the first welcome had served.
+**Give `enter` a directory that nothing else opens, and rename it once the answer is `In`.** At a start, a store under the first name is an arrival that was cut. Give it to `enter` again, with the same key, before anything else: the answer is `In` once more, or `Refused` when the author of the welcome was revoked meanwhile. So a welcome never serves twice, and a device that was taken out does not come back by an old one.
 
 The first call reads the log from its start, once. Nothing before the change that lets this device in can be opened.
 

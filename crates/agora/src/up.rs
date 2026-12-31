@@ -2,18 +2,17 @@
 //! keeper for each channel. See `docs/daemon.md`.
 
 use crate::{
-    follow::{self, Follow, folder},
+    follow::{self, Follow, Told, folder},
     keeper::{Decision, Keeper, Next, Place, REREAD, identity, words},
     room::{Desk, Standing},
 };
 use agora_awslc::AwsLc;
-use agora_client::{Arrival, Arrivals, Client, Error, Transport, logs, twice};
+use agora_client::{Arrival, Arrivals, Error, Look, Transport, logs};
 use agora_contract::{
     ids::{DeviceId, Digest, LogId, Number},
-    relay::{Audience, Entry, Kind, Log, Progress, Ready, Slot, WAIT_LOGS, Wait},
+    relay::{Progress, Ready, WAIT_LOGS, Wait},
 };
 use agora_core::{
-    directory::Sight,
     group,
     keys::{Key as PublicKey, Machine, Pair, Seed},
 };
@@ -22,7 +21,9 @@ use agora_vault::{Key, Vault};
 use openmls_traits::random::OpenMlsRand;
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fmt, fs, io,
+    fmt,
+    fs::{self, File},
+    io,
     path::{Path, PathBuf},
     sync::{
         Arc, Condvar, Mutex, MutexGuard, PoisonError,
@@ -44,7 +45,8 @@ const ARRIVALS: &str = "arrivals";
 const ROUND: Duration = Duration::from_secs(60);
 /// How often the desk is asked, at least: a limit for an hour passes with time.
 const ASK: Duration = Duration::from_secs(60);
-/// How often a log is read while no wait names it yet: the one under way is not cut.
+/// How often a log is read while no wait names it yet: the one under way is not cut. How soon,
+/// too, one is read again that does not show yet all that the relay spoke of.
 const UNHEARD: Duration = Duration::from_secs(5);
 /// How often the clocks are compared: one of them stops while the machine sleeps.
 const TICK: Duration = Duration::from_secs(10);
@@ -71,8 +73,8 @@ pub struct Setup {
 
 /// The way to the relay. A test gives one in memory.
 pub trait Relay: Transport + Send + Sync + 'static {
-    /// As `Https::wait`: it returns when a log moves or can no longer be read, or after
-    /// `until`.
+    /// As `Https::wait`: it returns when a log goes further or can no longer be read, or after
+    /// `until`. A number lower than the one given is no news: that server lags.
     fn wait(&self, wait: &Wait, until: Instant) -> Result<Ready, Error>;
 }
 impl Relay for Https {
@@ -162,8 +164,11 @@ impl Bell {
 struct Shared {
     stopped: bool,
     keepers: BTreeMap<LogId, Arc<Bell>>,
-    /// Where each log ended, for the next wait.
-    watched: BTreeMap<LogId, Number>,
+    /// Those that the next wait may name, and how far the relay said that each one goes: news
+    /// start there.
+    watched: BTreeMap<LogId, Arc<Told>>,
+    /// The last line of the directory that every keeper was woken for.
+    lines: Number,
     /// Those that the wait under way names.
     heard: BTreeSet<LogId>,
     troubles: BTreeMap<Option<LogId>, String>,
@@ -237,9 +242,13 @@ impl Control {
     fn has(&self, log: &LogId) -> bool {
         lock(&self.shared).keepers.contains_key(log)
     }
-    /// This log can be read, as far as that. One that is watched already stays as it is.
-    fn watch(&self, log: &LogId, last: Number) {
-        lock(&self.shared).watched.entry(log.clone()).or_insert(last);
+    /// What the relay says of this log. It can be read, so the next waits may name it.
+    fn told(&self, log: &LogId) -> Arc<Told> {
+        lock(&self.shared).watched.entry(log.clone()).or_default().clone()
+    }
+    /// The same for one that keeps the account itself.
+    fn watch(&self, log: &LogId, told: Arc<Told>) {
+        lock(&self.shared).watched.insert(log.clone(), told);
     }
     /// The directory, and as many others as one wait may name: another part each time.
     fn part(&self, directory: &LogId, turn: usize) -> BTreeMap<LogId, Number> {
@@ -249,7 +258,7 @@ impl Control {
         let from = if count > WAIT_LOGS { turn * (WAIT_LOGS - 1) % count } else { 0 };
         let others = others.clone().skip(from).chain(others.take(from)).take(WAIT_LOGS - 1);
         let part = shared.watched.get_key_value(directory).into_iter().chain(others);
-        let part: BTreeMap<_, _> = part.map(|(log, last)| (log.clone(), *last)).collect();
+        let part: BTreeMap<_, _> = part.map(|(log, told)| (log.clone(), told.last())).collect();
         shared.heard = part.keys().cloned().collect();
         part
     }
@@ -263,11 +272,21 @@ impl Control {
     /// door reads it again.
     fn heard(&self, directory: &LogId, ready: Ready) {
         let mut shared = lock(&self.shared);
-        let moved: Vec<_> = ready.logs.keys().chain(&ready.unavailable).cloned().collect();
-        shared.watched.extend(ready.logs);
-        shared.watched.retain(|log, _| !ready.unavailable.contains(log));
+        let mut news = ready.unavailable;
+        shared.watched.retain(|log, _| !news.contains(log));
+        for (log, last) in ready.logs {
+            let mut is_news = shared.watched.entry(log.clone()).or_default().hear(last);
+            if log == *directory {
+                // The one keeper that read this line already has told nobody.
+                is_news |= last > shared.lines;
+                shared.lines = last.max(shared.lines);
+            }
+            if is_news {
+                news.push(log);
+            }
+        }
         drop(shared);
-        for log in moved {
+        for log in news {
             // A line of the directory may take out a member of any channel.
             if log == *directory { self.everyone() } else { self.news(&log) }
         }
@@ -310,9 +329,9 @@ pub fn up<T: Relay>(
         thread::Builder::new().spawn(move || listen(&*way, &shared, &log))?;
         let (relay, machine, follow) = (&*relay, &machine, &follow);
         let (running, next) = (BTreeMap::new(), BTreeMap::new());
-        let (tried, channels, done) = (BTreeMap::new(), BTreeMap::new(), None);
+        let (done, late) = (None, Late::default());
         let ways = Ways { relay, machine, follow, desk, control };
-        Door { scope, ways, stores, arrivals, running, next, tried, channels, done }.run()
+        Door { scope, ways, stores, arrivals, running, next, done, late }.run()
     })
 }
 
@@ -385,11 +404,22 @@ impl Stores<'_> {
     fn channels(&self) -> PathBuf {
         self.state.join("channels")
     }
-    /// The store of a channel. A device that comes in again needs another one: `nth` counts
-    /// them.
-    fn place(&mut self, log: &LogId, nth: u64) -> Result<Place, Down> {
+    fn channel(&self, log: &LogId) -> PathBuf {
+        self.channels().join(log.as_str())
+    }
+    /// Where the store of an arrival waits until the arrivals know that its welcome has served:
+    /// no keeper starts from there, and the same welcome never serves again after a crash.
+    fn waiting(&self, log: &LogId, nth: u64) -> PathBuf {
+        self.channel(log).join(format!("{nth}.new"))
+    }
+    /// A crash left one there.
+    fn waits(&self, log: &LogId, nth: u64) -> bool {
+        self.waiting(log, nth).join("state").exists()
+    }
+    /// The store of a channel, in this folder. A device that comes in again needs another one:
+    /// `nth` counts them.
+    fn place(&mut self, log: &LogId, nth: u64, root: PathBuf) -> Result<Place, Down> {
         let key = self.key(&format!("channel {log} {nth}"))?;
-        let root = self.channels().join(log.as_str()).join(nth.to_string());
         folder(&root)?;
         Ok(Place { log: log.clone(), root, key })
     }
@@ -439,13 +469,18 @@ struct Door<'s, 'e, T> {
     running: BTreeMap<LogId, ScopedJoinHandle<'s, ()>>,
     /// Which store of a channel the next arrival makes.
     next: BTreeMap<LogId, u64>,
-    /// Where a log ended when it held no welcome for this device.
-    tried: BTreeMap<LogId, Number>,
-    /// The logs whose first entry was looked at, and whether each is a channel.
-    channels: BTreeMap<LogId, bool>,
     /// When the work of the day was done, in seconds since 1970: a clock that goes on while the
     /// machine sleeps.
     done: Option<u64>,
+    late: Late,
+}
+/// The logs that the last round left before their end, and where: a server may lag behind the one
+/// that gave the list, or the relay never says the same thing twice.
+#[derive(Default)]
+struct Late {
+    logs: BTreeMap<LogId, Number>,
+    /// How many rounds in a row left the same ones at the same places.
+    times: u32,
 }
 impl<T: Relay> Door<'_, '_, T> {
     fn run(mut self) -> Result<(), Down> {
@@ -461,12 +496,13 @@ impl<T: Relay> Door<'_, '_, T> {
                 // Its connections are dead, and it has heard nothing.
                 control.everyone();
             }
-            if slept || last.is_none_or(|last| last.elapsed() >= ROUND) {
+            let rest = if self.late.times == 0 { ROUND } else { again(self.late.times) };
+            if slept || last.is_none_or(|last| last.elapsed() >= rest) {
                 let done = self.round();
                 control.trouble(None, done.err().map(|why| why.to_string()));
                 last = Some(Instant::now());
             }
-            let rung = control.door.wait(TICK);
+            let rung = control.door.wait(TICK.min(rest));
             for (log, decision, answer) in rung.asked {
                 // Whoever asked may be gone.
                 _ = answer.send(self.decide(&log, decision));
@@ -476,7 +512,8 @@ impl<T: Relay> Door<'_, '_, T> {
                 last = None;
             }
         }
-        Ok(())
+        // The next start looks from there.
+        Ok(self.arrivals()?.keep()?)
     }
 
     fn arrivals(&mut self) -> Result<&mut Arrivals, Down> {
@@ -495,7 +532,6 @@ impl<T: Relay> Door<'_, '_, T> {
 
     /// For a channel without a keeper: only a welcome can be waiting there.
     fn decide(&mut self, log: &LogId, decision: Decision) -> Result<(), Error> {
-        self.tried.remove(log);
         match (decision, &mut self.arrivals) {
             (Decision::Directory(to), _) => match self.ways.follow.change(self.ways.relay, to) {
                 Ok(_) => Ok(()),
@@ -526,40 +562,34 @@ impl<T: Relay> Door<'_, '_, T> {
             self.daily(now)?;
             self.done = Some(now);
         }
-        let ledger = follow.read(relay)?;
-        control.watch(ledger.log(), ledger.position().number);
+        control.watch(follow.read(relay)?.log(), follow.told());
+        let mut late = BTreeMap::new();
         for one in logs(relay, &machine.id)? {
-            let seen = self.running.contains_key(&one.log);
             // Nobody is let in one that is closed.
-            if seen
-                || one.closed
-                || self.tried.get(&one.log) == Some(&one.last)
-                || control.stopped()
-            {
+            if self.running.contains_key(&one.log) || one.closed || control.stopped() {
                 continue;
             }
-            let found = match self.is_channel(&one) {
-                Ok(false) => {
-                    if !self.channels.contains_key(&one.log) {
-                        // Its first entry will tell.
-                        control.watch(&one.log, one.last);
-                    }
-                    continue;
-                }
-                Ok(true) => self.knock(&one.log),
-                Err(why) => Err(why),
-            };
-            control.watch(&one.log, one.last);
-            let why = match found {
-                Ok(None) => {
-                    self.tried.insert(one.log.clone(), one.last);
-                    None
-                }
-                Ok(Some(why)) => Some(why),
-                Err(why) => Some(why.to_string()),
-            };
-            control.trouble(Some(&one.log), why);
+            let waits = self.stores.waits(&one.log, self.nth(&one.log));
+            if waits || self.arrivals()?.looked(&one.log) < one.last {
+                let found = self.knock(&one.log);
+                let why = found.unwrap_or_else(|why| Some(why.to_string()));
+                control.trouble(Some(&one.log), why);
+            }
+            let looked = self.arrivals()?.looked(&one.log);
+            // Its next entry will tell.
+            control.told(&one.log).hear(looked.max(one.last));
+            if looked < one.last && !control.has(&one.log) {
+                late.insert(one.log, looked);
+            }
         }
+        let times = if late.is_empty() {
+            0
+        } else if late == self.late.logs {
+            self.late.times.saturating_add(1)
+        } else {
+            1
+        };
+        self.late = Late { logs: late, times };
         Ok(())
     }
 
@@ -570,98 +600,100 @@ impl<T: Relay> Door<'_, '_, T> {
         self.settle(done).map(|_| ())
     }
 
-    /// Whether this log is, or may become, a channel. In the one of a deposit, that a newcomer
-    /// makes to be let in the directory, nobody is let in and nothing is posted.
-    /// Anyone can write first in a public log: that makes no deposit of it.
-    fn is_channel(&mut self, one: &Log) -> Result<bool, Down> {
-        let log = &one.log;
-        if let Some(known) = self.channels.get(log) {
-            return Ok(*known);
-        }
-        let first = twice(self.ways.relay, log, Number::default())?.0.into_iter().next();
-        // Empty, or not twice the same: the next round looks again.
-        let Some(first) = first else { return Ok(false) };
-        let asks =
-            |entry: &Entry| entry.kind == Kind::Join && entry.payload.as_bytes().starts_with(b"{");
-        let asks = matches!(&first, Slot::Entry(entry) if asks(entry));
-        let deposit = asks && one.audience == Audience::Members;
-        self.channels.insert(log.clone(), !deposit);
-        Ok(!deposit)
+    /// Which store of this channel comes next.
+    fn nth(&self, log: &LogId) -> u64 {
+        *self.next.get(log).unwrap_or(&1)
     }
 
     /// Look for a welcome in this log, to its end. It answers what keeps this device out.
     fn knock(&mut self, log: &LogId) -> Result<Option<String>, Down> {
-        let Ways { relay, machine, follow, control, .. } = self.ways;
-        let mut ledger = follow.ledger();
+        let Ways { relay, follow, control, .. } = self.ways;
         let mut why = None;
-        if let Some(last) = self.settled(log)? {
-            let done = self.arrivals()?.was_in(log, last);
-            self.settle(done)?;
-        }
         while !control.stopped() {
-            let nth = *self.next.get(log).unwrap_or(&1);
-            let place = self.stores.place(log, nth)?;
-            let id = identity(machine);
-            let found = self.arrivals()?.enter(relay, &id, &ledger, log, &place.root, place.key);
-            if let Err(Error::Exists) = found {
-                // Of an earlier time there.
-                self.next.insert(log.clone(), nth + 1);
-                continue;
+            let before = self.arrivals()?.looked(log);
+            // A crash may have left the store of an arrival there: it goes on first.
+            let mut next = Look::Welcome;
+            if !self.stores.waits(log, self.nth(log)) {
+                let found = self.arrivals()?.look(relay, &follow.ledger(), log);
+                next = self.settle(found)?;
             }
-            match self.settle(found)? {
-                Arrival::Waits(Progress::More) => (),
-                Arrival::Waits(_) => break,
-                Arrival::Refused { why: group::Error::Revoked, .. } => (),
-                Arrival::Refused { .. } => {
-                    let text = "a member let this device in by a welcome that does not open: it \
-                                has to be removed there, and invited again";
-                    why = Some(text.to_owned());
-                }
-                Arrival::Unjudged { number, why: unjudged, .. } => {
-                    if let group::Error::Directory(Sight::Ahead) = unjudged {
-                        let before = ledger.position();
-                        ledger = follow.read(relay)?;
-                        if ledger.position() != before {
-                            continue;
-                        }
+            let progress = match next {
+                Look::Nothing(progress) => progress,
+                Look::Welcome => match self.come_in(log)? {
+                    None | Some(Arrival::In { .. }) => return Ok(None),
+                    Some(Arrival::Waits(progress)) => progress,
+                    Some(Arrival::Unjudged { number, .. }) => {
+                        let n = number.get();
+                        let text = format!("this device cannot judge the welcome of the entry {n}");
+                        return Ok(Some(text));
                     }
-                    let n = number.get();
-                    why = Some(format!("this device cannot judge the welcome of the entry {n}"));
-                    break;
-                }
-                Arrival::In { client, .. } => {
-                    self.next.insert(log.clone(), nth + 1);
-                    self.keep(place, Some(*client), Duration::ZERO);
-                    return Ok(None);
-                }
+                    Some(Arrival::Refused { why: group::Error::Revoked, .. }) => continue,
+                    Some(Arrival::Refused { .. }) => {
+                        let text = "a member let this device in by a welcome that does not open: \
+                                    it has to be removed there, and invited again";
+                        why = Some(text.to_owned());
+                        continue;
+                    }
+                },
+            };
+            // The next round goes on when the relay shows less than its list, or never the same
+            // thing twice.
+            if progress != Progress::More || self.arrivals()?.looked(log) == before {
+                break;
             }
         }
         Ok(why)
     }
 
-    /// How far this device went when it was in this channel before. Its keeper has ended.
-    fn settled(&mut self, log: &LogId) -> Result<Option<Number>, Down> {
-        let Some(nth) = self.stores.known()?.get(log).copied() else { return Ok(None) };
-        let place = self.stores.place(log, nth)?;
-        let device = self.ways.machine.id.clone();
-        let client = Client::open(&place.root, place.key, device, log.clone())?;
-        Ok(Some(client.position()?.number))
+    /// Come in by the welcome that is next in this log. Nothing once it is done: the channel has
+    /// its keeper.
+    fn come_in(&mut self, log: &LogId) -> Result<Option<Arrival>, Down> {
+        let Ways { relay, machine, follow, .. } = self.ways;
+        // Read now, since the author of the welcome may have been revoked before it. Nobody comes
+        // in by a directory that cannot be read.
+        let ledger = follow.read(relay)?;
+        loop {
+            let nth = self.nth(log);
+            let place = self.stores.place(log, nth, self.stores.waiting(log, nth))?;
+            let (id, arrivals) = (identity(machine), self.arrivals()?);
+            let found = arrivals.enter(relay, &id, &ledger, log, &place.root, place.key);
+            let is_there = self.stores.waits(log, nth);
+            match found {
+                // It does not open, or another welcome made it.
+                Err(Error::Exists | Error::Authentication | Error::StorageFormat) if is_there => {
+                    self.next.insert(log.clone(), nth + 1);
+                    continue;
+                }
+                Ok(Arrival::In { client, .. }) => {
+                    drop(client);
+                    fs::rename(place.root, self.stores.channel(log).join(nth.to_string()))?;
+                    self.next.insert(log.clone(), nth + 1);
+                    self.start(log, Duration::ZERO)?;
+                    return Ok(None);
+                }
+                // The welcome that made it lets nobody in any more.
+                Ok(Arrival::Refused { .. } | Arrival::Waits(_)) if is_there => {
+                    self.next.insert(log.clone(), nth + 1);
+                }
+                _ => (),
+            }
+            return self.settle(found).map(Some);
+        }
     }
 
     /// The last store of this channel.
     fn start(&mut self, log: &LogId, rest: Duration) -> Result<(), Down> {
-        let nth = self.next.get(log).map_or(1, |next| next - 1);
-        let place = self.stores.place(log, nth)?;
-        self.keep(place, None, rest);
+        let (nth, channel) = (self.nth(log) - 1, self.stores.channel(log));
+        // Its name may come from a rename that was never made durable.
+        File::open(&channel)?.sync_all()?;
+        let place = self.stores.place(log, nth, channel.join(nth.to_string()))?;
+        self.keep(place, rest);
         Ok(())
     }
-    fn keep(&mut self, place: Place, client: Option<Client>, rest: Duration) {
+    fn keep(&mut self, place: Place, rest: Duration) {
         let (ways, log) = (self.ways, place.log.clone());
         let bell = ways.control.keeper(&log);
-        let keeper = match client {
-            Some(client) => Keeper::with(ways.machine, ways.follow, place, client),
-            None => Keeper::new(ways.machine, ways.follow, place),
-        };
+        let keeper = Keeper::new(ways.machine, ways.follow, place);
         let handle = self.scope.spawn(move || keep(ways, &bell, keeper, rest));
         self.running.insert(log, handle);
     }
@@ -678,7 +710,7 @@ impl Drop for Leaves<'_> {
 
 fn keep<T: Relay>(ways: Ways<'_, T>, bell: &Bell, mut keeper: Keeper<'_>, rest: Duration) {
     let _leaves = Leaves(ways.control, keeper.log().clone());
-    let mut next = Instant::now() + rest;
+    let (mut next, mut late) = (Instant::now() + rest, 0);
     loop {
         let left = next.saturating_duration_since(Instant::now());
         let rung = bell.wait(left.min(ASK));
@@ -687,6 +719,10 @@ fn keep<T: Relay>(ways: Ways<'_, T>, bell: &Bell, mut keeper: Keeper<'_>, rest: 
         }
         let quiet = !rung.news && rung.asked.is_empty() && Instant::now() < next;
         for (_, decision, answer) in rung.asked {
+            if matches!(decision, Decision::Forget) {
+                // What the relay announced here too.
+                ways.control.told(keeper.log()).set(Number::default());
+            }
             // Whoever asked may be gone.
             _ = answer.send(keeper.decide(ways.relay, ways.desk, decision));
         }
@@ -697,15 +733,28 @@ fn keep<T: Relay>(ways: Ways<'_, T>, bell: &Bell, mut keeper: Keeper<'_>, rest: 
         let wait = match keeper.turn(ways.relay, ways.desk, Instant::now()) {
             Next::Again => Duration::ZERO,
             Next::Wait(wait) => {
+                let mut patience = ways.control.patience(keeper.log());
                 if let Some(last) = keeper.followed() {
-                    ways.control.watch(keeper.log(), last);
+                    let told = ways.control.told(keeper.log());
+                    told.hear(last);
+                    // The relay spoke of more, and no wait says it again.
+                    late = if told.last() > last { late + 1 } else { 0 };
+                    if late > 0 {
+                        patience = patience.min(again(late));
+                    }
                 }
-                wait.min(ways.control.patience(keeper.log()))
+                wait.min(patience)
             }
             Next::Stop => return,
         };
         next = Instant::now() + wait;
     }
+}
+
+/// How long to leave alone a log that the relay did not show to its end that many times in a row:
+/// twice as long each time, up to a minute.
+fn again(times: u32) -> Duration {
+    UNHEARD.saturating_mul(1 << (times - 1).min(8)).min(ROUND)
 }
 
 /// The time of the world, and the one of a clock that stops while the machine sleeps.
@@ -750,7 +799,7 @@ mod tests {
     fn every_log_has_its_turn_and_the_directory_is_in_each() {
         let control = Control::new();
         for n in 0..600 {
-            control.watch(&log(n), Number::default());
+            control.told(&log(n));
         }
         let parts: Vec<_> = (0..4).map(|turn| control.part(&log(300), turn)).collect();
         assert!(parts.iter().all(|part| part.len() == WAIT_LOGS && part.contains_key(&log(300))));
@@ -765,7 +814,7 @@ mod tests {
         let (control, bell) = (Control::new(), log(1));
         let bell = control.keeper(&bell);
         for n in 0..3 {
-            control.watch(&log(n), Number::default());
+            control.told(&log(n));
         }
         let logs = [(log(2), 5u8.into())].into();
         control.heard(&log(0), Ready { logs, unavailable: vec![log(1)] });
@@ -774,7 +823,7 @@ mod tests {
         assert!(control.door.wait(Duration::ZERO).news);
         let part = control.part(&log(0), 0);
         assert_eq!(part, [(log(0), 0u8.into()), (log(2), 5u8.into())].into());
-        control.watch(&log(3), Number::default());
+        control.told(&log(3));
         assert_eq!([2, 3].map(|n| control.patience(&log(n))), [REREAD, UNHEARD]);
         // A line of the directory is for everyone.
         assert!(!bell.wait(Duration::ZERO).news);

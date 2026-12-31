@@ -23,10 +23,20 @@ pub(crate) struct Door {
     ask: Option<Append>,
     /// Nothing for this device up to there. It stays once the device is in: an old welcome
     /// could still be opened by the package of last resort.
-    after: Number,
+    pub(crate) after: Number,
     /// Where the last call that let this device in put its client, and who let it in. The host
     /// may have stopped before it knew.
     came_in: Option<(Position, DeviceId)>,
+}
+
+/// What comes next for this device in a log.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Look {
+    /// No welcome so far.
+    Nothing(Progress),
+    /// One that names it. Read the directory to its end now, then call `enter`: its author may
+    /// have been revoked before it.
+    Welcome,
 }
 
 /// What `enter` found.
@@ -51,12 +61,13 @@ pub enum Arrival {
 }
 
 /// What the relay gives twice alike after this number, of a channel or of the directory:
-/// neither the place of an entry nor its time is signed.
+/// neither the place of an entry nor its time is signed. The last number is the highest that
+/// it spoke of.
 pub fn twice(
     t: &impl Transport,
     log: &LogId,
     after: Number,
-) -> Result<(Vec<Slot>, Progress), Error> {
+) -> Result<(Vec<Slot>, Progress, Number), Error> {
     let path = format!("/v0/logs/{log}/entries?after={}", after.get());
     let once: Page = call(t, &path, None)?;
     Cursor::new(after).page(&once).map_err(Error::BadPage)?;
@@ -64,13 +75,14 @@ pub fn twice(
     let mut cursor = Cursor::new(after);
     cursor.saw(once.last);
     let mut progress = cursor.page(&again).map_err(Error::BadPage)?;
+    let last = once.last.max(again.last);
     let mut entries = again.entries;
     let same = once.entries.iter().zip(&entries).take_while(|(a, b)| a == b).count();
     if same < entries.len() {
         entries.truncate(same);
         progress = Progress::More;
     }
-    Ok((entries, progress))
+    Ok((entries, progress, last))
 }
 
 /// The change that a welcome names, that lets this device in.
@@ -122,8 +134,62 @@ impl Arrivals {
         let author = Author { device: id.device, key: &id.pair.seed };
         let ask = author.sign(&AwsLc, env, &header, vec![]).map_err(group::Error::Frame)?;
         door.ask = Some(ask);
-        self.store.commit(&state)?;
+        self.commit(&mut state)?;
         Ok(request)
+    }
+    /// Read one more page of this log, up to the next welcome that names this device. It gives
+    /// the change that goes with it.
+    fn next_welcome(
+        &mut self,
+        t: &impl Transport,
+        ledger: &Ledger,
+        log: &LogId,
+    ) -> Result<(Option<(Entry, Point)>, Progress), Error> {
+        let before = self.looked(log);
+        let (slots, progress, _) = twice(t, log, before)?;
+        let (mut found, mut asked) = (None, vec![]);
+        for slot in slots {
+            let number = slot.number();
+            if let Slot::Entry(entry) = slot {
+                if let Some(change) = change(&entry, log, &self.device)
+                    && !is_forged(&entry, log, ledger)
+                {
+                    found = Some((entry, change));
+                    break;
+                }
+                if entry.kind == Kind::Join && entry.device == self.device {
+                    asked.push(entry.request);
+                }
+            }
+            self.passed(log, number.into());
+        }
+        if !asked.is_empty()
+            && let Err(why) = self.shown(log, &asked)
+        {
+            // The request would leave again, for ever.
+            self.passed(log, before);
+            return Err(why);
+        }
+        Ok((found, progress))
+    }
+    /// The log has these requests of this device.
+    fn shown(&mut self, log: &LogId, asked: &[RequestId]) -> Result<(), Error> {
+        let mut state = self.store.read()?;
+        let door = state.doors.entry(log.clone()).or_default();
+        door.ask.take_if(|ask| asked.contains(&ask.request));
+        self.commit(&mut state)
+    }
+    /// Look for a welcome in one more page of this log. It needs neither a place nor a key for a
+    /// store, and sends nothing. The directory may be the one read last. The store learns how far
+    /// that went by its next write, or by `keep`.
+    pub fn look(
+        &mut self,
+        t: &impl Transport,
+        ledger: &Ledger,
+        log: &LogId,
+    ) -> Result<Look, Error> {
+        let (found, progress) = self.next_welcome(t, ledger, log)?;
+        Ok(if found.is_some() { Look::Welcome } else { Look::Nothing(progress) })
     }
     /// Look in the log for a welcome of this device, and come in by it. `ledger` is the
     /// directory, read to its end. The client gets a store of its own in `root`, under
@@ -143,11 +209,17 @@ impl Arrivals {
         connect(t, &self.device)?;
         let mut state = self.store.read()?;
         let door = state.doors.entry(log.clone()).or_default();
-        if let Some((at, by)) = &door.came_in {
+        if let Some((at, by)) = door.came_in.clone() {
             match Client::open(root, key, self.device.clone(), log.clone()) {
-                Ok(mut client) if client.position()? == *at => {
+                Ok(mut client) if client.position()? == at => {
+                    if ledger.revoked(&by).is_some() {
+                        // Since then. Nothing left from there yet, and nothing will.
+                        door.came_in = None;
+                        self.commit(&mut state)?;
+                        return Ok(Arrival::Refused { by, why: group::Error::Revoked });
+                    }
                     client.follow(Snapshot::last(ledger)?)?;
-                    return Ok(Arrival::In { client: client.into(), by: by.clone() });
+                    return Ok(Arrival::In { client: client.into(), by });
                 }
                 // It went on from there, or the host has it, or this is a place for another
                 // stay.
@@ -157,34 +229,12 @@ impl Arrivals {
                 Err(why) => return Err(why),
             }
         }
-        let (entries, progress) = twice(t, log, door.after)?;
-        let mut found = None;
-        let mut moved = false;
-        for slot in entries {
-            let number = slot.number();
-            if let Slot::Entry(entry) = slot {
-                if let Some(change) = change(&entry, log, &self.device)
-                    && !is_forged(&entry, log, ledger)
-                {
-                    found = Some((entry, change));
-                    break;
-                }
-                let ours =
-                    |ask: &Append| entry.device == self.device && ask.request == entry.request;
-                if door.ask.as_ref().is_some_and(ours) {
-                    door.ask = None;
-                }
-            }
-            door.after = number.into();
-            moved = true;
-        }
-        let ask = door.ask.clone();
-        if moved {
-            self.store.commit(&state)?;
-        }
+        let (found, progress) = self.next_welcome(t, ledger, log)?;
+        state = self.store.read()?;
         let Some((welcome, change)) = found else {
+            let ask = state.doors.get(log).and_then(|door| door.ask.as_ref());
             if let Some(ask) = ask.filter(|_| progress == Progress::CaughtUp) {
-                let body = serde_json::to_vec(&ask).map_err(|_| Error::StorageFormat)?;
+                let body = serde_json::to_vec(ask).map_err(|_| Error::StorageFormat)?;
                 // Whatever it answers, the log will show the request, or it leaves again.
                 let _: Appended = call(t, &format!("/v0/logs/{log}/entries"), Some(&body))?;
             }
@@ -226,7 +276,7 @@ impl Arrivals {
                         let after = welcome.number.into();
                         let came_in = Some((at, by.clone()));
                         state.doors.insert(log.clone(), Door { ask: None, after, came_in });
-                        self.store.commit(&state)?;
+                        self.commit(&mut state)?;
                         return Ok(Arrival::In { client: client.into(), by });
                     }
                     // Made with another package.
@@ -248,28 +298,15 @@ impl Arrivals {
     /// one, this device is in the group and cannot read, until a member removes it and
     /// invites it again.
     pub fn skip(&mut self, log: &LogId, number: EntryNumber) -> Result<(), Error> {
-        let state = self.store.read()?;
-        let after = state.doors.get(log).map(|door| door.after.get()).unwrap_or_default();
-        if number.get() != after + 1 {
+        if number.get() != self.looked(log).get() + 1 {
             return Err(Error::NotWaiting);
         }
         self.pass(log, number)
     }
-    /// This device was in the channel as far as that, and is out: the welcomes up to there have
-    /// served, whatever a crash hid. For a host that comes in again.
-    pub fn was_in(&mut self, log: &LogId, last: Number) -> Result<(), Error> {
-        let mut state = self.store.read()?;
-        let door = state.doors.entry(log.clone()).or_default();
-        if last <= door.after {
-            return Ok(());
-        }
-        door.after = last;
-        self.store.commit(&state)
-    }
     fn pass(&mut self, log: &LogId, number: EntryNumber) -> Result<(), Error> {
         let mut state = self.store.read()?;
         state.doors.entry(log.clone()).or_default().after = number.into();
-        self.store.commit(&state)
+        self.commit(&mut state)
     }
     /// The change at that place, and the digest of the log there. It is computed from the
     /// position that the change cites, which its author signed: `join` checks that. Nothing

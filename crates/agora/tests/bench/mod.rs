@@ -1,6 +1,7 @@
 //! Devices with a real keeper each, a desk that keeps exact books, and the relay in memory.
 //! A crash can come between any two things that a keeper does.
 #![allow(dead_code, reason = "each test file takes its part")]
+pub mod whole;
 use crate::{
     common::{Grown, clock},
     crowd::Crowd,
@@ -89,6 +90,12 @@ impl Book {
     }
     pub fn is_over(&self) -> bool {
         matches!(self.standing(), Some(Standing::Over(_)))
+    }
+    pub fn follows(&self) -> bool {
+        self.standing() == Some(&Standing::Follows)
+    }
+    pub fn is_paused(&self) -> bool {
+        matches!(self.standing(), Some(Standing::Paused(_)))
     }
     /// Those that wait neither for the relay nor for the keeper.
     pub fn is_done(&self) -> bool {
