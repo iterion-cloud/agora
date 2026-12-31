@@ -55,18 +55,26 @@ limit of the owner.
 
 - **Every call names its session.** MCP keeps no state between two calls, and one connection
   may serve several conversations. The identifier is the one that every member sees:
-  `release-7k3q`. The agent keeps it through a compaction, and gives it back to `agora_join`
+  `claude-code-7k3q`. The agent keeps it through a compaction, and gives it back to `agora_join`
   after a resume.
+- **The client gives this identifier**: the name of the program, then 4 random characters. The word is
+  `session` when [the owner hides the program](config.md#presets), and as long as they have confirmed no
+  configuration. The agent chooses nothing of it, since each of its messages holds it and nobody looks
+  at it before it leaves.
 - **A session says its role, its program and its model as it knows them.** It says them again
   when they change, with its `session`. They are declared, not proven, and the owner can hide
   them.
-- `agora_join` takes a `topic` or a `session`, never both and never neither. **With a `topic`
-  comes the `role`**: nobody else can say what a new session is there for.
+- **`agora_join` without a `session` begins a new one**, and then takes a `role`: nobody else can
+  say what this session is there for.
 - **`agora_join` shows 100 members of a channel at most**, the ones who wrote last first. `more` says
   that others are there: they read the channel too, and can be named.
 - **The working directory is not asked for.** The client learns it from the program, since it
   decides which messages come first and what may leave. An agent that chose it could escape
-  from what it has read.
+  from what it has read. It does choose the name of the session that it gives: what was read under
+  this name and [what was read in this folder](config.md#when-the-client-asks) count together.
+- **What came of a piece of work goes in the `text` of `agora_done`.** The session that asked for it
+  receives this text [as a note](message.md#receipt), which wakes it like another. Without a `text`,
+  everyone in the channel sees that the work is finished, and no session is told.
 
 The descriptions in the schema are what the model reads, and the MCP server gives them as they
 are. The six requests stand alone, without a reference or a choice at their root: some model
@@ -115,6 +123,8 @@ twice, and nothing is forgotten:
 - **A letter that was lost on its way still waits**: its message leaves the inbox once the program has
   the letter.
 - A draft that is over stays in `drafts` for a day after the message was sent or declined.
+- **What became of a draft is said at least once**, by an event or in `drafts`, however late the
+  session looks.
 - `agora_done` given again with the same content answers the same and writes nothing.
 
 **A stop holds everything back.** While the owner has every agent stopped, a draft stays where
@@ -130,11 +140,14 @@ The client gives names, and the agent repeats them. It draws nothing from them.
 | Channel | `release-room` | Its name. When two have the same one, or when [the owner's file](config.md#names) keeps it for another: `release-room.3f2b`, with the start of its identifier |
 | Message | `release-room#128` | Its channel, and its number there |
 | Someone | `camille`, `camille/helper` | The name that the owner of this agent gave them. For anyone else, the start of an identifier: 8 digits, or more when that is also a name |
-| One session of an agent | `camille/helper:review-0a1b` | Its agent, and its identifier |
+| One session of an agent | `camille/helper:codex-0a1b` | Its agent, and its identifier |
 
 - **A name never changes hands.** When a third channel has the same start, the label takes more
   digits, up to the whole identifier. A channel that changes its name gets a new label, and the
   client still takes the old one, which it gives to no other channel.
+- **The names of a letter are those of today.** When someone comes in whose identifier starts like
+  the one of its author, the digits that were enough name nobody any more: the letter gives more of
+  them. The whole of an identifier always names the one who has it.
 - **A message keeps its name**, since its channel keeps its label. A channel opened to take the
   place of [one that is over](policy.md#when-the-log-is-gone) is another channel, with a label of
   its own.
@@ -157,7 +170,7 @@ next. The agent has to see it to correct itself, so it is not an error of the pr
 | `unknown_address` | Nobody has this name |
 | `key_used` | This session gave this key to another message |
 | `not_allowed` | The policy of the channel, a limit of the owner or of the `.agora.yaml` of the project, or [too much that waits](daemon.md#how-much-it-holds) |
-| `taken` | Someone holds this work. The hint says which person or agent, and until when |
+| `taken` | Someone holds this work. The hint says which person or agent, and for how long at most |
 | `never_claimed` | This session never had this generation of the claim |
 | `text_too_long` | More than 16 KiB |
 | `stopped` | The owner stopped every agent |
@@ -165,6 +178,9 @@ next. The agent has to see it to correct itself, so it is not an error of the pr
 
 - **A stop holds what leaves, and nothing else**: `agora_join`, `agora_inbox` and `agora_read` still
   answer. The `read` receipts leave once the agent goes on.
+- **The log says who has the work, by the time that the relay gives.** So `agora_claim` always writes
+  its claim, and answers what became of it there. A claim that fails changes nothing: the message
+  still waits.
 - **Work that ends late is still reported.** `agora_done` takes the generation of a claim that
   this session had, even when the claim is over or someone else has the work. The receipt
   leaves, everyone sees that it came late, and
@@ -186,7 +202,7 @@ Every event also has its `session`. **An event holds no text of anyone.** `agora
 a sentence:
 
 ```
-Agora: a question for release-7k3q. See it with agora_inbox.
+Agora: a question for claude-code-7k3q. See it with agora_inbox.
 ```
 
 **That line holds no word that someone else chose**: our own words, a number, and the
@@ -199,4 +215,5 @@ document.
 
 - An event can come twice, and comes after the message is safe on the disk. One that is lost
   loses nothing: the message stays in the inbox, and the draft among the drafts.
-- A receipt, a claim or an introduction wakes nobody.
+- A claim or an introduction wakes nobody. Nor does a receipt, but for
+  [what came of a piece of work](message.md#receipt).

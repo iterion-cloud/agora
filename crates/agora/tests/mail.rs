@@ -1,12 +1,13 @@
 //! Which session wakes, what it finds, and what its watch hears.
 
 use agora::{
-    mail::{Arrived, At, Hears, LETTERS, LISTED, Mail, SEATS, Seat, Unknown},
+    mail::{Arrived, At, Hears, LETTERS, LISTED, Mail, SEATS, Seat, Signed, Unknown},
     server::Caller,
 };
 use agora_contract::{
-    harness::{Event, Letter},
+    harness::{Event, Letter, Outcome, Standing},
     ids::{ChannelLabel, Number, Program, Session},
+    message::Identity,
 };
 use serde_json::json;
 use std::{
@@ -35,10 +36,28 @@ fn came(number: u64, to: Option<&str>, wakes: bool) -> Arrived {
     let letter = json!({"message": format!("room#{number}"), "kind": "note", "from": "camille",
         "standing": "owner", "to": [], "text": format!("text {number}")});
     let letter: Letter = serde_json::from_value(letter).unwrap();
-    Arrived { at: at(1, number), letter, to: to.map(session), by: None, wakes, prefer: vec![] }
+    let author = Identity::Person(format!("{:032x}", 2).try_into().unwrap());
+    Arrived {
+        at: at(1, number),
+        letter,
+        signed: Signed { author, session: None, to: vec![] },
+        to: to.into_iter().map(session).collect(),
+        by: None,
+        elsewhere: false,
+        wakes,
+        prefer: vec![],
+    }
+}
+/// The same, that names these sessions.
+fn names(number: u64, to: &[&str]) -> Arrived {
+    Arrived { to: to.iter().map(|one| session(one)).collect(), ..came(number, None, true) }
 }
 fn all(_: &Seat, _: &ChannelLabel) -> bool {
     true
+}
+/// The limits keep the channel out of these folders.
+fn but(shut: &BTreeSet<&'static str>) -> impl Fn(&Seat, &ChannelLabel) -> bool {
+    move |seat, _| !shut.contains(seat.folder.to_str().unwrap())
 }
 fn declined(one: &str, draft: u64) -> Event {
     Event::Declined { session: session(one), draft: draft.try_into().unwrap() }
@@ -49,10 +68,11 @@ fn declined(one: &str, draft: u64) -> Event {
 struct Agent {
     mail: Mail,
     now: u64,
+    shut: BTreeSet<&'static str>,
 }
 impl Agent {
     fn new(sessions: &[&str]) -> Self {
-        let mut agent = Self { mail: Mail::new(START * 1000), now: START };
+        let mut agent = Self { mail: Mail::new(START * 1000), now: START, shut: BTreeSet::new() };
         sessions.iter().for_each(|one| agent.join(one));
         agent
     }
@@ -89,7 +109,8 @@ impl Agent {
     }
     /// What waits for it, looked at from outside.
     fn finds(&self, one: &str) -> Vec<u64> {
-        let (list, _) = self.mail.clone().inbox(&session(one), all, self.now).unwrap();
+        let may = but(&self.shut);
+        let (list, _) = self.mail.clone().inbox(&session(one), may, self.now).unwrap();
         list.iter().map(|envelope| number(envelope.message.as_str())).collect()
     }
     /// All that a watch hears from this position on, and where it is then.
@@ -392,7 +413,7 @@ fn a_message_follows_the_settings_that_come_after_it() {
         let mut agent = Agent::new(&["a"]);
         agent.comes(1, None);
         if printed {
-            assert_eq!(messages(&agent.prints("a", true)), [1]);
+            (0..3).for_each(|_| assert_eq!(messages(&agent.prints("a", true)), [1]));
         }
         agent.mail.review(|came| came.wakes = false);
         agent.mail.wake(all, agent.now);
@@ -402,6 +423,175 @@ fn a_message_follows_the_settings_that_come_after_it() {
         agent.mail.wake(all, agent.now);
         assert_eq!(messages(&agent.prints("a", true)), [1]);
     }
+}
+
+/// Each line gives a turn to the program, and nothing keeps its session open during this turn.
+#[test]
+fn a_session_hears_of_a_message_three_times_whatever_happens_between() {
+    for (turn, speaks, looks) in [
+        (30, true, false),
+        (150, false, false),
+        (150, true, false),
+        (31 * MINUTE, true, false),
+        (70 * MINUTE, false, true),
+    ] {
+        let mut agent = Agent::new(&["a"]);
+        agent.watch("a", true);
+        // Its last call is far away: only a watch keeps it open.
+        agent.watches("a", true, 40 * MINUTE);
+        agent.comes(1, None);
+        let mut said = 0;
+        for number in 2..40 {
+            said += messages(&agent.prints("a", true)).iter().filter(|one| **one == 1).count();
+            if looks {
+                agent.inbox("a");
+            }
+            agent.later(turn);
+            if speaks {
+                agent.arrives(came(number, None, false));
+            }
+        }
+        assert_eq!(said, 3, "{turn} {speaks} {looks}");
+        // It is there all the same, and another session can still hear of it.
+        assert!(agent.finds("a").contains(&1));
+        agent.later(DAY);
+        agent.join("b");
+        assert_eq!(agent.told("b"), [1]);
+    }
+}
+
+/// One that heard enough of it is the last one to choose, and gives it to the next one that opens.
+#[test]
+fn a_message_goes_to_a_session_that_can_still_hear_of_it() {
+    for opens in [["a", "b"], ["b", "a"]] {
+        let mut agent = Agent::new(&["a", "b"]);
+        agent.comes(1, None);
+        agent.watch("b", true);
+        (0..3).for_each(|_| assert_eq!(messages(&agent.prints("b", true)), [1]));
+        agent.later(DAY);
+        for one in opens {
+            agent.join(one);
+            agent.watch("b", true);
+        }
+        assert_eq!((agent.told("a"), agent.told("b")), (vec![1], vec![]), "{opens:?}");
+    }
+}
+
+#[test]
+fn each_session_that_a_message_names_gets_it() {
+    let mut agent = Agent::new(&["a", "b", "c"]);
+    agent.arrives(names(1, &["a", "b"]));
+    let told = |agent: &Agent| ["a", "b", "c"].map(|one| agent.told(one));
+    let finds = |agent: &Agent| ["a", "b", "c"].map(|one| agent.finds(one));
+    assert_eq!(told(&agent), [vec![1], vec![1], vec![]]);
+    assert_eq!(finds(&agent), [vec![1], vec![1], vec![]]);
+    // Each author hears of each of them once.
+    assert!(!agent.read("c", 1) && agent.read("a", 1) && !agent.read("a", 1));
+    assert_eq!(
+        (told(&agent), finds(&agent)),
+        ([vec![], vec![1], vec![]], [vec![], vec![1], vec![]])
+    );
+    assert!(agent.read("b", 1) && !agent.read("b", 1));
+    assert_eq!((told(&agent), finds(&agent)), ([vec![], vec![], vec![]], [vec![], vec![], vec![]]));
+}
+
+/// Another one gets the share of each session that is over, and hears of the message once.
+#[test]
+fn the_shares_of_two_sessions_make_one_line() {
+    let mut agent = Agent::new(&["a", "b"]);
+    agent.later(DAY);
+    agent.arrives(names(1, &["a", "b"]));
+    agent.join("c");
+    let heard = agent.owes("c");
+    assert_eq!(messages(&heard), [1]);
+    assert_eq!(messages(&agent.prints("c", true)), [1]);
+    // The first one is back, and the other one is not told by the third a second time.
+    agent.call("a");
+    assert_eq!((agent.told("a"), agent.told("b"), agent.told("c")), (vec![1], vec![1], vec![1]));
+    (0..9).for_each(|_| _ = agent.prints("c", true));
+    assert!(agent.told("c").is_empty());
+    // What waits for the second one still waits for the third one, and not for the first one.
+    assert!(agent.read("a", 1));
+    assert_eq!((agent.finds("a"), agent.finds("b"), agent.finds("c")), (vec![], vec![1], vec![1]));
+    assert!(agent.read("c", 1));
+    assert_eq!((agent.finds("b"), agent.told("b")), (vec![], vec![]));
+
+    // The first one is back before the watch of the third one asks: it still has the other share.
+    let mut agent = Agent::new(&["a", "b"]);
+    agent.later(DAY);
+    agent.join("c");
+    let hears = agent.watch("c", true);
+    let (_, position) = agent.hears(&hears, None);
+    agent.arrives(names(1, &["a", "b"]));
+    agent.call("a");
+    assert_eq!(agent.hears(&hears, Some(position)).0.len(), 1);
+
+    // The second one closes later. The third one hears of it again only when it was done with it.
+    for has_read in [false, true] {
+        let mut agent = Agent::new(&["a"]);
+        agent.later(DAY);
+        ["b", "c"].iter().for_each(|one| agent.join(one));
+        agent.arrives(names(1, &["a", "b"]));
+        let hears = agent.watch("c", true);
+        let (heard, position) = agent.hears(&hears, None);
+        heard.iter().for_each(|(position, _)| agent.mail.heard(&hears, *position));
+        assert_eq!((heard.len(), agent.finds("b")), (1, vec![1]));
+        assert!(!has_read || agent.read("c", 1));
+        agent.watches("c", true, 31 * MINUTE);
+        assert_eq!(agent.hears(&hears, Some(position)).0.len(), usize::from(has_read));
+        assert!(agent.read("c", 1) && agent.finds("b").is_empty());
+    }
+}
+
+/// Anyone can write to everyone in a channel, and their notes wait without a sound.
+#[test]
+fn what_is_only_kept_hides_nothing_that_matters() {
+    let mut agent = Agent::new(&["a"]);
+    let from = |standing, came: Arrived| {
+        let letter = Letter { standing, ..came.letter };
+        Arrived { letter, ..came }
+    };
+    for number in 1..=60 {
+        agent.arrives(from(Standing::Information, came(number, None, false)));
+    }
+    for number in 61..=61 + LISTED as u64 {
+        agent.arrives(from(Standing::Information, came(number, None, true)));
+    }
+    // What has just woken it comes before what it has seen, then what its owner says.
+    let list = agent.inbox("a");
+    assert_eq!((list.len(), list[0], list[49]), (LISTED, 61, 110));
+    let list = agent.inbox("a");
+    assert_eq!((list.len(), list[0], list[49]), (LISTED, 61, 111));
+    agent.arrives(from(Standing::Owner, came(200, None, false)));
+    agent.arrives(from(Standing::Information, came(201, None, false)));
+    let list = agent.inbox("a");
+    assert_eq!((list.len(), list[0], list[49]), (LISTED, 61, 200), "the oldest one is first");
+}
+
+/// Anyone in a channel that the owner closed to this session can name it.
+#[test]
+fn a_session_that_is_over_hears_nothing_that_the_limits_keep_out() {
+    let mut agent = Agent::new(&["a"]);
+    agent.later(DAY);
+    let none = |_: &Seat, _: &ChannelLabel| false;
+    agent.mail.arrive(came(1, Some("a"), true), agent.now);
+    agent.mail.wake(none, agent.now);
+    assert!(agent.told("a").is_empty());
+    // Nor what came before the owner said so.
+    agent.comes(2, Some("a"));
+    assert_eq!(agent.told("a"), [2]);
+    agent.mail.wake(none, agent.now);
+    assert!(agent.told("a").is_empty());
+}
+
+#[test]
+fn a_channel_that_is_forgotten_takes_its_messages_away() {
+    let mut agent = Agent::new(&["a"]);
+    agent.comes(1, None);
+    agent.arrives(Arrived { at: at(2, 2), ..came(2, None, true) });
+    agent.mail.forget(&at(1, 1).channel);
+    assert_eq!((agent.finds("a"), agent.told("a")), (vec![2], vec![2]));
+    assert!(agent.mail.letter(&"room#1".try_into().unwrap()).is_none());
 }
 
 /// A program that one line wakes stops its watch there, and starts another one after its
@@ -467,7 +657,7 @@ fn the_limits_and_the_preferences_choose() {
     assert_eq!(woken(prefer(3, &["claude-code"]), &not("claude-code")), "d");
     // The one that the message names comes first, unless a limit keeps it out.
     assert_eq!(
-        woken(Arrived { to: Some(session("a")), ..prefer(4, &["claude-code"]) }, &|_| true),
+        woken(Arrived { to: vec![session("a")], ..prefer(4, &["claude-code"]) }, &|_| true),
         "a"
     );
     assert_eq!(woken(came(5, Some("b"), true), &not("claude-code")), "d");
@@ -536,8 +726,10 @@ fn what_became_of_a_draft_is_said_until_its_session_hears_it() {
     assert_eq!(agent.prints("a", true), [declined("a", 3)]);
     assert_eq!(agent.owes("a"), []);
     // The same is in the answer of `agora_inbox`.
+    let draft = 3.try_into().unwrap();
+    assert_eq!(agent.mail.ended(&session("b")), [Outcome::Declined { draft }]);
     agent.inbox("b");
-    assert_eq!(agent.owes("b"), []);
+    assert_eq!((agent.owes("b"), agent.mail.ended(&session("b"))), (vec![], vec![]));
     // Printed in another conversation of its folder, it reached nobody.
     let place = caller("c", "claude-code");
     agent.now += 1;
@@ -608,6 +800,20 @@ fn a_position_from_another_store_begins_again() {
     assert!(said(&mut agent, position).0.is_empty());
     agent.comes(3, None);
     assert_eq!(said(&mut agent, position).0, [3]);
+}
+
+/// Any program of this account can say it on the socket.
+#[test]
+fn a_position_that_no_store_gave_counts_for_nothing() {
+    let mut agent = Agent::new(&["a"]);
+    agent.comes(1, None);
+    for far in [Number::MAX, Number::MAX - 1, 1 << 52] {
+        let heard = agent.mail.next(&only("a"), Some(far.try_into().unwrap()));
+        assert_eq!(messages(heard.event.as_slice()), [1]);
+        assert!(heard.position.get() < START * 1001);
+    }
+    agent.comes(2, None);
+    assert_eq!(agent.told("a"), [1, 2]);
 }
 
 #[test]
@@ -734,6 +940,9 @@ fn what_is_remembered_is_bounded() {
 
     // The session that called the longest ago makes room, unless it is open.
     let mut agent = Agent::new(&["old", "kept", "next"]);
+    agent.watch("old", true);
+    agent.comes(1, None);
+    assert_eq!(messages(&agent.prints("old", true)), [1]);
     agent.mail.tell(declined("old", 1));
     agent.call("old");
     agent.watches("kept", true, 31 * MINUTE);
@@ -747,7 +956,7 @@ fn what_is_remembered_is_bounded() {
     }
     assert_eq!(more(&mut agent, SEATS), Some(session("next")));
     assert_eq!(more(&mut agent, SEATS + 1), Some(session("old")));
-    assert_eq!(agent.owes("old"), []);
+    assert!(!serde_json::to_string(&agent.mail).unwrap().contains("old-0000"));
     assert!(agent.mail.seat(&session("kept")).is_some());
 }
 
@@ -770,10 +979,13 @@ impl Dice {
 struct Pages {
     called: BTreeMap<&'static str, u64>,
     kept: BTreeMap<&'static str, u64>,
-    /// Each message that nobody read, and the session it names.
-    waits: BTreeMap<u64, Option<&'static str>>,
-    /// The messages that a session was told of, or saw in its inbox, since it was over.
+    /// The messages, and who has to get each: the sessions that it names, or nobody in particular.
+    waits: BTreeMap<u64, Sent>,
+    /// The messages that a session was told of, or saw in its inbox, since it was over or since
+    /// the limits kept them out.
     knows: BTreeSet<(&'static str, u64)>,
+    /// How many times a watch printed it for this session, since it wakes.
+    times: BTreeMap<(&'static str, u64), usize>,
     /// The drafts whose end a session does not know.
     owed: BTreeSet<(&'static str, u64)>,
     stopped: bool,
@@ -783,6 +995,11 @@ struct Pages {
     quiet: bool,
     /// The messages that a session wrote to another one.
     wrote: BTreeMap<u64, &'static str>,
+}
+struct Sent {
+    names: Vec<&'static str>,
+    /// Those that did not get it yet.
+    left: BTreeSet<Option<&'static str>>,
 }
 const NAMES: [&str; 4] = ["a", "b", "c", "d"];
 fn folder(one: &str) -> &str {
@@ -800,6 +1017,12 @@ impl Pages {
         let called = self.called.get(one);
         called.is_some_and(|at| now - at < 30 * MINUTE) || self.is_watched(one, now)
     }
+    /// The sessions that are open, and that the limits let a message reach.
+    fn reached(&self, agent: &Agent) -> BTreeSet<&'static str> {
+        let is_reached =
+            |one: &&str| self.is_open(one, agent.now) && !agent.shut.contains(folder(one));
+        NAMES.into_iter().filter(is_reached).collect()
+    }
     /// The one that a watch that names none keeps.
     fn last(&self, place: &str) -> Option<&'static str> {
         let here = self.called.iter().filter(|(who, _)| folder(who) == place);
@@ -807,41 +1030,51 @@ impl Pages {
     }
     fn check(&mut self, agent: &Agent, story: &[String]) {
         let now = agent.now;
-        let open: BTreeSet<_> = NAMES.into_iter().filter(|one| self.is_open(one, now)).collect();
+        // One that the limits keep the messages out of counts as one that is over.
+        let open = self.reached(agent);
         self.knows.retain(|(one, _)| open.contains(one));
         let owes: BTreeMap<_, _> = NAMES.map(|one| (one, agent.owes(one))).into();
         let told: BTreeMap<_, _> = NAMES.map(|one| (one, messages(&owes[one]))).into();
         assert!(!self.quiet || told.values().all(Vec::is_empty), "{}", story.join("\n"));
-        for (number, to) in &self.waits {
-            let open: BTreeSet<_> =
-                open.iter().filter(|one| self.wrote.get(number) != Some(*one)).copied().collect();
-            let knows = |one: &&'static str| {
-                told[one].contains(number) || self.knows.contains(&(*one, *number))
-            };
-            let named = to.filter(|one| open.contains(one));
-            let why = format!("message {number} for {to:?}, open: {open:?}\n{}", story.join("\n"));
-            match named {
-                _ if self.quiet => {}
-                Some(named) => assert!(knows(&named), "{why}"),
-                None => {
-                    assert!(open.is_empty() || open.iter().any(knows), "{why}");
-                    // Nobody knows of it yet: it is for one that can hear it.
-                    let hears = |one: &&&str| self.is_watched(one, now);
-                    let known = open.iter().any(|one| self.knows.contains(&(*one, *number)));
-                    if !known && open.iter().any(|one| hears(&one)) {
-                        assert!(open.iter().filter(hears).any(knows), "{why}");
-                    }
+        let is_out = |one: &&str| agent.shut.contains(folder(one));
+        let hears = NAMES.into_iter().filter(is_out).any(|one| !told[one].is_empty());
+        assert!(!hears, "the limits keep it out\n{}", story.join("\n"));
+        for (number, sent) in &self.waits {
+            let (by, names) = (self.wrote.get(number), &sent.names);
+            let is_other = |one: &&&'static str| !names.contains(*one) && by != Some(*one);
+            let others: BTreeSet<_> = open.iter().filter(is_other).copied().collect();
+            let why = format!("{number} for {names:?}, open: {open:?}\n{}", story.join("\n"));
+            let is_told = |one: &&'static str| told[one].contains(number);
+            let has_seen = |one: &&'static str| self.knows.contains(&(*one, *number));
+            let knows = |one: &&'static str| is_told(one) || has_seen(one);
+            // It heard of it three times, and hears no more.
+            let is_tired =
+                |one: &&'static str| self.times.get(&(*one, *number)).is_some_and(|n| *n == 3);
+            for to in sent.left.iter().filter(|_| !self.quiet) {
+                if let Some(named) = to.filter(|one| open.contains(one)) {
+                    assert!(knows(&named) || is_tired(&named), "{why}");
+                    continue;
+                }
+                assert!(others.iter().any(knows) || others.iter().all(is_tired), "{why}");
+                // Nobody knows of it yet: it is for one that can hear it.
+                let hears = |one: &&&'static str| self.is_watched(one, now) && !is_tired(one);
+                if !others.iter().any(has_seen) && others.iter().any(|one| hears(&one)) {
+                    assert!(others.iter().filter(hears).any(is_told), "{why}");
                 }
             }
             for one in self.called.keys() {
-                let is_its = self.wrote.get(number) == Some(one);
-                let hidden = named.is_some_and(|named| named != *one) || is_its;
-                assert_eq!(agent.finds(one).contains(number), !hidden, "{one}: {why}");
+                let is_over = |to: &Option<&'static str>| to.is_none_or(|to| !open.contains(to));
+                let finds = match names.contains(one) {
+                    _ if is_out(one) => false,
+                    true => sent.left.contains(&Some(*one)),
+                    false => by != Some(one) && sent.left.iter().any(is_over),
+                };
+                assert_eq!(agent.finds(one).contains(number), finds, "{one}: {why}");
+                // Nothing that was read comes back.
+                let is_its = |to: &Option<&'static str>| *to == Some(*one) || !names.contains(one);
+                assert!(!is_told(one) || sent.left.iter().any(is_its), "{one}: {why}");
             }
         }
-        // Nothing that was read comes back.
-        let waits: BTreeSet<_> = self.waits.keys().copied().collect();
-        assert!(told.values().flatten().all(|number| waits.contains(number)));
         for one in NAMES {
             let drafts: BTreeSet<_> = owes[one].iter().filter_map(ended).collect();
             let owed = self.owed.iter().filter(|(of, _)| *of == one).map(|(_, draft)| *draft);
@@ -856,7 +1089,10 @@ impl Pages {
     fn learns(&mut self, one: &'static str, event: &Event) {
         match event {
             Event::Message { message, .. } => {
-                _ = self.knows.insert((one, number(message.as_str())))
+                let it = (one, number(message.as_str()));
+                self.knows.insert(it);
+                *self.times.entry(it).or_default() += 1;
+                assert!(self.times[&it] <= 3, "{one} hears too much of {}", it.1);
             }
             Event::Stopped { .. } => _ = self.silent.insert(one),
             Event::Resumed { .. } => _ = self.silent.remove(one),
@@ -904,7 +1140,7 @@ fn follow(seed: u64) {
         let place = caller(folder(one), "claude-code");
         let known = pages.called.contains_key(one);
         agent.now += 1;
-        let what = match dice.roll(13) {
+        let what = match dice.roll(14) {
             0 => {
                 agent.mail.join(&session(one), &place, agent.now);
                 pages.called.insert(one, agent.now);
@@ -916,22 +1152,31 @@ fn follow(seed: u64) {
             1 | 2 if known => {
                 agent.mail.call(&session(one), &place, agent.now).unwrap();
                 pages.called.insert(one, agent.now);
-                agent.mail.wake(all, agent.now);
+                agent.mail.wake(but(&agent.shut), agent.now);
                 if pages.stopped {
                     pages.silent.insert(one);
                 }
                 if pages.stopped && dice.chance(2) {
                     "is told that agents are stopped".to_owned()
                 } else if dice.chance(2) {
-                    let (list, _) = agent.mail.inbox(&session(one), all, agent.now).unwrap();
+                    let may = but(&agent.shut);
+                    let (list, _) = agent.mail.inbox(&session(one), may, agent.now).unwrap();
                     for envelope in list {
                         pages.knows.insert((one, number(envelope.message.as_str())));
                     }
                     pages.owed.retain(|(of, _)| *of != one);
                     "looks at its inbox".to_owned()
                 } else if let Some(number) = agent.finds(one).first() {
-                    assert!(agent.mail.got(&session(one), &at(1, *number), all, agent.now));
-                    pages.waits.remove(number);
+                    let may = but(&agent.shut);
+                    assert!(agent.mail.got(&session(one), &at(1, *number), may, agent.now));
+                    let open = pages.reached(&agent);
+                    let sent = pages.waits.get_mut(number).unwrap();
+                    let is_named = sent.names.contains(&one);
+                    // Its own share, or those of the sessions that are over.
+                    sent.left.retain(|to| match is_named {
+                        true => *to != Some(one),
+                        false => to.is_some_and(|to| open.contains(to)),
+                    });
                     format!("reads {number}")
                 } else {
                     "calls".to_owned()
@@ -939,14 +1184,17 @@ fn follow(seed: u64) {
             }
             3 | 4 => {
                 last += 1;
-                let to = dice.chance(2).then_some(one);
+                let to: Vec<_> = NAMES.into_iter().filter(|_| dice.chance(3)).collect();
                 let by = NAMES[dice.roll(4) as usize];
-                let by = Some(by).filter(|by| to.is_some_and(|to| to != *by) && dice.chance(2));
+                let by = Some(by).filter(|by| !to.contains(by) && !to.is_empty() && dice.chance(2));
                 pages.wrote.extend(by.map(|by| (last, by)));
-                let came = Arrived { by: by.map(session), ..came(last, to, !pages.quiet) };
-                agent.mail.arrive(came, agent.now);
-                pages.waits.insert(last, to);
-                format!("may read {last}, that names {to:?} and that {by:?} wrote")
+                let (by_it, wakes) = (by.map(session), !pages.quiet);
+                agent.mail.arrive(Arrived { by: by_it, wakes, ..names(last, &to) }, agent.now);
+                let said = format!("may read {last}, that names {to:?} and that {by:?} wrote");
+                let nobody = to.is_empty().then_some(None);
+                let left = to.iter().copied().map(Some).chain(nobody).collect();
+                pages.waits.insert(last, Sent { names: to, left });
+                said
             }
             5 if known => {
                 last += 1;
@@ -963,13 +1211,16 @@ fn follow(seed: u64) {
                 let keeps = if named { one } else { pages.last(folder(one)).unwrap() };
                 assert_eq!(hears.keeps, Some(session(keeps)));
                 pages.kept.insert(keeps, agent.now);
-                agent.mail.wake(all, agent.now);
+                agent.mail.wake(but(&agent.shut), agent.now);
                 let (heard, position) = agent.hears(&hears, watch.after);
                 watch.after = Some(position);
                 let mut lines = BTreeSet::new();
                 for (position, event) in heard {
                     if let [number] = messages(std::slice::from_ref(&event))[..] {
-                        assert!(lines.insert(number), "two lines\n{}", story.join("\n"));
+                        // One for each session that it names, at most.
+                        let several = pages.waits[&number].names.len() > 1;
+                        let line = (number, several.then(|| name(session_of(&event))));
+                        assert!(lines.insert(line), "two lines\n{}", story.join("\n"));
                     }
                     // The program may end with the line in its hands.
                     if !dice.chance(4) {
@@ -1002,7 +1253,15 @@ fn follow(seed: u64) {
                 agent.mail.review(|came| came.wakes = !pages.quiet);
                 // What wakes again wakes as new.
                 pages.knows.clear();
+                pages.times.clear();
                 format!("is told that messages wake nobody: {}", pages.quiet)
+            }
+            12 if dice.chance(2) => {
+                let place = folder(one);
+                if !agent.shut.remove(place) {
+                    agent.shut.insert(place);
+                }
+                format!("may hear nothing in its folder: {}", agent.shut.contains(place))
             }
             10 => {
                 // The daemon was away, and starts from what it stored.
@@ -1026,7 +1285,7 @@ fn follow(seed: u64) {
             }
         };
         story.push(format!("{} {one} {what}", agent.now - START));
-        agent.mail.wake(all, agent.now);
+        agent.mail.wake(but(&agent.shut), agent.now);
         pages.check(&agent, &story);
     }
 }

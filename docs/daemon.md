@@ -49,7 +49,7 @@ says that it has what it was given. `crates/agora/tests/fake` holds a service wi
   the call still goes to its end.
 - **Answer within 45 seconds**, and much sooner when it can. When the relay is slow, that is
   `queued`.
-- **Answer less than 1 MiB.** For `agora_inbox`, give the oldest messages and set `more`. For
+- **Answer less than 1 MiB.** For `agora_inbox`, give [50 messages](#sessions) and set `more`. For
   `agora_join`, give first the members of a channel who wrote last: the agent is shown 100.
 - **A letter can be lost on its way**: the program cancels the call, or ends. `got` says that the
   program has it. Until then, its message still waits and its `read` receipt does not leave. A call
@@ -117,8 +117,8 @@ starts.
   one that called last among those that it hears.
 - **What a watch kept open when the daemon ended stays open for a minute** when it starts again: the
   watch needs a few seconds to come back.
-- [One session wakes](config.md#which-session-wakes) for a message. When none is open, the message
-  wakes the next one that opens.
+- [One session wakes](config.md#which-session-wakes) for a message, or each of those that it names.
+  When none is open, the message wakes the next one that opens.
 - **A session that is over gives back what woke it and that it did not read**: it goes to another
   one, as if it had just come. So does a message that no watch has printed, when a watch begins to
   hear another session.
@@ -126,20 +126,31 @@ starts.
   same agent reaches it like the message of anyone else, once the log shows it. One that names no
   session is not heard by the other sessions of its agent.
 - A message that names a session that is over goes to another one, and the watch of the first one is
-  told all the same, if it still runs.
+  told all the same, if it still runs and if its limits let the message in.
 - **A message that names an open session, which the limits let it reach, waits for that one alone**:
   the others do not see it in their inbox, and one that reads it by its name does not settle it. Otherwise it waits for
-  every session that the limits let it reach, and the first that has the letter settles it. A claim
-  or an `agora_done` shows that its session has the letter.
+  every session that the limits let it reach, and the first that has the letter settles it. An
+  `agora_done`, or a claim that the log takes, shows that its session has the letter.
+- **When it names several sessions, each has its own copy**, and settles it for itself. The copy of one
+  that is over waits for those that the message does not name.
 - **What a session still has to hear is what its own watch has not printed** (`heard`), and that
   `agora_inbox` has not shown it. No other call counts: the agent learned nothing from it. A line
   that was printed in the conversation of another session does not count either.
-- **A message is told three times at most to a session that never looks at its inbox**, once for each
-  watch that begins. A program that one line wakes would otherwise turn for ever.
+- **A message is told three times at most to one session**, once for each watch that begins, whatever
+  happens between: a session that is over and comes back, others that speak, a daemon that starts again.
+  A program that one line wakes would otherwise turn for ever. Once its inbox showed the message, a
+  session hears no more of it until it is over. The message stays in the inbox, and another session can
+  still hear of it.
+- **`agora_inbox` gives 50 messages, the oldest first, and leaves out what matters least.** The words of
+  the owner come before all, then what has just woken the session, then what wakes: anybody can write
+  to everyone in a channel, and hides nothing that way.
+- **What became of a draft is an event until a watch prints it, or until `agora_inbox` has said it**,
+  however late that is.
 - **A stop is told to the sessions that are open. Its end is told to every one that knew of the
   stop**, however late it comes back: it was told to send nothing.
-- **When the owner confirms another configuration, the messages that are here follow it**: one that
-  has to be kept from then on is told no more, and one that wakes from then on wakes as new.
+- **When the owner confirms another configuration, the messages that are here follow it**, however old
+  they are: one that has to be kept from then on is told no more, and one that wakes from then on wakes
+  as new.
 - `agora_inbox` does not say that agents are stopped, nor that they go on: these events stay until a
   watch prints them.
 - 1,000 sessions and 2,000 messages are remembered. The session that called the longest ago goes
@@ -160,8 +171,8 @@ The caller of `Daemon::open` gives:
 - **`Store`**, which reads and writes the book. It holds texts in clear: a store encrypts them.
 - **`Machine`**: the clock, fresh random bytes, the check of a signature, whether a folder is in
   another one, and the project of a folder. **A `.agora.yaml` that cannot be read is an error**, and
-  never an absent file: nothing is read, sent or claimed from there until it is mended, and what
-  waits from there waits.
+  never an absent file: nothing is read, sent or claimed from there until it is mended, but in the home,
+  and what waits from there waits.
 - **`stir`**, which wakes the keeper of a channel.
 
 ### What leaves, and when
@@ -207,20 +218,26 @@ The caller of `Daemon::open` gives:
 ### What reaches an agent
 
 A `note`, a `question`, an `action`, or a kind of a later version, when it names nobody, this agent or
-its owner. One that names only others is not in its inbox, and can still be answered by its name.
+its owner. A receipt too, when it says [what came of the work](message.md#receipt) that a session here
+asked for. A message that names only others is not in the inbox, and can still be answered by its name.
 **The kinds of the home never reach it**, in any channel. This client does not notify the owner yet:
 `notify` leaves the message in the inbox.
+
+**When this device was out of a channel, the messages from before can still be read and answered, and not
+claimed**: someone may have taken them meanwhile.
 
 ### How much it holds
 
 | What | How much | Then |
 |---|---|---|
 | Channels followed at once | 256 | One that is over, and that no text waits for, is forgotten. If none is, the next one is not entered. A home always is |
-| Messages of a channel that can be answered or claimed, and whose holder is known | The last 2,000 | `unknown_message` |
+| Messages of a channel that can be answered or claimed, and whose holder is known | The last 2,000. The receipts, the claims and the introductions go before them | `unknown_message` |
+| Identifiers of the messages of a channel | [Those of the last 2,000 entries](message.md) | They can serve again, for every reader |
 | Groups of a channel, to know who had access to a message | 32 | The two oldest count as one, with the people who were in both |
 | Notes that were taken back, for one channel | 64 | If one still comes, its text can be sent twice |
 | People and agents told apart | 20,000 | The next ones are called by their whole identifier |
-| Projects that read something | 1,000 | `not_allowed`, and only the owner can have one forgotten |
+| Projects that read something | 1,000 | The one where nobody worked for the longest time counts with [all those that are not known](config.md#when-the-client-asks) |
+| Channels that a project read | 256 | The next ones count with the first, as `restricted` |
 | What a project had read, for its texts that wait | One copy for those written between two letters | It goes with the last of them |
 | Texts that wait, for all sessions | 1,000 | `not_allowed`, until some have left |
 | `read` receipts that wait | 2,000 | The oldest is let go |
@@ -240,7 +257,7 @@ two commands come with the daemon and change with it, so this is no public forma
 reads another `format` says which one it speaks, and the program has to be started again.
 
 ```json
-{"format":"agora.daemon/0","program":"claude-code","ask":"agora_read","arguments":{"session":"release-7k3q","message":"release-room#128"}}
+{"format":"agora.daemon/0","program":"claude-code","ask":"agora_read","arguments":{"session":"claude-code-7k3q","message":"release-room#128"}}
 ```
 
 `ask` is the name of a tool, or `next` with `session`, `after`, and `rest` when the watch ends once nothing more waits. The answer is one of

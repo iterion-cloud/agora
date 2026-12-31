@@ -92,7 +92,8 @@ pub fn party(address: &Address, session: Option<&Session>) -> Party {
     name.try_into().expect("an address, then a session")
 }
 
-/// Who has this name, among those that this client knows of. Nobody when two do.
+/// Who has this name, among those that this client knows of. Nobody when two do. The whole of an
+/// identifier always names the one who has it.
 pub fn who(
     name: &Party,
     people: &People,
@@ -102,8 +103,10 @@ pub fn who(
         Some((address, session)) => (address, Some(session.try_into().expect("a session"))),
         None => (name.as_str(), None),
     };
-    let mut found =
-        others.iter().filter(|one| self::address(one, people, others).as_str() == address);
+    let is_it = |one: &&Identity| {
+        identifier(one) == address || self::address(one, people, others).as_str() == address
+    };
+    let mut found = others.iter().filter(is_it);
     let one = found.next().filter(|_| found.next().is_none())?;
     // Only an agent has sessions.
     let fits = session.is_none() || matches!(one, Identity::Agent(_));

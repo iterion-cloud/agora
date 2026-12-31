@@ -17,7 +17,7 @@ use agora_contract::{
 use serde_json::{Value, json};
 use std::{
     fs, io,
-    os::unix::fs::symlink,
+    os::unix::fs::{PermissionsExt, symlink},
     path::Path,
     sync::{
         Arc, Mutex, OnceLock,
@@ -142,7 +142,7 @@ fn of<T: serde::de::DeserializeOwned>(document: Value) -> T {
     serde_json::from_value(document).unwrap()
 }
 fn joins(daemon: &Tested) -> Session {
-    daemon.join(&caller("/work/a"), of(json!({"topic": "a", "role": "tests"}))).unwrap().session
+    daemon.join(&caller("/work/a"), of(json!({"role": "tests"}))).unwrap().session
 }
 fn note(session: &Session, text: &str) -> harness::Send {
     of(json!({"session": session.as_str(), "channel": "room", "kind": "note", "text": text}))
@@ -313,4 +313,40 @@ fn a_folder_is_itself_by_any_of_its_names() {
     assert!(!is("~/work/pro", "work/project") && !is("~/work/project", "work"));
     // One that is not there yet holds what will be in it.
     assert!(is("~/new", "new/project") && !is("~/new", "work"));
+}
+
+/// A text waits there, and the disk is out. Its folder is known by the name that it had.
+#[test]
+fn a_folder_that_is_gone_keeps_its_limit() {
+    let home = tempfile::TempDir::new().unwrap();
+    let home = home.path().canonicalize().unwrap();
+    fs::create_dir_all(home.join("disk/project/src")).unwrap();
+    symlink(home.join("disk/project"), home.join("project")).unwrap();
+    symlink("project/../project", home.join("again")).unwrap();
+    let is =
+        |limit: &str, folder: &str| inside(&limit.try_into().unwrap(), &home, &home.join(folder));
+    for is_out in [false, true] {
+        if is_out {
+            fs::rename(home.join("disk"), home.join("away")).unwrap();
+        }
+        assert!(is("~/project", "disk/project/src"), "{is_out}");
+        assert!(is("~/project/src", "disk/project/src") && !is("~/project/src", "disk/project"));
+        assert!(!is("~/project", "work"), "{is_out}");
+    }
+    // What is under a file is not there either.
+    fs::write(home.join("file"), "").unwrap();
+    assert!(is("~/file/project", "file/project") && !is("~/file/project", "work"));
+    // One link after another, and one that goes up: the folder that it leaves is not there.
+    assert!(is("~/again", "disk/project") && !is("~/again", "project"));
+    // Nobody can tell where these lead: the limit applies.
+    symlink(home.join("two"), home.join("one")).unwrap();
+    symlink(home.join("one"), home.join("two")).unwrap();
+    assert!(is("~/one", "work") && is("~/two/project", "work"));
+    let closed = home.join("closed");
+    fs::create_dir(&closed).unwrap();
+    fs::set_permissions(&closed, fs::Permissions::from_mode(0o000)).unwrap();
+    // The administrator of the machine sees through.
+    let is_seen = fs::read_dir(&closed).is_ok();
+    assert_eq!(is("~/closed/project", "work"), !is_seen);
+    fs::set_permissions(&closed, fs::Permissions::from_mode(0o700)).unwrap();
 }

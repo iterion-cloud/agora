@@ -183,7 +183,7 @@ impl Fake {
         if session.as_str() != "gone-0000" {
             return Ok(());
         }
-        let hint = "Call agora_join with a topic and a role.".into();
+        let hint = "Call agora_join with a role.".into();
         Err(Refusal { error: Error::UnknownSession, hint }.into())
     }
 }
@@ -191,13 +191,10 @@ impl Fake {
 impl Service for Fake {
     fn join(&self, caller: &Caller, join: Join) -> Result<Joined, Fault> {
         self.saw(caller, &join);
-        let session = match (join.topic, join.session) {
-            (Some(topic), _) => format!("{topic}-7k3q"),
-            (_, session) => session.unwrap().to_string(),
-        };
+        let session = join.session.map_or("session-7k3q".into(), |session| session.to_string());
         let channel = json!({"channel": "release-room", "class": "internal", "can_write": true, "members": ["camille", "robin/helper"], "more": false});
         let mut joined: Joined = of(json!({"session": session, "channels": [channel]}));
-        if session.starts_with("crowd") {
+        if join.role.is_some_and(|role| role.as_str() == "crowd") {
             let one = |i| format!("person-{i}").try_into().unwrap();
             joined.channels[0].members = (0..150).map(one).collect();
         }

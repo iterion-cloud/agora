@@ -2,7 +2,7 @@
 //! `docs/core.md`, "Before a message leaves", says the order.
 
 use super::{
-    Book, End, Said, Speaker, TEXTS,
+    Book, End, Had, Said, Speaker, TEXTS,
     channel::{Channel, Part, Stands, Written},
     draft,
     home::Door,
@@ -10,7 +10,7 @@ use super::{
     rules::{Given, rules_of},
 };
 use crate::{
-    mail::Seat,
+    mail::{At, Seat},
     room::{Order, Room},
 };
 use agora_contract::{
@@ -31,7 +31,6 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     io,
     path::PathBuf,
-    sync::LazyLock,
 };
 
 const HOUR: u64 = 3600;
@@ -102,13 +101,9 @@ enum Found {
     Unknown,
     /// It does not leave, and nobody is asked.
     Held,
-    /// Someone else has the work.
-    Taken,
     /// The message to send. The approval of its owner may come with a day.
     Judged(Box<(Message, Verdict, Option<Day>)>),
 }
-
-static NOTHING_READ: LazyLock<Sources> = LazyLock::new(Sources::default);
 
 impl What {
     /// The words are those of an agent, and make a contact.
@@ -158,7 +153,7 @@ impl Book {
     }
 
     pub(super) fn sources(&self, reading: Option<u64>) -> &Sources {
-        reading.map_or(&NOTHING_READ, |reading| &self.readings[&reading].sources)
+        &self.projects.get(reading).sources
     }
 
     /// What this text can draw on is up to date, as far as it can be.
@@ -166,8 +161,7 @@ impl Book {
         let is_away = |log: &LogId| {
             self.channels.get(log).is_some_and(|channel| channel.stands == Stands::Away)
         };
-        let read = reading.map(|reading| &self.readings[&reading].read);
-        !read.into_iter().flatten().any(is_away)
+        !self.projects.get(reading).channels.iter().any(is_away)
     }
 
     /// The same, and the home too.
@@ -286,7 +280,7 @@ impl Book {
     ) -> io::Result<Order> {
         let log = room.log;
         self.live(log)?;
-        self.see(room, None);
+        self.see(room, None, given);
         let channel = self.channel(log)?;
         let was = std::mem::replace(&mut channel.stands, Stands::Follows);
         if was != Stands::Follows {
@@ -366,7 +360,7 @@ impl Book {
             }
             _ => match self.weighs(n, item, Some(&message), true, given) {
                 Found::Unknown => None,
-                Found::Held | Found::Taken => Some(false),
+                Found::Held => Some(false),
                 Found::Judged(judged) => {
                     let (now, verdict, _) = *judged;
                     let is_same = now.id == message.id && verdict == Verdict::Go;
@@ -399,7 +393,7 @@ impl Book {
                 Verdict::Hold { body, there } => Some(Some((body, there))),
                 _ => Some(None),
             },
-            Found::Held | Found::Taken => Some(None),
+            Found::Held => Some(None),
         }
     }
 
@@ -457,9 +451,8 @@ impl Book {
                 (self.read_back(bytes), refused.map_or(Verdict::Go, Verdict::Refused), None)
             }
             (What::Claim { session, of, seconds }, _) => {
-                // The log says who has the work, once the claim is there.
-                let taking = || self.taking(item, session, of, *seconds, given);
-                let Some(message) = queued.cloned().or_else(taking) else { return Found::Taken };
+                let taking = || self.taking(item, session, of, *seconds);
+                let message = queued.cloned().unwrap_or_else(taking);
                 let verdict = self.judge(&look, &message, None);
                 (message, verdict, None)
             }
@@ -542,11 +535,6 @@ impl Book {
         }
         let (message, verdict, day) = match self.weighs(n, &item, None, false, given) {
             Found::Unknown | Found::Held => return Leaves::Stays,
-            Found::Taken => {
-                // The call that waits looks at who has it.
-                self.forget(n);
-                return Leaves::Moved;
-            }
             Found::Judged(judged) => *judged,
         };
         if !matches!(verdict, Verdict::Hold { .. }) {
@@ -592,25 +580,13 @@ impl Book {
         }
     }
 
-    /// The claim to write now. Nothing when someone else holds the work.
-    fn taking(
-        &self,
-        item: &Item,
-        session: &Session,
-        of: &Reference,
-        seconds: u32,
-        given: &Given,
-    ) -> Option<Message> {
-        let claims = &self.channels[&item.place.channel].claims;
-        let (holder, generation) = claims.holder(of, number(given.now));
-        let is_ours = |holder: &agora_contract::claims::Holder| {
-            holder.author == self.myself() && holder.session.as_ref() == Some(session)
-        };
-        if !holder.is_none_or(is_ours) {
-            return None;
-        }
-        let generation = generation.checked_add(1)?;
-        Some(Message {
+    /// The claim to write now. Whether someone holds the work depends on the time that the relay
+    /// gives it: the log says who has it, once it is there.
+    fn taking(&self, item: &Item, session: &Session, of: &Reference, seconds: u32) -> Message {
+        let channel = &self.channels[&item.place.channel];
+        let (_, generation) = channel.claims.holder(of, number(channel.time));
+        let generation = generation.saturating_add(1);
+        Message {
             id: item.id.clone(),
             text: CLAIM.into(),
             session: Some(session.clone()),
@@ -618,7 +594,7 @@ impl Book {
             reply_to: None,
             hops: 0,
             content: Content::Claim(Claim { of: of.clone(), generation, seconds }),
-        })
+        }
     }
 
     /// Before a message of a session, who it is, for those who do not know it yet.
@@ -632,6 +608,8 @@ impl Book {
     ) -> Option<Leaves> {
         let place = &item.place;
         let session = message.session.as_ref()?;
+        // The agent may have said its role after all that its project read.
+        let reading = self.reading(session);
         let Speaker { role, harness, model, said, .. } = self.speakers.get(session)?;
         let before = said.get(&place.channel).cloned();
         let whole = Introduction {
@@ -654,8 +632,6 @@ impl Book {
         let Ok(limits) = self.rules(given).limits(&place.channel, &place.folder) else {
             return Some(Leaves::Stays);
         };
-        // The agent may have said its role after all that its project read.
-        let reading = self.reading(session);
         let look = self.look(n, item, false, &limits, noted, given);
         let look = Look { sources: self.sources(reading), ..look };
         let may = |who: &Introduction| self.judge(&look, &says(who), None);
@@ -804,13 +780,22 @@ impl Book {
         let item = self.items.remove(&n);
         match &message.content {
             Content::Claim(claim) => {
-                let known = &self.channels[log].known;
+                let Channel { known, claims, time, .. } = &self.channels[log];
                 let of = known.iter().find(|(_, known)| known.name == claim.of);
-                if let (Effect::Claimed, Some((of, _))) = (effect, of) {
-                    let had = (log.clone(), *of, claim.generation);
-                    if let Some(speaker) = self.speakers.get_mut(session) {
-                        speaker.had(had);
-                    }
+                let held = claims.held(&claim.of, number(*time)).map(|(_, until)| until);
+                let (Effect::Claimed, Some((of, _)), Some(until)) = (effect, of, held) else {
+                    return;
+                };
+                let of = (*of).try_into().expect("it is one");
+                let at = At { channel: log.clone(), number: of };
+                let generation = claim.generation.try_into().expect("generations start at 1");
+                if let Some(speaker) = self.speakers.get_mut(session) {
+                    speaker.had(Had { n, at: at.clone(), generation, until });
+                }
+                // Its call still waits for this answer. When it was given up, the agent heard that
+                // nothing was done: the message waits for it still.
+                if item.is_some() {
+                    self.has(session, &at, given);
                 }
             }
             Content::Note | Content::Question | Content::Action | Content::Receipt(_) => {
@@ -840,8 +825,7 @@ impl Book {
         self.days.retain(|day| now < day.until());
         let used = self.items.values().filter_map(|item| item.reading);
         let out = self.channels.values().flat_map(Channel::introduced);
-        let used: BTreeSet<_> = used.chain(out).chain(self.projects.values().copied()).collect();
-        self.readings.retain(|one, _| used.contains(one));
+        self.projects.tidy(used.chain(out));
         for channel in self.channels.values_mut() {
             channel.wrote.retain(|_, at| now.saturating_sub(*at) < HOUR);
         }

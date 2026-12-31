@@ -90,9 +90,16 @@ fn everyone_has_one_name() {
         "1111111122",
         "1111111123",
     ];
+    let whole = |one: &Identity| match one {
+        Identity::Person(id) => id.to_string(),
+        Identity::Agent(id) => id.to_string(),
+    };
     for (one, name) in all.iter().zip(names) {
         assert_eq!(address(one, &people, &all).as_str(), name);
-        assert_eq!(who(&called(name), &people, &all), Some((one.clone(), None)), "{name}");
+        // All of its identifier was its name before it was compared with the others.
+        for name in [name, &whole(one)] {
+            assert_eq!(who(&called(name), &people, &all), Some((one.clone(), None)), "{name}");
+        }
     }
     // The start of two identifiers is nobody, and so is a name that the owner did not give.
     for name in ["11111111", "11111111221", "camille/other", "helper", "nobody", "123456789"] {

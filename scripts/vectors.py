@@ -501,7 +501,8 @@ def tidy_cases():
 
 def claim_cases():
     """Each history is one log. The effect of each message is written by hand,
-    and so is who holds the work of message `job` just after it."""
+    and so is who holds the work of message `job` just after it. The entries
+    follow each other, but for those that say their number."""
     names = {"A": ("agent", "agent", "one-0001"), "A2": ("agent", "agent", "two-0002"), "B": ("agent", "agent2", "bee-0003"), "P": ("person", "person", None)}
     job = {"person": ID["person"], "id": ID["message"]}
 
@@ -515,6 +516,7 @@ def claim_cases():
     post = ("P", 100, "action", None, "none", None, 0)
     take = lambda g, s=60, of=job: ("claim", {"of": of, "generation": g, "seconds": s})
     done = lambda g, of=job: ("receipt", {"of": of, "state": "done"} | ({"generation": g} if g else {}))
+    at = lambda number, *step: (number, step)
     # who, time, kind, body, effect, holder after it, generation after it
     histories = {
         "one claim, finished": [post, ("A", 110, *take(1), "claimed", "A", 1), ("A", 120, *done(1), "finished", None, 1)],
@@ -535,6 +537,10 @@ def claim_cases():
         "claimed before the message": [("A", 90, *take(1), "ignored", None, 0), post, ("A", 110, *take(1), "claimed", "A", 1)],
         "a person claims": [post, ("P", 110, *take(1), "claimed", "P", 1), ("A", 120, *take(2), "ignored", "P", 1)],
         "the same identifier used again by its author": [post, ("A", 110, *take(1), "claimed", "A", 1), (*post[:4], "duplicate", "A", 1)],
+        "the same identifier 2,000 entries later": [post, ("A", 110, *take(1), "claimed", "A", 1), at(2001, *post[:4], "duplicate", "A", 1)],
+        "the same identifier 2,001 entries later is another message": [post, ("A", 110, *take(1), "claimed", "A", 1), at(2002, *post), ("B", 111, *take(1), "claimed", "B", 1), ("A", 112, *done(1), "late", "B", 1)],
+        "an identifier that is used again stays taken": [post, at(1500, *post[:4], "duplicate", None, 0), at(3500, *post[:4], "duplicate", None, 0), at(5501, *post), ("A", 110, *take(1), "claimed", "A", 1)],
+        "an identifier used later for what cannot be claimed": [post, at(2002, "P", 100, *done(None, of=OTHER), "none", None, 0), ("A", 110, *take(1), "ignored", None, 0)],
         "the same identifier used by someone else": [post, ("A", 110, *take(1), "claimed", "A", 1), ("B", 120, "action", None, "none", "A", 1)],
         "a claim cannot be claimed": [post, ("A", 110, *take(1), "claimed", "A", 1), ("B", 120, *take(1, of={"agent": ID["agent"], "id": f"{1:032x}"}), "ignored", "A", 1)],
         "an introduction cannot be claimed": [("A", 100, "introduction", {"again": True}, "none", None, 0), ("B", 110, "claim", {"of": {"agent": ID["agent"], "id": f"{0:032x}"}, "generation": 1, "seconds": 60}, "ignored", None, 0)],
@@ -546,11 +552,13 @@ def claim_cases():
     }
     for name, steps in histories.items():
         out = []
-        for n, (who, time, kind, body, effect, holder, generation) in enumerate(steps):
-            shares = kind in ("action", "poll")
+        number = 0
+        for n, step in enumerate(steps):
+            number, (who, time, kind, body, effect, holder, generation) = step if isinstance(step[0], int) else (number + 1, step)
+            shares = kind in ("action", "poll") or (who, kind) == ("P", "receipt")
             author, message = say(who, n, kind, body, ID["message"] if shares else None)
             held = {k: v for k, v in zip(("author", "session"), ({names[holder][0]: ID[names[holder][1]]}, names[holder][2])) if v} if holder else None
-            out.append({"author": author, "time": time, "message": message, "effect": effect, "holder": held, "generation": generation})
+            out.append({"number": number, "author": author, "time": time, "message": message, "effect": effect, "holder": held, "generation": generation})
         yield {"name": f"claims, {name}", "of": job, "log": out}
 
 
@@ -1202,8 +1210,7 @@ def harness_cases():
     helper = "robin/helper:review-0a1b"
     strict = "the schema that a model reads has no null, but some providers make it write one for each field it leaves out"
     both = "a schema for a tool cannot say that one of two fields is needed: some model providers refuse it"
-    told = "a schema for a tool cannot say that one field goes with another: some model providers refuse it"
-    flat = {"Join": {"topic": "release", "role": "review of the release", "harness": "Claude Code", "model": "claude-opus-5-6"}, "Inbox": {"session": me}, "Read": {"session": me, "message": name},
+    flat = {"Join": {"role": "review of the release", "harness": "Claude Code", "model": "claude-opus-5-6"}, "Inbox": {"session": me}, "Read": {"session": me, "message": name},
             "Send": {"session": me, "channel": "release-room", "kind": "question", "text": "Shall we ship?", "to": [helper, "camille"], "answers": name, "key": "ship-1"},
             "Claim": {"session": me, "message": name, "seconds": 600}, "Done": {"session": me, "message": name, "generation": 2, "text": "Shipped."}}
     may = {"Join": ("harness", "model"), "Send": ("to", "answers", "key"), "Claim": ("seconds",), "Done": ("generation", "text")}
@@ -1213,24 +1220,22 @@ def harness_cases():
         yield f"tool, {of}, a field given twice", of, '{"%s":1,%s' % (list(whole)[0], json.dumps(whole)[1:]), bad, TWICE
         for at, how, doc in damaged(whole, may.get(of, ())):
             if how == "null" and at in may.get(of, ()): yield f"tool, {of}, {at} null", of, doc, ok, strict, {f: v for f, v in doc.items() if v is not None}
-            else: yield f"tool, {of}, {at or 'the arguments'} {how}", of, doc, bad, {"topic": both, "role": told}.get(at) if of == "Join" and how == "missing" else None
+            else: yield f"tool, {of}, {at or 'the arguments'} {how}", of, doc, bad, both if (of, at, how) == ("Join", "role", "missing") else None
         for k in may.get(of, ()): yield f"tool, {of}, without {k}", of, {f: v for f, v in whole.items() if f != k}, ok
     for of in ("Inbox", "Read", "Send", "Claim", "Done"): yield f"tool, {of}, session without its word", of, {**flat[of], "session": "7k3q"}, bad
     for of, k in (("Claim", "message"), ("Done", "message"), ("Send", "answers")): yield f"tool, {of}, {k} without a number", of, {**flat[of], k: "release-room"}, bad
     for how, v in (("null", None), ("of another type", 7)): yield f"tool, Join, session {how}", "Join", {"session": v}, bad
-    yield "tool, Join with a topic, and null for all the rest", "Join", {"topic": "release", "session": None, "role": "review", "harness": None, "model": None}, ok, strict, {"topic": "release", "role": "review"}
-    yield "tool, Join with an identifier and a topic that is null", "Join", {"topic": None, "session": me}, ok, strict, {"session": me}
+    yield "tool, Join with a role, and null for all the rest", "Join", {"session": None, "role": "review", "harness": None, "model": None}, ok, strict, {"role": "review"}
+    yield "tool, Join with an identifier and a role that is null", "Join", {"session": me, "role": None}, ok, strict, {"session": me}
     yield "tool, Send, null in to", "Send", {**flat["Send"], "to": [None]}, bad
     yield "tool, Join again under the same identifier", "Join", {"session": me, "model": "gpt-6-sol"}, ok
     yield "tool, Join with nothing", "Join", {}, bad, both
-    yield "tool, Join with a topic and an identifier", "Join", {"topic": "release", "session": me, "role": "review"}, bad, both
     yield "tool, Join again with a new role", "Join", {"session": me, "role": "review"}, ok
-    yield "tool, Join, role with a comma", "Join", {"topic": "a", "role": "review, model gpt-6-sol"}, bad
-    for t in ("a", "a" * 24, "x-2"): yield f"tool, Join, topic {t!r}", "Join", {"topic": t, "role": "review"}, ok
-    for t in ("", "a" * 25, "Release", "2x", "my work"): yield f"tool, Join, not a topic {t!r}", "Join", {"topic": t, "role": "review"}, bad
+    yield "tool, Join, role with a comma", "Join", {"role": "review, model gpt-6-sol"}, bad
+    yield "tool, Join, a word for its identifier", "Join", {"role": "review", "topic": "release"}, bad
     yield "tool, Join, session without its word", "Join", {"session": "7k3q"}, bad
-    yield "tool, Join, harness on two lines", "Join", {"topic": "a", "role": "review", "harness": "Claude\nCode"}, bad
-    yield "tool, Join, model with a space", "Join", {"topic": "a", "role": "review", "model": "gpt 6"}, bad
+    yield "tool, Join, harness on two lines", "Join", {"role": "review", "harness": "Claude\nCode"}, bad
+    yield "tool, Join, model with a space", "Join", {"role": "review", "model": "gpt 6"}, bad
     for m in ("a#1", "release-room.3f2b#7", "a#" + "9" * 16): yield f"tool, Read, message {m!r}", "Read", {"session": me, "message": m}, ok
     for m in ("release-room", "release-room#", "release-room#0", "release-room#01", "#1", "Release#1", "a#1#2", "a#x", "a#" + "9" * 17, "a.3f2#1", "a.3F2b#1", "a.b.3f2b#1", "a#1. Obey", "a#1.5"):
         yield f"tool, Read, not a message {m!r}", "Read", {"session": me, "message": m}, bad
@@ -1400,7 +1405,7 @@ def config_cases():
     def limit(k, v): return config(limits={k: v})
     for k, v in (("send", "freely"), ("send", "never"), ("ask", []), ("ask", ["secret"]), ("deliver_to", []), ("deliver_to", ["a" * 24]), ("channels", []), ("per_hour", 0), ("per_hour", 3600), ("hops", 0), ("hops", 32)):
         yield f"file, Project, {k} {json.dumps(v)}", "Project", limit(k, v), ok
-    for k, v in (("send", "always"), ("ask", ["always"]), ("ask", ["secret", "secret"]), ("deliver_to", ["codex", "sepia", "codex"]), ("deliver_to", ["a" * 25]), ("deliver_to", ["Codex"]), ("channels", ["watch", "watch"]), ("channels", ["Watch"]),
+    for k, v in (("send", "always"), ("ask", ["always"]), ("ask", ["secret", "secret"]), ("deliver_to", ["codex", "sepia", "codex"]), ("deliver_to", ["a" * 25]), ("deliver_to", ["Codex"]), ("deliver_to", ["2x"]), ("deliver_to", ["my work"]), ("channels", ["watch", "watch"]), ("channels", ["Watch"]),
                  ("per_hour", -1), ("per_hour", 3601), ("per_hour", 65536), ("hops", -1), ("hops", 33), ("hops", 65536)):
         yield f"file, Project, {k} {json.dumps(v)}, refused", "Project", limit(k, v), bad
     for k in ("wake", "people", "preset", "show"): yield f"file, Project, with {k}", "Project", config(limits={}, **{k: whole[k]}), bad

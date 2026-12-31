@@ -22,7 +22,7 @@ use crate::secrets;
 const HOUR: u64 = 3600;
 const DAY: u64 = 86_400;
 
-/// Most channels that [`Sources`] remembers. A draft can name them all.
+/// Most channels that [`Sources`] tells apart. A draft can name them all.
 pub const CHANNELS: usize = message::SOURCES;
 
 /// Most people that [`Sources`] remembers for one channel. The others count as
@@ -46,42 +46,51 @@ struct Source {
     people: BTreeSet<PersonId>,
 }
 
-/// [`Sources`] holds [`CHANNELS`] channels already, so a message of another one
-/// cannot be given to the agent.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Full;
-
-impl std::fmt::Display for Full {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "this project has already read from {CHANNELS} channels")
-    }
-}
-
-impl std::error::Error for Full {}
-
 impl Sources {
     /// One message is given to the agent. `had` is the group that it was encrypted
     /// for, and `class` the stricter of the classes that the channel had then and has
     /// now. Tells whether this call changed something to save, in the transaction that marks
     /// the message as read. A `reclassify` just before may have changed something too.
-    pub fn read(&mut self, channel: &LogId, class: Class, had: &[Owner]) -> Result<bool, Full> {
+    pub fn read(&mut self, channel: &LogId, class: Class, had: &[Owner]) -> bool {
         let had = people(had);
         if let Some(source) = self.0.get_mut(channel) {
             let before = source.people.len();
             source.people.retain(|person| had.contains(person));
             let fewer = source.people.len() < before;
-            return Ok(self.reclassify(channel, class) || fewer);
+            return self.reclassify(channel, class) || fewer;
         }
         // The whole organisation can read it, and a channel never leaves this class.
         if class == Class::Public {
-            return Ok(false);
+            return false;
         }
-        if self.0.len() >= CHANNELS {
-            return Err(Full);
-        }
+        let before = self.clone();
         let people = had.into_iter().take(PEOPLE).collect();
         self.0.insert(channel.clone(), Source { restricted: class == Class::Restricted, people });
-        Ok(true)
+        self.fold();
+        *self != before
+    }
+
+    /// All that was read here and there: one agent speaks for both.
+    pub fn with(mut self, other: &Self) -> Self {
+        for (channel, there) in &other.0 {
+            let source = self.0.entry(channel.clone()).or_insert_with(|| there.clone());
+            source.restricted |= there.restricted;
+            source.people.retain(|person| there.people.contains(person));
+        }
+        self.fold();
+        self
+    }
+
+    /// Past [`CHANNELS`], the last ones count with the first one: `restricted`, and read by those
+    /// alone who had access to each. The owner is asked more often, and never less.
+    fn fold(&mut self) {
+        while self.0.len() > CHANNELS {
+            let (_, last) = self.0.pop_last().expect("there are some");
+            let mut first = self.0.first_entry().expect("there are others");
+            let first = first.get_mut();
+            first.restricted = true;
+            first.people.retain(|person| last.people.contains(person));
+        }
     }
 
     /// The policy of a channel changed. What was read there follows the strictest

@@ -70,6 +70,15 @@ fn id(s: &str) -> bool {
     hex(s, 32)
 }
 
+/// What someone types, or what an adapter calls its program.
+const WORD: &str = "1 to 24 lower-case letters, digits or `-`, starting with a letter";
+
+fn word(s: &str) -> bool {
+    (1..=24).contains(&s.len())
+        && s.as_bytes()[0].is_ascii_lowercase()
+        && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
 text!(
     /// One log of the relay. Drawn at random and never given again.
     LogId,
@@ -161,15 +170,15 @@ text!(
 text!(
     /// The name an owner gives to someone, for their own agents only.
     Nickname,
-    "1 to 24 lower-case letters, digits or `-`, starting with a letter",
-    |s| Topic::try_from(s).is_ok()
+    WORD,
+    word
 );
 text!(
     /// A program that runs agents, as its adapter calls itself: `claude-code`. The
     /// agent does not choose it.
     Program,
-    "1 to 24 lower-case letters, digits or `-`, starting with a letter",
-    |s| Topic::try_from(s).is_ok()
+    WORD,
+    word
 );
 text!(
     /// A folder of the owner's machine, and all that is under it.
@@ -182,14 +191,6 @@ text!(
             .strip_prefix('/')
             .is_some_and(|path| path.split('/').all(|part| !matches!(part, "" | "." | "..")))
 );
-text!(
-    /// The word that starts the identifier of a session.
-    Topic,
-    "1 to 24 lower-case letters, digits or `-`, starting with a letter",
-    |s| (1..=24).contains(&s.len())
-        && s.as_bytes()[0].is_ascii_lowercase()
-        && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-);
 text!(AgentId, ID, id);
 text!(
     /// An account of the server that hosts the relay. Agora gives it no
@@ -200,7 +201,8 @@ text!(
         && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 );
 text!(
-    /// One session of an agent: a short public word, then 4 random characters.
+    /// One session of an agent: a word, then 4 random characters. The client that opens it
+    /// gives both, and the agent chooses neither.
     Session,
     "a word of 1 to 24 characters, `-`, then 4 lower-case letters or digits",
     |s| s.is_ascii()
