@@ -245,9 +245,17 @@ fn a_damaged_key_on_paper_is_seen() {
         paper("\u{2212}"),
         paper("\u{202f}"),
         paper(" \u{2013}  "),
+        code.replacen('E', "?", 5),
     ] {
         let within = format!("Mon code est refusé : {shown}");
         assert_eq!(find(&within), Some("paper_code"), "{shown}");
+    }
+    // One dash is missing, wherever it is, and one sign that nobody can read.
+    for (place, _) in code.match_indices('-') {
+        let joined = format!("{}{}", &code[..place], &code[place + 1..]);
+        assert_eq!(find(&joined), Some("paper_code"), "{joined}");
+        let stained = format!("{}?{}", &code[..=place], &code[place + 2..]);
+        assert_eq!(find(&stained), Some("paper_code"), "{stained}");
     }
 }
 
@@ -317,6 +325,9 @@ fn honest_text_is_left_alone() {
         format!("md5 {} sha256 {} sha384 {}", hex(32), hex(64), hex(96)),
         format!("sha256 {} of the key", groups(&hex(64), " ")),
         "this that with from have been were they will your when what some 2026 time".into(),
+        "iphone16 iphone15 galaxy24 galaxy23 pixel9pro pixel8pro pixel7pro oneplus12 redmi13c"
+            .into(),
+        "h264 pour les gens qui sont sans rien, puis av1".into(),
         "8h30 9h15 10h00 11h45 12h30 14h00 15h15 16h30 17h45 18h00 19h30 20h15".into(),
         "A101 A102 A103 B201 B202 B203 C301 C302 D401 D402 E501 E502".into(),
         "q4_k q8_0 iq4 4bit 8bit 16bit gpt4 gpt5 r1 k2 o3 v3.1 v3.2 v4".into(),
@@ -337,6 +348,18 @@ fn honest_text_is_left_alone() {
 }
 
 /// The pages of this repository talk about keys, digests and signatures all along.
+#[test]
+fn the_plan_of_a_day_is_left_alone() {
+    for text in [
+        "Demain : 9h30 point, 10h15 pause, 10h30 atelier, 12h00 repas, 14h00 bilan.",
+        "9am standup, 10am sync, 11am demo, 12pm lunch, 2pm retro",
+        "8h30 maths A101, 9h45 anglais B204, 11h00 sport C301, 14h00 droit D402",
+        "mp3, m4a, ac3, h264, h265, matroska, vp8, vp9, av1",
+    ] {
+        assert_eq!(find(text), None, "{text}");
+    }
+}
+
 #[test]
 fn the_documentation_is_left_alone() {
     let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs");
