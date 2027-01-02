@@ -30,6 +30,32 @@ The check has 24 bits: one wrong code in 16 million passes. The line it signs th
 
 **What you have to do**: show a code once, clear it, and have it typed or pasted again whole before anything is sent. **Compare it with the one you showed**: an older sheet is a good code too. Or make the deposit with the code that was typed again. Erase the text that the person typed. What this crate returns erases itself when dropped.
 
+## Local profiles
+
+The host gives each profile a permanent local handle and binds it to the organisation
+fingerprint verified with a person. Keep track of the current directory log and the
+verified mark of each device there. A relay address can change, a host account can
+return with another membership, and two [organisation keys](directory.md#the-first-line)
+can share a directory log. None of those names alone establishes continuity.
+
+Keep the setup, vault, transport and stores separate by profile and device. Look up a
+mark by profile, fingerprint, directory log and device. Resolve channel labels within
+the profile and keep the result with each draft. On a switch, show the old drafts as
+held and reserve their labels. Never transfer approvals or pending work to the new
+profile. The host still remembers what this process read across profiles.
+
+**When adding an index to an existing installation**, stop the old writer. Under the
+[store lock](client.md#what-is-stored), check the trusted setup, mark, device, channel
+log, group fingerprint and current admission against the existing records. Ask the
+owner to verify any missing trust. If the binding cannot be established, leave the
+store untouched and block sending. Never fill gaps from a relay answer alone.
+
+Register the binding and labels atomically in a separate local index. Keep the existing
+store, positions and outbox in place. After interruption, check again if registration
+was incomplete, otherwise reopen only the recorded binding. A rollback must keep one
+writer and all holds or stay paused. These are host responsibilities. The profile
+handle adds no field to `setup.json` or to a request.
+
 ## `setup.json`
 
 One file for each device, beside its vault. A program reads it first, since the name of the vault holds the device.
@@ -47,7 +73,7 @@ One file for each device, beside its vault. A program reads it first, since the 
 
 - **It holds no secret.** Whoever can change it can send the device to another organisation, so the file is 0600 in a folder that is 0700. Both belong to the account that runs the program. Anything else is refused, to read and to write, and so is a link.
 - **Every field is there, and no other.** The error names the one that is missing, wrong or unknown. The JSON follows [the rules for every body](relay.md#rules-for-every-body).
-- **Read before you write.** `write` refuses to replace the settings of another device (`Taken`), since nothing else names its vault, and a file that it cannot read. To start an arrival again, first move the whole folder of the old device aside: `setup.json`, the vault, the mark and the presentation.
+- **Read before you write.** `write` refuses to replace an unreadable file or the settings of another device or organisation (`Taken`), even when the device identifier is identical. To start again, first move the whole folder of the old device aside, including `setup.json`, the vault, the mark and the presentation.
 - **A new file replaces the old one whole**: written as `setup.next`, synced, then renamed. Nothing reads `setup.next`, and the next writing removes it.
 - **One program writes at a time**: the one that holds the vault.
 
@@ -70,7 +96,7 @@ One file for each device, beside its vault. A program reads it first, since the 
 
 ### After a restore
 
-The directory has another log, and [its lines are posted again](directory.md#after-a-restore). The deposits are gone with the old relay: a newcomer who is not in makes a new `Presentation` and sends the new line.
+The directory has another log under the same organisation key, and [its lines are posted again](directory.md#after-a-restore). A [different key](directory.md#when-the-organisations-key-is-lost-or-stolen) requires a newly verified profile. The deposits are gone with the old relay: a newcomer who is not in makes a new `Presentation` and sends the new line.
 
 **Every device but the one in charge** compares the new log with a person, writes it as `directory` in `setup.json`, and goes on with `Mark::moved`. That mark keeps the lines that this device knew, and the relay has to show them all. Until the checkpoint, the marks that `follow` and `post` give still remember the lines of before: a restore that fails leaves nothing in them.
 

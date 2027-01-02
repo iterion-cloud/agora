@@ -311,6 +311,7 @@ func runSuite(t *testing.T, s Store, again func(*testing.T) Store) {
 		"close":              testClose,
 		"close at once":      testCloseAtOnce,
 		"create":             testCreate,
+		"lost replies":       testLostReplies,
 		"list":               testList,
 		"pages":              testPages,
 		"access":             testAccess,
@@ -324,8 +325,11 @@ func runSuite(t *testing.T, s Store, again func(*testing.T) Store) {
 		"directory ceiling":  testDirectoryCeiling,
 		"emptied":            testEmptied,
 		"volume":             testVolume,
+		"shared volume":      testSharedVolume,
 		"counted":            testCounted,
 		"wait":               testWait,
+		"wait sets":          testWaitSets,
+		"missing heads":      testMissingHeads,
 		"packages":           testPackages,
 		"packages at once":   testPackagesAtOnce,
 		"last resort":        testLastResort,
@@ -635,6 +639,56 @@ func testCreate(b *bench, other Store) {
 	done(b.T, b.grant(b.second, made[0].Log, b.first, RoleShutOut))
 	_, err = b.relay.Create(ctx(b.T), b.first, n)
 	refused(b.T, err, CodeUnknownLog)
+}
+
+// The first server loses both replies after writing. The device retries on
+// the second, even after the log closes and the body of the note is gone.
+func testLostReplies(b *bench, other Store) {
+	c := ctx(b.T)
+	lost := b.over(echo{other, errCrash})
+	create := CreateLog{Request: id(), Audience: AudienceMembers}
+	if _, err := lost.Create(c, b.first, create); !errors.Is(err, errCrash) {
+		b.Fatalf("a lost creation reply gave %v", err)
+	}
+	before, err := b.relay.List(c, b.admin, "all=true")
+	same(b.T, "logs before the retry", len(must(b.T, before, err).Logs), 1)
+	made, err := b.relay.Create(c, b.first, create)
+	same(b.T, "the creation retry", must(b.T, made, err), before.Logs[0])
+	log := made.Log
+	note := an(KindNote, 0)
+	read := func() (Append, error) { return note, nil }
+	when := uint64(lost.clock())
+	if _, err := lost.Append(c, b.first, log, read); !errors.Is(err, errCrash) {
+		b.Fatalf("a lost append reply gave %v", err)
+	}
+	b.weighs("both writes", 2*rowBytes+int64(len(note.Payload)))
+	b.later(time.Hour)
+	done(b.T, b.relay.Close(c, b.first, log))
+	again := b.added(b.first, log, note)
+	if again.Number != 1 || again.Time == nil || *again.Time != when {
+		b.Fatal("the retry after closing lost the original number or time")
+	}
+
+	b.later(45 * 24 * time.Hour)
+	b.sweep()
+	next := b.over(other)
+	got, err := next.Append(c, b.first, log, read)
+	same(b.T, "the retry after retention", must(b.T, got, err), Appended{Number: 1})
+	same(b.T, "what remains", b.whole(b.first, log), []EntryView{{Number: 1, Emptied: true}})
+	b.weighs("retention and another retry", 3*rowBytes)
+	closed := LogView{Log: log, Audience: AudienceMembers, Last: 1, Closed: true}
+	view, err := next.Create(c, b.first, create)
+	same(b.T, "the original log now", must(b.T, view, err), closed)
+
+	done(b.T, b.relay.Remove(c, b.admin, log, b.first.Account))
+	_, err = next.Create(c, b.first, create)
+	refused(b.T, err, CodeUnknownLog)
+	_, err = next.Create(c, b.first, CreateLog{Request: create.Request, Audience: AudienceOrganisation})
+	refused(b.T, err, CodeUnknownLog)
+	_, err = next.Append(c, b.first, log, read)
+	refused(b.T, err, CodeUnknownLog)
+	all, err := b.relay.List(c, b.admin, "all=true")
+	same(b.T, "the only log", must(b.T, all, err).Logs, []LogView{closed})
 }
 
 func testList(b *bench, s Store) {
@@ -1237,6 +1291,32 @@ func testVolume(b *bench, _ Store) {
 	same(b.T, "the volume of what stays", b.volume(""), 3*rowBytes)
 }
 
+// The same device and request in two logs use two places in one budget.
+func testSharedVolume(b *bench, other Store) {
+	c := ctx(b.T)
+	one, two := b.log(b.first, AudienceMembers), b.log(b.first, AudienceMembers)
+	second := b.over(other)
+	note := an(KindNote, 0)
+	read := func() (Append, error) { return note, nil }
+	size := rowBytes + int64(len(note.Payload))
+	limit := 2*rowBytes + size
+	b.relay.limits.OrganisationBytes = limit
+	second.limits.OrganisationBytes = limit
+	b.added(b.first, one, note)
+	_, err := second.Append(c, b.first, two, read)
+	same(b.T, "the shared ceiling", refused(b.T, err, CodeVolumeExceeded).Setting, SettingOrganisationBytes)
+	same(b.T, "the full budget left the second log empty", b.page(b.first, two, 0).Last, uint64(0))
+	retry, err := second.Append(c, b.first, one, read)
+	same(b.T, "a retry at the ceiling", must(b.T, retry, err).Number, uint64(1))
+	b.weighs("a refusal and a retry", limit)
+
+	second.limits.OrganisationBytes += size
+	added, err := second.Append(c, b.first, two, read)
+	same(b.T, "the second log's own number", must(b.T, added, err).Number, uint64(1))
+	same(b.T, "the second log now", b.page(b.first, two, 0).Last, uint64(1))
+	b.weighs("one entry in each log", limit+size)
+}
+
 // echo is a store that says something else than what its writes did: that
 // another server made the same write first, or that the answer was lost.
 type echo struct {
@@ -1373,6 +1453,73 @@ func testWait(b *bench, other Store) {
 	ready, err = b.relay.Wait(ctx(b.T), b.first, Wait{map[string]uint64{log: 0}}, never)
 	same(b.T, "a wait once the others ended", must(b.T, ready, err).Logs, map[string]uint64{log: 2})
 	same(b.T, "the waits still counted", len(b.relay.waiting), 0)
+}
+
+// One wait can fill every slot it has for logs and the device's only slot
+// for a wait. Another log can still be read and watched in turn.
+func testWaitSets(b *bench, other Store) {
+	after := make(map[string]uint64)
+	for range 256 {
+		after[b.log(b.first, AudienceMembers)] = 0
+	}
+	outside := b.log(b.first, AudienceMembers)
+	c := ctx(b.T)
+	all, err := b.relay.List(c, b.first, "")
+	same(b.T, "the complete list", len(must(b.T, all, err).Logs), 257)
+	removed := slices.Sorted(maps.Keys(after))[0]
+	one := Wait{After: map[string]uint64{outside: 0}}
+	// Act between reading the heads and checking access on the waiting server.
+	m := &moment{Store: other, left: 2}
+	waiting := b.over(m)
+	waiting.limits.WaitsPerDevice = 1
+	b.relay.limits.WaitsPerDevice = 1
+	m.act = func() {
+		b.added(b.first, outside, an(KindNote, 0))
+		_, err := waiting.Wait(c, b.first, one, nil)
+		same(b.T, "a second wait", refused(b.T, err, CodeRateExceeded).Setting, SettingWaitsPerDevice)
+		page, err := waiting.Read(c, b.first, outside, "")
+		same(b.T, "a read during the wait", must(b.T, page, err).Last, uint64(1))
+		ready, err := b.relay.Wait(c, b.first, one, nil)
+		same(b.T, "the other server's own limit", must(b.T, ready, err).Logs, map[string]uint64{outside: 1})
+		done(b.T, b.relay.Remove(c, b.admin, removed, b.first.Account))
+	}
+	ready, err := waiting.Wait(c, b.first, Wait{After: after}, nil)
+	same(b.T, "the first set", must(b.T, ready, err), Ready{Logs: map[string]uint64{}, Unavailable: []string{removed}})
+	ready, err = waiting.Wait(c, b.first, one, nil)
+	same(b.T, "the next set", must(b.T, ready, err), Ready{Logs: map[string]uint64{outside: 1}, Unavailable: []string{}})
+}
+
+type missingHead struct {
+	Store
+	log string
+}
+
+func (s missingHead) Heads(c context.Context, ids []string) (map[string]Head, error) {
+	heads, err := s.Store.Heads(c, ids)
+	if err == nil && slices.Contains(ids, s.log) {
+		delete(heads, s.log)
+		err = errCrash
+	}
+	return heads, err
+}
+
+func testMissingHeads(b *bench, other Store) {
+	c := ctx(b.T)
+	one, two := b.log(b.first, AudienceMembers), b.log(b.first, AudienceMembers)
+	for _, log := range []string{one, two} {
+		b.added(b.first, log, an(KindNote, 0))
+	}
+	r := b.over(missingHead{other, two})
+	list, err := r.List(c, b.first, "")
+	if !errors.Is(err, errCrash) || len(list.Logs) != 0 {
+		b.Fatal("the list did not fail as a whole")
+	}
+	ready, err := r.Wait(c, b.first, Wait{After: map[string]uint64{one: 0, two: 1}}, nil)
+	if !errors.Is(err, errCrash) || len(ready.Logs)+len(ready.Unavailable) != 0 {
+		b.Fatal("the wait did not fail as a whole")
+	}
+	ready, err = r.Wait(c, b.first, Wait{After: map[string]uint64{one: 0}}, nil)
+	same(b.T, "the independent wait", must(b.T, ready, err).Logs, map[string]uint64{one: 1})
 }
 
 func testPackages(b *bench, _ Store) {

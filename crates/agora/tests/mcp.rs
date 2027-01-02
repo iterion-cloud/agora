@@ -469,3 +469,16 @@ fn a_mistake_on_the_command_line_is_told() {
         assert_eq!(program.rest(), [""; 0], "{args:?}");
     }
 }
+
+#[test]
+fn an_uncertain_claim_interrupts_only_that_call() {
+    let home = Home::new();
+    let _daemon = home.serve();
+    let mut mcp = mcp(&home);
+    let result = mcp.call("agora_claim", r#"{"session":"release-7k3q","message":"uncertain#1"}"#);
+    assert_eq!(result["isError"], true);
+    assert_eq!(result.get("structuredContent"), None);
+    assert!(text(&result).contains("stopped before it answered"), "{result}");
+    assert!(!text(&result).contains("nothing was done"));
+    assert_eq!(mcp.call("agora_claim", READ)["structuredContent"]["generation"], 1);
+}

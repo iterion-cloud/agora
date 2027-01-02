@@ -245,6 +245,9 @@ impl Service for Fake {
 
     fn claim(&self, caller: &Caller, claim: Claim) -> Result<Claimed, Fault> {
         self.saw(caller, &claim);
+        if claim.message.as_str() == "uncertain#1" {
+            return Err(Fault::Interrupted);
+        }
         Ok(of(json!({"generation": 1, "until": 1_798_300_800_u64})))
     }
 

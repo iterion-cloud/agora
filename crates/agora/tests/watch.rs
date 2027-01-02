@@ -352,12 +352,21 @@ fn it_goes_on_and_ends_when_nobody_hears_its_errors() {
 #[cfg(target_os = "linux")]
 #[test]
 fn its_last_words_do_not_hold_it_back() {
+    use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
+    use std::os::fd::AsFd;
+
     let home = Home::new();
     let daemon = home.listen();
-    let (mut reader, writer) = pipe().unwrap();
-    let mut fill = writer.try_clone().unwrap();
-    let fill = thread::spawn(move || fill.write_all(&[b'x'; 65536]).unwrap());
-    until("a full pipe", || fill.is_finished());
+    let (mut reader, mut writer) = pipe().unwrap();
+    // Linux may give a busy user a smaller pipe. Fill it one PIPE_BUF
+    // at a time, before starting the only other writer.
+    loop {
+        let mut room = [PollFd::new(writer.as_fd(), PollFlags::POLLOUT)];
+        if poll(&mut room, PollTimeout::ZERO).unwrap() == 0 {
+            break;
+        }
+        writer.write_all(&[b'x'; 4096]).unwrap();
+    }
     reader.read_exact(&mut [0; 4096]).unwrap();
     let mut command = home.agora(&["watch"]);
     command.stdout(fs::File::create(home.path().join("lines")).unwrap()).stderr(writer);

@@ -7,7 +7,7 @@ use agora_contract::{
     ids::{DeviceId, EntryNumber, LogId, Number, RequestId},
     relay::{
         Append, Appended, BadPage, Chain, Code, Cursor, Entry, FORMAT, Kind, Page, Position,
-        Progress, Refusal, Relay, Slot, Versions,
+        Progress, Ready, Refusal, Relay, Slot, Versions,
     },
 };
 use agora_core::{
@@ -20,11 +20,17 @@ use invite::Invitations;
 use openmls_memory_storage::MemoryStorage;
 use openmls_traits::{OpenMlsProvider, crypto::OpenMlsCrypto, types::HashType};
 use serde::{Deserialize, Serialize};
+use std::time::{Duration, Instant};
 use std::{collections::VecDeque, path::Path};
-use store::Store;
+pub use store::Store;
 mod arrivals;
+pub mod daemon;
+mod dispatch;
+pub use dispatch::Dispatch;
 mod enter;
 mod invite;
+#[cfg(feature = "profiling")]
+pub mod profile;
 mod store;
 pub use arrivals::Arrivals;
 pub use enter::Arrival;
@@ -208,10 +214,17 @@ struct Fetched {
 }
 #[derive(Serialize, Deserialize)]
 struct State {
-    group: SavedGroup,
-    storage: Storage,
+    // Inline only in the original single-file format or while preparing
+    // a new checkpoint. The manifest on disk has just the reference.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    group: Option<SavedGroup>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    storage: Option<Storage>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reference: Option<store::Reference>,
     /// The last entry that `consume` settled.
     settled: Position,
+    /// Highest number learnt from a page, a wait or the answer to an append.
     seen: Number,
     /// The last change settled. The relay refuses a note that cites less.
     changed: Number,
@@ -224,13 +237,24 @@ struct State {
 }
 impl State {
     fn capture(&mut self, p: &Provider, g: &Group) -> Result<(), Error> {
-        self.storage = p.save()?;
-        self.group = g.save();
+        #[cfg(feature = "profiling")]
+        let _span = profile::start(profile::Stage::Capture);
+        self.storage = Some(p.save()?);
+        self.group = Some(g.save());
         Ok(())
     }
-    fn load(&self, log: &LogId) -> Result<(Provider, Group), Error> {
-        let p = Provider::restore(self.storage.clone())?;
-        let group = Group::restore(&p, log, self.group.clone())?;
+    fn load(&self, store: &Store<State>, log: &LogId) -> Result<(Provider, Group), Error> {
+        let image = match (&self.group, &self.storage, self.reference) {
+            (None, None, Some(reference)) => store.image(reference)?,
+            (Some(group), Some(storage), None) => {
+                store::Image { group: group.clone(), storage: storage.clone() }
+            }
+            _ => return Err(Error::StorageFormat),
+        };
+        #[cfg(feature = "profiling")]
+        let _span = profile::start(profile::Stage::Restore);
+        let p = Provider::restore(image.storage)?;
+        let group = Group::restore(&p, log, image.group)?;
         Ok((p, group))
     }
     fn find(&self, request: &RequestId) -> Result<usize, Error> {
@@ -321,6 +345,10 @@ pub struct Client {
     /// this device wrote after an old copy, before that copy writes over it, and whether
     /// it has that request.
     until: Option<Number>,
+    /// Settle through the last wait even for requests already queued. A lower
+    /// answer leaves no trace in the stored maximum, so opening the store also
+    /// requires a fresh page. A batch's own acknowledgements only raise `seen`.
+    before_send: Option<Number>,
 }
 impl Client {
     /// Transfer an established group and its dedicated provider into the store.
@@ -337,7 +365,8 @@ impl Client {
         match Self::first(root, key, &device, &log, position, &provider, &group) {
             Ok(store) => {
                 let until = Some(Number::default());
-                Ok(Self { store, device, log, answer: None, refused: None, until })
+                let before_send = Some(position.number);
+                Ok(Self { store, device, log, answer: None, refused: None, until, before_send })
             }
             Err(error) => Err(Box::new(NotCreated { error, provider, group })),
         }
@@ -358,8 +387,9 @@ impl Client {
         group.check_device(device)?;
         Group::restore(p, log, group.save())?.check_device(device)?;
         let mut state = State {
-            group: group.save(),
-            storage: vec![],
+            group: None,
+            storage: None,
+            reference: None,
             settled: position,
             seen: position.number,
             changed: Number::default(),
@@ -369,7 +399,7 @@ impl Client {
             invitations: Invitations::default(),
         };
         state.capture(p, group)?;
-        store.commit(&state)?;
+        store.save(&mut state)?;
         Ok(store)
     }
     fn lock(
@@ -386,18 +416,73 @@ impl Client {
     }
     pub fn open(root: &Path, key: [u8; 32], device: DeviceId, log: LogId) -> Result<Self, Error> {
         let store = Self::lock(root, key, &device, &log)?;
-        store.read()?.load(&log)?;
-        Ok(Self { store, device, log, answer: None, refused: None, until: None })
+        let state = store.read()?;
+        state.load(&store, &log)?;
+        store.cleanup(state.reference)?;
+        Ok(Self { store, device, log, answer: None, refused: None, until: None, before_send: None })
     }
     /// The last entry that `consume` settled.
     pub fn position(&self) -> Result<Position, Error> {
         Ok(self.store.read()?.settled)
     }
+    /// Remember the head announced for this channel before deciding what may leave.
+    /// Give only waits of this device and profile. The host handles unavailable logs.
+    /// A wait supplies no entries and never advances the settled position.
+    pub fn observe_wait(&mut self, ready: &Ready) -> Result<(), Error> {
+        self.observe_for_batch(ready, 0, Duration::ZERO).map(|_| ())
+    }
+
+    /// As in [Self::observe_wait], with an optional deadline for the first pull.
+    /// A previously caught-up reader may let a short burst grow up to `target`
+    /// entries. The budget starts on entry, including persistence. This call
+    /// never sleeps. Pull immediately on None, local work or urgent events.
+    /// A second announcement cannot extend the window. After opening or
+    /// forgetting, fetch a page first. A wait does not reveal entry kinds, so
+    /// even a change can incur this delay. Use zero for latency-sensitive logs.
+    pub fn observe_for_batch(
+        &mut self,
+        ready: &Ready,
+        target: usize,
+        max_delay: Duration,
+    ) -> Result<Option<Instant>, Error> {
+        let Some(&last) = ready.logs.get(&self.log) else { return Ok(None) };
+        let start = Instant::now();
+        let mut state = self.store.read()?;
+        if last < state.seen {
+            self.before_send = None;
+            return Ok(None);
+        }
+        let can_wait = !max_delay.is_zero()
+            && self.before_send.is_some()
+            && state.seen == state.settled.number
+            && state.inbox.is_empty()
+            && state.outbox.is_empty()
+            && ready.logs.len() == 1
+            && ready.unavailable.is_empty()
+            && last.get() - state.seen.get()
+                < target.min(agora_contract::relay::PAGE_ENTRIES) as u64;
+        // A wait cannot replace the first page after opening, forgetting or a regression.
+        if self.before_send.is_some() {
+            self.before_send = Some(last);
+        }
+        if last > state.seen {
+            state.seen = last;
+            self.store.save(&mut state)?;
+            self.store.check()?;
+            if can_wait {
+                return Ok(start.checked_add(max_delay).filter(|end| *end > Instant::now()));
+            }
+        }
+        Ok(None)
+    }
+    fn may_send(&self, state: &State) -> bool {
+        self.before_send.is_some_and(|n| n <= state.settled.number) && state.is_calm()
+    }
     fn at_the_end(&self, state: &State) -> Result<(), Error> {
         let settled = state.settled.number;
         let read = self.until.is_some_and(|until| until <= settled);
         let fetched = settled.get() + state.inbox.len() as u64;
-        if read && state.is_calm() && state.seen.get() <= fetched {
+        if read && self.may_send(state) && state.seen.get() <= fetched {
             Ok(())
         } else {
             Err(Error::Pending)
@@ -407,12 +492,11 @@ impl Client {
     /// before.
     fn follow(&self, snapshot: Snapshot<'_>) -> Result<(State, Provider, Group), Error> {
         let state = self.store.read()?;
-        let (p, group) = state.load(&self.log)?;
+        let (p, group) = state.load(&self.store, &self.log)?;
         group.check_position(snapshot)?;
         Ok((state, p, group))
     }
-    /// The log must be read to its end before this device writes.
-    fn ready(
+    fn follow_as(
         &self,
         id: &Identity<'_>,
         snapshot: Snapshot<'_>,
@@ -420,7 +504,15 @@ impl Client {
         if id.device != &self.device {
             return Err(Error::WrongDevice);
         }
-        let read = self.follow(snapshot)?;
+        self.follow(snapshot)
+    }
+    /// The log must be read to its end before this device writes.
+    fn ready(
+        &self,
+        id: &Identity<'_>,
+        snapshot: Snapshot<'_>,
+    ) -> Result<(State, Provider, Group), Error> {
+        let read = self.follow_as(id, snapshot)?;
         self.at_the_end(&read.0)?;
         Ok(read)
     }
@@ -437,7 +529,7 @@ impl Client {
         group.go_by(snapshot)?;
         state.outbox.push_back(Outgoing { append, fate: Fate::Waiting });
         state.capture(p, &group)?;
-        self.store.commit(&state)?;
+        self.store.save(&mut state)?;
         Ok(request)
     }
     /// Encrypt a note and keep it until the log shows it. While a note waits that was written
@@ -448,7 +540,38 @@ impl Client {
         snapshot: Snapshot<'_>,
         plaintext: &[u8],
     ) -> Result<RequestId, Error> {
-        let (state, p, mut group) = self.ready(id, snapshot)?;
+        self.try_queue(id, snapshot, plaintext, usize::MAX)?.ok_or(Error::Pending)
+    }
+    /// Like `queue`, with a limit on notes in this channel's outbox. Acknowledged
+    /// notes still count until settled. At capacity (including zero), check
+    /// the directory and return `None` without signing or changing the group.
+    /// The host keeps the text and tries again after draining the outbox.
+    pub fn try_queue(
+        &mut self,
+        id: &Identity<'_>,
+        snapshot: Snapshot<'_>,
+        plaintext: &[u8],
+        capacity: usize,
+    ) -> Result<Option<RequestId>, Error> {
+        self.queue_with(id, snapshot, plaintext, capacity, |_| Ok(()))
+    }
+    fn queue_with(
+        &mut self,
+        id: &Identity<'_>,
+        snapshot: Snapshot<'_>,
+        plaintext: &[u8],
+        capacity: usize,
+        before_commit: impl FnOnce(&RequestId) -> Result<(), Error>,
+    ) -> Result<Option<RequestId>, Error> {
+        #[cfg(feature = "profiling")]
+        let _span = profile::start(profile::Stage::Queue);
+        let (state, p, mut group) = self.follow_as(id, snapshot)?;
+        if state.outbox.len() >= capacity
+            && state.outbox.iter().filter(|out| out.is(Kind::Note)).count() >= capacity
+        {
+            return Ok(None);
+        }
+        self.at_the_end(&state)?;
         // An older text that a change left behind has to be written again before this one.
         if state.outbox.iter().any(|out| state.is_stale(out)) {
             return Err(Error::Pending);
@@ -461,11 +584,12 @@ impl Client {
             cites: state.settled,
         };
         let append = group.write(&p, id, snapshot, env, plaintext)?;
-        self.keep(state, snapshot, append, &p, group)
+        before_commit(&request)?;
+        self.keep(state, snapshot, append, &p, group).map(Some)
     }
     /// The members to `remove`, one after the other: the log shut them out.
     pub fn shut_out(&self) -> Result<Vec<DeviceId>, Error> {
-        Ok(self.store.read()?.load(&self.log)?.1.shut_out().collect())
+        Ok(self.store.read()?.load(&self.store, &self.log)?.1.shut_out().collect())
     }
     /// Prepare and sign the removal of a member, and keep it until the log shows it.
     pub fn remove(
@@ -539,19 +663,23 @@ impl Client {
         Ok(outbox.find(|out| out.is(Kind::Change)).map(|out| out.append.request))
     }
     /// Send the oldest request that the relay has not taken. A missing reply or a
-    /// refusal leaves it queued. While the group holds a device that the log shut out, or
-    /// that the directory revokes, no note leaves: that device could open it.
+    /// refusal leaves it queued. After opening, forgetting or falling behind, settle
+    /// through the end announced by the first non-lagging page before sending.
+    /// While the group holds a device that the log shut out, or that the directory
+    /// revokes, no note leaves: that device could open it.
     pub fn flush_one(
         &mut self,
         snapshot: Snapshot<'_>,
         t: &impl Transport,
     ) -> Result<Option<Appended>, Error> {
+        #[cfg(feature = "profiling")]
+        let _span = profile::start(profile::Stage::Flush);
         let (mut state, _, group) = self.follow(snapshot)?;
         if state.outbox.iter().all(|out| out.fate != Fate::Waiting) {
             return Ok(None);
         }
         // An entry that is not settled may shut a device out.
-        if !state.is_calm() {
+        if !self.may_send(&state) {
             return Err(Error::Pending);
         }
         let members = group.check_members(snapshot);
@@ -596,7 +724,7 @@ impl Client {
                         let change = refusal.last_change.map(Number::from);
                         let change = change.filter(|n| *n > state.settled.number);
                         state.seen = state.seen.max(change.ok_or(Error::Protocol)?);
-                        self.store.commit(&state)?;
+                        self.store.save(&mut state)?;
                     }
                     code @ (Code::LogClosed | Code::EntryTooLarge) => {
                         let last = Last::Declined(code);
@@ -624,7 +752,7 @@ impl Client {
         }
         state.seen = state.seen.max(ack.number.into());
         state.outbox[next].fate = Fate::Taken(ack.number);
-        self.store.commit(&state)?;
+        self.store.save(&mut state)?;
         Ok(Some(ack))
     }
     /// Whether no entry past those that this device settled can take a member out. A welcome
@@ -688,13 +816,13 @@ impl Client {
             return self.abandon(request);
         }
         if state.outbox[at].is(Kind::Change) {
-            let (p, mut group) = state.load(&self.log)?;
+            let (p, mut group) = state.load(&self.store, &self.log)?;
             group.drop_change(&p)?;
             state.capture(&p, &group)?;
             state.invitations.lost(request, None);
         }
         state.outbox.remove(at);
-        self.store.commit(&state)
+        self.store.save(&mut state)
     }
     /// Never send this note again, whatever the relay said of it. It may be in the
     /// log already. A change is not given up: its author would be cut off. The
@@ -709,12 +837,14 @@ impl Client {
             state.given_up.push(digest(&state.outbox[at].append)?);
         }
         state.outbox.remove(at);
-        self.store.commit(&state)
+        self.store.save(&mut state)
     }
     /// Fetch the entries after the last one settled, and keep them. The relay must give
     /// each one twice alike: what differs takes the place of what was held. `More` asks
     /// for another call, once `consume` has nothing left to give.
     pub fn pull(&mut self, t: &impl Transport) -> Result<Progress, Error> {
+        #[cfg(feature = "profiling")]
+        let _span = profile::start(profile::Stage::Pull);
         let relay = connect(t, &self.device)?;
         let mut state = self.store.read()?;
         state.invitations.entry_bytes = relay.limits.entry_bytes.get();
@@ -747,9 +877,12 @@ impl Client {
         if progress == Progress::CaughtUp && !whole {
             progress = Progress::More;
         }
-        self.store.commit(&state)?;
-        if progress != Progress::Behind {
+        self.store.save(&mut state)?;
+        if progress == Progress::Behind {
+            self.before_send = None;
+        } else {
             self.until.get_or_insert(state.seen);
+            self.before_send.get_or_insert(state.seen);
         }
         Ok(progress)
     }
@@ -757,7 +890,7 @@ impl Client {
     /// wrote there. The channel goes by it for good: the owner compares it with the directory
     /// that a call refused.
     pub fn directory(&self) -> Result<Point, Error> {
-        Ok(self.store.read()?.load(&self.log)?.1.directory())
+        Ok(self.store.read()?.load(&self.store, &self.log)?.1.directory())
     }
     /// Forget what the relay announced or showed past the last entry settled, and believe
     /// it again. For the owner to decide, when the relay keeps showing less.
@@ -771,7 +904,8 @@ impl Client {
                 out.fate = Fate::Waiting;
             }
         }
-        self.store.commit(&state)
+        self.before_send = None;
+        self.store.save(&mut state)
     }
     /// Judge the oldest entry that the relay gave twice, apply it to the group, and give
     /// it to the host. An error of the host leaves everything as it was.
@@ -780,55 +914,140 @@ impl Client {
         ledger: &Ledger,
         handle: impl FnOnce(&Entry, Read) -> Result<T, Error>,
     ) -> Result<Option<T>, Error> {
-        let mut state = self.store.read()?;
-        let ready = state.inbox.pop_front().filter(|held| held.twice);
-        let Some(Fetched { entry, .. }) = ready else { return Ok(None) };
-        let (mut p, mut group) = state.load(&self.log)?;
-        // First: no entry is to blame for a directory that is not the one of this channel.
-        group.check_position(Snapshot::last(ledger)?)?;
-        let own = entry.device == self.device;
-        let known = own && state.came_back(&entry)?;
-        let judged = if own && entry.kind == Kind::Note {
-            let sent = known.then_some(Read::Sent).ok_or(group::Error::NotRemembered);
-            group.check_note(&entry).and(sent)
-        } else {
-            group.settle(&p, ledger, &entry).map(|text| text.map_or(Read::Control, Read::Note))
-        };
-        let read = match judged {
-            Ok(read) => read,
-            Err(why) => match why.verdict(entry.kind) {
-                Verdict::ReadDirectory => return Err(Error::Group(why)),
-                Verdict::Stop => return Err(Error::Stopped(why)),
-                Verdict::Worthless => {
-                    // The refusal may have moved the ratchet.
-                    (p, group) = state.load(&self.log)?;
-                    if own && group.prepared(&entry) {
-                        group.drop_change(&p)?;
-                        state.invitations.lost(&entry.request, Some(&why));
-                    }
-                    Read::Worthless(why)
+        #[cfg(feature = "profiling")]
+        let _span = profile::start(profile::Stage::Consume);
+        self.consume_batch(ledger, 1, Duration::ZERO, |mut batch| {
+            let (entry, read) = batch.pop().ok_or(Error::StorageFormat)?;
+            handle(&entry, read)
+        })
+    }
+
+    /// Settle a consecutive, twice-fetched prefix in one local transaction.
+    ///
+    /// The callback receives the whole nonempty batch once, in log order. Its
+    /// error aborts the transaction. Make external writes repeatable by log and
+    /// position: the host may have saved them when the client crashes.
+    ///
+    /// Zero entries means no work. Otherwise always try the first ready entry,
+    /// then check the time budget between notes, after loading the group. The
+    /// budget does not bound I/O, a single note, or the host's own callback.
+    /// Control entries and worthless entries are delivered on their own.
+    pub fn consume_batch<T>(
+        &mut self,
+        ledger: &Ledger,
+        limit: usize,
+        budget: Duration,
+        handle: impl FnOnce(Vec<(Entry, Read)>) -> Result<T, Error>,
+    ) -> Result<Option<T>, Error> {
+        self.consume_batch_with_status(ledger, limit, budget, handle)
+            .map(|result| result.map(|(value, _)| value))
+    }
+
+    /// Like [`Self::consume_batch`], with the status of the inbox at commit.
+    ///
+    /// `Some((value, true))` means the next entry was already fetched twice
+    /// alike. Try another batch even after a short one. The count, budget or
+    /// a control entry may have ended the batch. Judging the next entry may
+    /// still fail or require a newer directory.
+    ///
+    /// On `Some((value, false))` the inbox is empty or its first entry still
+    /// needs confirmation. Skip the final empty call and follow the progress
+    /// from [`Self::pull`]. The relay may have more entries. A zero limit or
+    /// no confirmed entry at the start gives `None` as in `consume_batch`.
+    pub fn consume_batch_with_status<T>(
+        &mut self,
+        ledger: &Ledger,
+        limit: usize,
+        budget: Duration,
+        handle: impl FnOnce(Vec<(Entry, Read)>) -> Result<T, Error>,
+    ) -> Result<Option<(T, bool)>, Error> {
+        #[cfg(feature = "profiling")]
+        let _span = profile::start(profile::Stage::Batch);
+        if limit == 0 {
+            return Ok(None);
+        }
+        let mut limit = limit.min(agora_contract::relay::PAGE_ENTRIES);
+        let mut started = None;
+        'prepare: loop {
+            let mut state = self.store.read()?;
+            if !state.inbox.front().is_some_and(|held| held.twice) {
+                return Ok(None);
+            }
+            let (mut p, mut group) = state.load(&self.store, &self.log)?;
+            // A missing or divergent directory is a host problem. Check it
+            // before touching the outbox or judging any entry of this batch.
+            group.check_position(Snapshot::last(ledger)?)?;
+            let start = started.get_or_insert_with(Instant::now);
+            let mut batch = Vec::new();
+            while batch.len() < limit {
+                let Some(next) = state.inbox.front() else { break };
+                if !next.twice
+                    || (!batch.is_empty()
+                        && (next.entry.kind != Kind::Note || start.elapsed() >= budget))
+                {
+                    break;
                 }
-            },
-        };
-        if entry.kind == Kind::Change && read == Read::Control {
-            // It settles the epoch for every other change. A note given up counts for
-            // nobody from here on, wherever it comes back.
-            state.outbox.retain(|out| !out.is(Kind::Change));
-            state.given_up.clear();
+                let entry = state.inbox.pop_front().ok_or(Error::StorageFormat)?.entry;
+                let own = entry.device == self.device;
+                let known = own && state.came_back(&entry)?;
+                let judged = {
+                    #[cfg(feature = "profiling")]
+                    let _span = profile::start(profile::Stage::Settle);
+                    if own && entry.kind == Kind::Note {
+                        let sent = known.then_some(Read::Sent).ok_or(group::Error::NotRemembered);
+                        group.check_note(&entry).and(sent)
+                    } else {
+                        group
+                            .settle(&p, ledger, &entry)
+                            .map(|text| text.map_or(Read::Control, Read::Note))
+                    }
+                };
+                let read = match judged {
+                    Ok(read) => read,
+                    Err(_) if !batch.is_empty() => {
+                        // A failed attempt can change the ratchet and outbox.
+                        // Rebuild just the good prefix from the untouched store.
+                        // No callback has run yet. The limit strictly decreases.
+                        limit = batch.len();
+                        continue 'prepare;
+                    }
+                    Err(why) => match why.verdict(entry.kind) {
+                        Verdict::ReadDirectory => return Err(Error::Group(why)),
+                        Verdict::Stop => return Err(Error::Stopped(why)),
+                        Verdict::Worthless => {
+                            (p, group) = state.load(&self.store, &self.log)?;
+                            if own && group.prepared(&entry) {
+                                group.drop_change(&p)?;
+                                state.invitations.lost(&entry.request, Some(&why));
+                            }
+                            Read::Worthless(why)
+                        }
+                    },
+                };
+                if entry.kind == Kind::Change && read == Read::Control {
+                    // A change settles the epoch for all the other changes.
+                    state.outbox.retain(|out| !out.is(Kind::Change));
+                    state.given_up.clear();
+                }
+                if entry.kind == Kind::Revocation && read == Read::Control {
+                    state.outbox.retain(|out| !out.is(Kind::Revocation));
+                }
+                state.advance(&entry)?;
+                if read == Read::Control {
+                    state.invitations.follow(&entry, own, state.settled, ledger, &group);
+                }
+                let more = matches!(read, Read::Note(_) | Read::Sent);
+                batch.push((entry, read));
+                if !more {
+                    break;
+                }
+            }
+            let more = state.inbox.front().is_some_and(|held| held.twice);
+            let value = handle(batch)?;
+            state.capture(&p, &group)?;
+            self.store.save(&mut state)?;
+            return Ok(Some((value, more)));
         }
-        if entry.kind == Kind::Revocation && read == Read::Control {
-            // `announce` finds again what this one did not say.
-            state.outbox.retain(|out| !out.is(Kind::Revocation));
-        }
-        let counts = read == Read::Control;
-        let value = handle(&entry, read)?;
-        state.advance(&entry)?;
-        if counts {
-            state.invitations.follow(&entry, own, state.settled, ledger, &group);
-        }
-        state.capture(&p, &group)?;
-        self.store.commit(&state)?;
-        Ok(Some(value))
     }
     /// The oldest entry fetched and not settled. It names the device whose entry stops
     /// this one.
@@ -845,7 +1064,7 @@ impl Client {
         let entry = head.ok_or(Error::NotWaiting)?.entry;
         if entry.device == self.device {
             state.came_back(&entry)?;
-            let (p, mut group) = state.load(&self.log)?;
+            let (p, mut group) = state.load(&self.store, &self.log)?;
             if group.prepared(&entry) {
                 group.drop_change(&p)?;
                 state.capture(&p, &group)?;
@@ -853,6 +1072,6 @@ impl Client {
             }
         }
         state.advance(&entry)?;
-        self.store.commit(&state)
+        self.store.save(&mut state)
     }
 }

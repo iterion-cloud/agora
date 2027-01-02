@@ -212,7 +212,9 @@ type Store interface {
 	// Reserve counts bytes against a ceiling, and reports whether they fit.
 	// Without an account the ceiling is the organisation's; with one, the
 	// account's in the directory. The count is a ceiling and not a bill: a
-	// crash can leave it a little high until the next Sweep.
+	// crash can leave it a little high until the next Sweep. Reservations
+	// belong to a live write. OpenFile may refund a trailing organisation
+	// reservation on reopen, even after a clean Close.
 	Reserve(ctx context.Context, org, account string, bytes, limit int64) (bool, error)
 	Release(ctx context.Context, org, account string, bytes int64) error
 

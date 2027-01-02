@@ -73,6 +73,12 @@ got **from a person**, with the invitation, never from the relay. Its `log` is t
 in: the first line of an earlier directory does not open this one. `restorers` is there
 only [after a restore](#after-a-restore).
 
+**Two keys can have directories in the same log.** Even identical log positions
+and digests need the [profile's verified fingerprint](setup.md#local-profiles)
+to say which directory counts. A device, person or agent identifier has meaning
+under that authority. A matching name or identifier issued elsewhere grants
+no rights here. Only a device recognised by this host can use the relay.
+
 ## When the organisation's key is lost or stolen
 
 No line replaces it: whoever stole it could sign that line too. Another key makes another
@@ -80,6 +86,10 @@ directory. Its holder signs a `person` line for each person, who may keep their 
 their keys, and each person signs again for their own devices and agents. **A client follows
 the new directory only once its owner has compared the new fingerprint with a person**, as for
 the first one.
+
+Give that key a new [profile](setup.md#local-profiles). Keep the old binding and
+its pending requests separate. Neither a directory checkpoint nor a change of
+relay address rebinds a group to a different fingerprint.
 
 Until then the old one goes on without new people. But after a restore of the relay, nobody
 can open it again. So the holder keeps a copy of the key away from any network.
@@ -110,6 +120,12 @@ The relay keeps nothing of Agora when it is restored: the directory starts again
 log. The holder of the organisation's key signs a new first line, which names one device in the
 list `restorers`. That device posts the earlier lines in their order. Once all of them are back,
 the holder signs a `checkpoint`.
+
+Follow the [restore procedure](setup.md#after-a-restore) for the new directory
+log. A lost channel log ends that channel. A replacement needs a new log, a
+new group and new admissions. Do not copy positions, claims or pending sends
+to it. Moving a service while preserving a channel requires its entire log,
+including the order, positions and evidence for retries.
 
 - **The earlier lines are those that counted** in the last directory that settled, byte for byte.
   A line that was refused there stays out, even a valid one that came too `early`: posted now by

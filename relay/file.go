@@ -5,20 +5,24 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"time"
+
+	"github.com/iterion-cloud/agora/relay/internal/storage"
 )
 
 const journalPerm = 0o600
 
 // OpenFile answers a store whose rows are in the journal at path: one line
-// per write, flushed to disk before the write answers. It is refused while
+// per change, flushed to disk before the write answers. It is refused while
 // another store has the file: each would write its own next line.
 //
-// A last line cut short by a crash does not count: whoever wrote it never got
-// an answer, and the next write goes over it. Any other line that does not read
-// stops the opening, since what follows was built on it.
+// A crash can leave an unfinished line or a final organisation reservation
+// without its entry. Discard the fragment and settle the reservation before
+// returning. A complete line that does not read stops the opening.
 func OpenFile(path string) (_ *MemoryStore, err error) {
 	// A link to the journal is the journal: a rewrite would replace the link,
 	// and each name would have a lock of its own.
@@ -37,48 +41,111 @@ func OpenFile(path string) (_ *MemoryStore, err error) {
 			err = errors.Join(err, lock.Close())
 		}
 	}()
-	data, err := os.ReadFile(path)
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return nil, fmt.Errorf("agora: read the journal: %w", err)
+	// Replay and repair the same file under the sibling lock.
+	f, err := os.OpenFile(path, os.O_RDWR, journalPerm)
+	existing := err == nil
+	if errors.Is(err, fs.ErrNotExist) {
+		f, err = os.OpenFile(path, os.O_CREATE|os.O_RDWR, journalPerm)
 	}
-	m := NewMemoryStore()
-	whole := int64(0)
-	for n := 1; ; n++ {
-		line, rest, ended := bytes.Cut(data, []byte("\n"))
-		if !ended {
-			break
-		}
-		var c change
-		if err := json.Unmarshal(line, &c); err != nil {
-			return nil, fmt.Errorf("agora: line %d of the journal %s does not read: %w", n, path, err)
-		}
-		m.apply(c)
-		whole += int64(len(line)) + 1
-		data = rest
-	}
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY, journalPerm)
 	if err != nil {
 		return nil, fmt.Errorf("agora: open the journal: %w", err)
 	}
-	m.journal = &journal{path: path, file: f, size: whole, lock: lock}
+	m := NewMemoryStore()
+	m.journal = &journal{path: path, file: f, lock: lock}
+	defer func() {
+		if err != nil {
+			err = errors.Join(err, m.journal.closeFile())
+		}
+	}()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, fmt.Errorf("agora: stat the journal: %w", err)
+	}
+	whole, err := completePrefix(f, info.Size())
+	if err != nil {
+		return nil, fmt.Errorf("agora: read the journal: %w", err)
+	}
+	refund, err := m.replay(f, whole, path)
+	if err != nil {
+		return nil, err
+	}
+	m.journal.size = whole
+	if whole != info.Size() {
+		if err := f.Truncate(whole); err != nil {
+			return nil, fmt.Errorf("agora: discard an incomplete line: %w", err)
+		}
+	}
+	// A previous Sync may have failed after the entire entry reached the
+	// page cache. Even a retry that finds it and writes nothing needs a sync.
+	if refund != nil {
+		err = m.write(change{Volumes: []storage.Counted{*refund}})
+	} else {
+		err = f.Sync()
+	}
+	if err != nil {
+		return nil, fmt.Errorf("agora: recover the journal: %w", err)
+	}
+	if err := fsyncDir(filepath.Dir(path)); err != nil {
+		return nil, fmt.Errorf("agora: sync the journal directory: %w", err)
+	}
+	if existing {
+		discardRewrites(f, lock)
+	}
 	return m, nil
+}
+
+// unusedReservation inspects the last complete change before applying it.
+// A standalone increase precedes the row it pays for. At EOF that row never
+// arrived. Restore the exact previous count, including any earlier charges
+// awaiting Sweep. A compacted journal also ends in counts, but writes each
+// only once. Directory account budgets are independent and never inferred.
+func (r *rows) unusedReservation(c change) *storage.Counted {
+	if len(c.Volumes) != 1 || c.Volumes[0].Account != "" ||
+		len(c.Logs)+len(c.Entries)+len(c.Packages)+len(c.Handouts)+
+			len(c.DropPackages)+len(c.DropHandouts)+len(c.DropVolumes) != 0 {
+		return nil
+	}
+	v := c.Volumes[0]
+	before, ok := r.volumes[storage.CountKey(v.Org, "")]
+	if !ok {
+		before = storage.Counted{Org: v.Org, Bytes: r.volume(v.Org)}
+	}
+	if v.Bytes <= before.Bytes {
+		return nil
+	}
+	return &before
 }
 
 // Close lets go of the journal. Every write is on disk already.
 func (m *MemoryStore) Close() error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	m.maintenance.Lock()
+	defer m.maintenance.Unlock()
+	m.lockWrite()
+	defer m.unlockWrite()
 	if m.journal == nil {
 		return nil
 	}
 	m.journal.broken = os.ErrClosed
+	m.journal.cache = payloadCache{}
+	m.journal.refs = nil
+	m.journal.live = liveSize{}
 	return errors.Join(m.journal.closeFile(), m.journal.lock.Close())
 }
 
 type journal struct {
-	path string
-	lock *os.File
-	file *os.File
+	live  liveSize
+	tail  *compactTail
+	refs  payloadIndex
+	cache payloadCache
+	notes noteGroups
+	path  string
+	lock  *os.File
+	file  interface {
+		io.ReaderAt
+		io.WriterAt
+		io.Closer
+		Sync() error
+	}
 	size int64
 	// broken stops all writes, including rewrites, after Close or a failed
 	// write. Reopen to establish which changes are on disk.
@@ -94,56 +161,83 @@ func (j *journal) closeFile() error {
 	return err
 }
 
-func (j *journal) append(c change) error {
+// encodeChanges keeps one v0 JSON line per change, including the final LF.
+func encodeChanges(changes []change) ([]byte, error) {
+	var out bytes.Buffer
+	enc := json.NewEncoder(&out)
+	for _, c := range changes {
+		if err := enc.Encode(c); err != nil {
+			return nil, fmt.Errorf("agora: write a change: %w", err)
+		}
+	}
+	return out.Bytes(), nil
+}
+
+func (m *MemoryStore) appendJournal(o *storage.Observer, changes []change) error {
+	j := m.journal
 	if j.broken != nil {
 		return j.broken
 	}
-	line, err := json.Marshal(c)
+	data, err := encodeChanges(changes)
 	if err != nil {
-		return fmt.Errorf("agora: write a change: %w", err)
+		return err
 	}
-	line = append(line, '\n')
-	_, err = j.file.WriteAt(line, j.size)
+	var feedback *syncFeedback
+	if j.tail != nil && j.tail.pace != nil {
+		feedback = j.tail.pace.feedback
+		j.tail.pace.writing.Store(true)
+		defer func(p *copyPacer) {
+			if j.broken != nil {
+				p.failed.Store(j.broken)
+			}
+			p.writing.Store(false)
+		}(j.tail.pace)
+	}
+	n, err := j.file.WriteAt(data, j.size)
+	if err == nil && n != len(data) {
+		err = io.ErrShortWrite
+	}
 	if err == nil {
-		err = j.file.Sync()
+		// writer pins the descriptor and excludes every mutation until
+		// publication. Readers can use the previous offsets and rows
+		// while Sync flushes the invisible bytes beyond j.size.
+		func() {
+			m.mu.Unlock()
+			defer m.mu.Lock()
+			var start time.Time
+			if feedback != nil || (o != nil && o.Sync != nil) {
+				start = time.Now()
+				if feedback != nil {
+					feedback.begin(start)
+				}
+			}
+			err = j.file.Sync()
+			if !start.IsZero() {
+				elapsed := time.Since(start)
+				if feedback != nil {
+					feedback.finish(elapsed)
+				}
+				if o != nil && o.Sync != nil {
+					o.Sync(elapsed)
+				}
+			}
+		}()
 	}
 	if err != nil {
 		j.broken = fmt.Errorf("agora: append to the journal: %w", err)
 		return j.broken
 	}
-	j.size += int64(len(line))
-	return nil
-}
-
-// rewrite replaces the whole journal at once: what was emptied leaves the
-// disk with the former file.
-func (j *journal) rewrite(changes []change) error {
-	if j.broken != nil {
-		return j.broken
+	// Only a fully synced group may enter the compacted suffix.
+	if j.tail != nil {
+		j.tail.committed.Write(data)
 	}
-	var out bytes.Buffer
+	// Do not publish offsets before the entire group has synced.
 	for _, c := range changes {
-		if err := json.NewEncoder(&out).Encode(c); err != nil {
-			return fmt.Errorf("agora: write a change: %w", err)
-		}
+		line, rest, _ := bytes.Cut(data, []byte{'\n'})
+		ref := writtenRef(line, c)
+		m.applyFile(c, j.size, ref, c.singleEntrySize(ref, len(line)), &j.live)
+		j.size += int64(len(line)) + 1
+		data = rest
 	}
-	// Windows cannot replace a journal opened without delete sharing.
-	// The sibling lock still excludes other writers throughout the rewrite.
-	if err := j.closeFile(); err != nil {
-		j.broken = fmt.Errorf("agora: close the journal for a rewrite: %w", err)
-		return j.broken
-	}
-	if err := replaceJournal(j.path, out.Bytes()); err != nil {
-		// A rename can succeed before a directory sync fails. Only reopening
-		// the journal can determine which rows are on disk.
-		j.broken = fmt.Errorf("agora: rewrite the journal: %w", err)
-		return j.broken
-	}
-	f, err := os.OpenFile(j.path, os.O_WRONLY, journalPerm)
-	if err != nil {
-		j.broken = fmt.Errorf("agora: open the journal again: %w", err)
-		return j.broken
-	}
-	j.file, j.size = f, int64(out.Len())
 	return nil
 }

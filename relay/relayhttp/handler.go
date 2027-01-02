@@ -64,16 +64,32 @@ type Config struct {
 	Draining <-chan struct{}
 }
 
-// Handler serves one relay. Mount the whole base path, including unknown
+// Handler serves one relay endpoint. Mount the whole base path, including unknown
 // methods and paths, to keep refusals in the relay's vocabulary.
 type Handler struct {
-	cfg  Config
-	core *relay.Relay
-	mux  *http.ServeMux
+	cfg           Config
+	core          *relay.Relay
+	organisations map[string]*relay.Relay
+	mux           *http.ServeMux
 }
 
 // New builds a handler with one set of limits for HTTP and the relay.
 func New(cfg Config) (*Handler, error) {
+	return newHandler(cfg, nil)
+}
+
+// NewPartitioned pins each organisation to one store for the lifetime of
+// the handler. All its logs, quota reservations, handouts, access changes
+// and retries stay together. The host must coordinate placement and
+// maintenance across front ends. There is deliberately no fallback store.
+func NewPartitioned(cfg Config, placement map[string]relay.Store) (*Handler, error) {
+	if cfg.Enabled && (cfg.Store != nil || len(placement) == 0) {
+		return nil, errors.New("relayhttp: expected explicit placement and no default store")
+	}
+	return newHandler(cfg, placement)
+}
+
+func newHandler(cfg Config, placement map[string]relay.Store) (*Handler, error) {
 	if !cfg.Enabled {
 		return &Handler{}, nil
 	}
@@ -81,7 +97,7 @@ func New(cfg Config) (*Handler, error) {
 	if p := cfg.BasePath; p != "" && (p == "/" || !strings.HasPrefix(p, "/") || path.Clean(p) != p || strings.ContainsAny(p, "{}?#% \t\r\n")) {
 		return nil, errors.New("relayhttp: expected a literal absolute base path")
 	}
-	if cfg.Store == nil || cfg.People == nil || cfg.Authenticate == nil || cfg.Admit == nil || cfg.Allow == nil {
+	if (cfg.Store == nil && placement == nil) || cfg.People == nil || cfg.Authenticate == nil || cfg.Admit == nil || cfg.Allow == nil {
 		return nil, errors.New("relayhttp: missing store, people, authentication, admission or rate limiter")
 	}
 	l := cfg.Limits
@@ -89,7 +105,18 @@ func New(cfg Config) (*Handler, error) {
 		l.RequestsPerMinute < 1 || l.TakesPerMinute < 1 || l.OrganisationBytes < 1 || l.DirectoryBytes < 1 || l.RetentionDays < 1 {
 		return nil, errors.New("relayhttp: invalid relay limits")
 	}
-	h := &Handler{cfg: cfg, core: relay.NewRelay(cfg.Store, cfg.People, l), mux: http.NewServeMux()}
+	h := &Handler{cfg: cfg, mux: http.NewServeMux()}
+	if placement == nil {
+		h.core = relay.NewRelay(cfg.Store, cfg.People, l)
+	} else {
+		h.organisations = make(map[string]*relay.Relay, len(placement))
+		for org, store := range placement {
+			if org == "" || store == nil {
+				return nil, errors.New("relayhttp: missing organisation or partition")
+			}
+			h.organisations[org] = relay.NewRelay(store, cfg.People, l)
+		}
+	}
 	for _, route := range h.Routes() {
 		h.mux.HandleFunc(route.Method+" "+route.Pattern, func(w http.ResponseWriter, r *http.Request) {
 			h.serve(w, r, route)
@@ -124,6 +151,20 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request, route Route) {
 	if route.run == nil {
 		writeError(w, malformed("there is no such route"))
 		return
+	}
+	if h.organisations != nil {
+		// Select only after revalidating the caller. Never take a route
+		// from a URL, a log identifier or a client-supplied header.
+		core := h.organisations[c.Org]
+		if core == nil {
+			// A missing placement is an infrastructure failure. Avoid
+			// presenting it as an empty list or a loss of access.
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "organisation placement unavailable"})
+			return
+		}
+		local := *h
+		local.core = core
+		h = &local
 	}
 	answer, err := route.run(h, r, c, body)
 	switch {

@@ -364,12 +364,22 @@ fn the_plan_of_a_day_is_left_alone() {
 fn the_documentation_is_left_alone() {
     let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs");
     let mut pages = 0;
-    for page in std::fs::read_dir(folder).unwrap() {
-        let path = page.unwrap().path();
-        for line in std::fs::read_to_string(&path).unwrap().lines() {
-            assert_eq!(find(line), None, "{}: {line}", path.display());
+    let mut folders = vec![std::path::PathBuf::from(folder)];
+    while let Some(dir) = folders.pop() {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let entry = entry.unwrap();
+            let kind = entry.file_type().unwrap();
+            let path = entry.path();
+            if kind.is_dir() {
+                folders.push(path);
+                continue;
+            }
+            assert!(kind.is_file(), "unexpected documentation entry {}", path.display());
+            for (i, line) in std::fs::read_to_string(&path).unwrap().lines().enumerate() {
+                assert!(find(line).is_none(), "{} line {}", path.display(), i + 1);
+            }
+            pages += 1;
         }
-        pages += 1;
     }
     assert!(pages > 8);
 }

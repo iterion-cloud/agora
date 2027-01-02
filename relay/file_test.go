@@ -98,7 +98,10 @@ func TestFileCutShort(t *testing.T) {
 		if n := len(s.entries[log]); n != 1 {
 			t.Fatalf("cut at %d of %d: the log has %d entries, want 1", size, len(data), n)
 		}
-		// A shorter line leaves the end of the one that was cut behind it.
+		// Recovery must remove the fragment before a shorter line replaces it.
+		info, err := os.Stat(cut)
+		done(t, err)
+		same(t, "size after recovery", info.Size(), before)
 		for number, content := range []string{"", last.Content + "longer than what was cut"} {
 			done(t, s.Insert(ctx(t), Entry{Org: b.org, Log: log, Number: int64(number + 2), Request: content, Content: content}))
 			sameRows(t, "a file written after a cut", onDisk(t, cut).rows, s.rows)
@@ -204,9 +207,13 @@ func TestFileFailedRewrite(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "journal")
 	s := open(t, path)
 	done(t, s.CreateLog(t.Context(), Log{ID: "first", Org: "org", Request: "one"}))
+	done(t, s.Insert(t.Context(), Entry{Log: "first", Org: "org", Number: 1, Body: &Body{Ages: 1}}))
 	s.journal.path = t.TempDir() // a file cannot replace this directory
-	if _, err := s.Sweep(t.Context(), 0, 0); err == nil {
+	if _, err := s.Sweep(t.Context(), 2, 0); err == nil {
 		t.Fatal("rewriting over a directory succeeded")
+	}
+	if s.entries["first"][0].Body == nil {
+		t.Fatal("failed retention changed the original entry")
 	}
 	if _, err := OpenFile(path); !errors.Is(err, ErrFileLockBusy) {
 		t.Fatal("lost the journal lock after a failed rewrite")

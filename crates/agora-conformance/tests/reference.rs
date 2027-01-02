@@ -451,6 +451,7 @@ fn serve(stream: TcpStream, relay: &Reference) -> std::io::Result<()> {
         }
         let words: Vec<_> = line.split(' ').map(str::to_owned).collect();
         let (mut authorization, mut length) = (None, None);
+        let mut chunked = false;
         loop {
             let mut header = String::new();
             reader.read_line(&mut header)?;
@@ -458,8 +459,17 @@ fn serve(stream: TcpStream, relay: &Reference) -> std::io::Result<()> {
             match &name.to_ascii_lowercase()[..] {
                 "authorization" => authorization = Some(value.trim().to_owned()),
                 "content-length" => length = value.trim().parse().ok(),
+                "transfer-encoding" => chunked = value.trim().eq_ignore_ascii_case("chunked"),
                 _ => {}
             }
+        }
+        // The checker sends every payload with a length. A POST or PUT without
+        // one can still carry the empty final chunk. Consume it before reading
+        // the next request on this connection.
+        if chunked {
+            let mut end = [0; 5];
+            reader.read_exact(&mut end)?;
+            assert!(length.is_none() && &end == b"0\r\n\r\n", "expected an empty chunked body");
         }
         let mut body = vec![0; length.unwrap_or(0)];
         reader.read_exact(&mut body)?;

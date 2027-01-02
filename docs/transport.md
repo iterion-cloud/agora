@@ -9,6 +9,17 @@ let relay = Https::new(relay_address, &device_token, &settings)?;
 client.pull(&relay)?;
 ```
 
+Keep one endpoint per transport. Bind it to the [local profile](setup.md#local-profiles)
+and device that obtained the token. Check the expected account, device and directory
+against the trusted setup. A relay answer cannot establish a new organisation
+fingerprint. Never follow a channel label, log identifier or address in a message to
+choose where to send credentials. When `/versions` offers no compatible version,
+stop the affected operation. Do not try another authority or a local channel in its
+place. A relay upgrade alone cannot change what an existing group accepts.
+Version zero has no foreign principal or cross-operator admission. A future
+federated group needs a negotiated client, group and policy version and a new
+log. Keep readers that only understand v0 out of that group.
+
 ## What the host sets
 
 | `Settings` | Default | |
@@ -52,10 +63,20 @@ A page of an intermediary goes to `agora-client`, which answers `Transport` for 
 
 `wait` takes the last number of each log and a moment to stop at. It returns as soon as a log moves or can no longer be read. An empty answer means that the time is up.
 
+**A wait has no access to the channel stores.** Pass its `Ready` to
+[`Client::observe_wait`](client.md#reading) for every affected channel of that
+profile and device before any decision to send or act. Keep the maximum for other
+logs in their own durable records. A lower number used inside a wait to avoid
+repeated immediate answers never changes those records.
+
+One wait names 1 to 256 logs. For more, [rotate the set](daemon.md#following-many-logs)
+and use a separate worker for bounded page reads. It must make progress even while
+a wait blocks or every hint is lost. No answer establishes freshness while offline.
+
 - It asks again after a failure, a relay that stops or a refusal for the rate: after 1 s, then up to 60 s, less a random part of up to one half. An error of this sort returns only once the time is up. While the relay answers, it is asked again within 4 s.
 - Any other refusal, and an answer that is not one of the relay, return at once. **Do not call it again at once.**
 - A log that ends lower than the client says is watched from there, and returned if it lasts: tell the owner. Once a server showed it where the client is, only the other server lags, and this wait goes on from there: if the log falls again for good, the next wait tells it.
-- **Take a log out of the next wait once it is `unavailable`**, or every wait returns at once.
+- **Take a log out of the next wait once it is `unavailable`**, or every wait returns at once. Hold the affected work and keep known restrictions until access and current state can be checked.
 - A request under way is not cut, since the relay would go on counting it. `wait` can return late, at most by the `connect` and `transfer` of the settings twice, their `answer` and their `wait`.
 
 ## The token
@@ -102,3 +123,12 @@ The owner approves in a browser, signed in to Iterion. The client draws a secret
 - It cannot cut a request under way from another thread.
 - It neither stores nor renews a token by itself.
 - It does not hide from the network which server it talks to, nor when, nor how much.
+
+## Private shared channel
+
+The [federation trial](federation.md) has its own `SharedHttps` client.
+Its constructor requires one private trust anchor, checks the service name,
+and excludes public roots. Only two POST operations are available. It accepts
+no account token or compatibility flags. It requires TLS 1.3 with P-384 + ML-KEM-1024 and AES-256-GCM,
+with no redirects or environment proxy. Existing v0 transport settings
+remain independent. Recreate this link on a new pairing.

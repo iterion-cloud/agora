@@ -39,8 +39,10 @@ pub struct Check {
 }
 
 /// What this program cannot see from outside, or in the time of a run.
-pub const NOT_CHECKED: [&str; 7] = [
+pub const NOT_CHECKED: [&str; 9] = [
     "that an entry is emptied after its retention, and what a retry gets then",
+    "what a retry gets on another server after a lost reply",
+    "that a list or wait fails as a whole when one backing store cannot answer",
     "the ceilings on rate, on volume and on the waits of a device",
     "what happens to a wait when the server stops",
     "that nothing accepted is lost when the server is killed",

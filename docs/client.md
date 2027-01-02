@@ -10,9 +10,53 @@ An existing store is opened explicitly, never recreated on a read error. When `c
 
 ## What is stored
 
-The client locks the directory for its lifetime. Each operation reads a private working copy. A single AES-256-GCM record contains the MLS provider data, group policy and membership, requests to send, fetched entries, chain position and highest known number. The format, device and channel are authenticated.
+Start each lookup with the [local profile](setup.md#local-profiles), its pinned
+organisation fingerprint and the channel log. Keep a separate store and key for
+each device and each admission to that group. The caller chooses the binding.
+`open` authenticates the store for a device and log. It cannot tell which profile
+the caller meant or whether this admission is current. The group checks its
+organisation against the directory given for a send, even when two directories
+share a log. Use a separate `Arrivals` store for each profile and device too.
 
-Writes use a fresh random nonce, a new owner-only file named `state.next`, file sync, rename to `state` and directory sync. Only `state` is ever read. The next write, or the next opening, removes the `state.next` that an interrupted write left.
+The client locks the directory for its lifetime. Each operation reads a private working copy.
+The authenticated file `state` holds the chain position, highest known number,
+inbox, outbox, directory progress and invitations. It selects a single file
+(`group.0` or `group.1`) containing the group and MLS provider data. Each file
+uses AES-256-GCM, a fresh nonce and owner-only permissions. The group is bound
+to the device, log, slot and a fresh generation recorded inside `state`.
+Observing a head and fetching a page only read and update `state`.
+
+A change to the group first writes the inactive slot and syncs the file and
+directory. All commits write and sync a new `state.next`, rename it to
+`state`, then sync the directory. This single rename publishes both the
+tracking state and its group. Only after a successful sync can the previous
+group be removed. If that sync fails, both files are kept until reopening.
+A crash before the rename leaves the previous pair selected. A crash after
+rename but before directory sync can leave either pair after a power loss.
+
+Opening syncs the directory, discards `state.next`, authenticates the
+manifest and its chosen group, and cleans up the unused slot. A missing,
+damaged or mismatched group stops opening. No other slot is tried.
+**Back up the whole directory while the client is stopped.** Restoring
+`state` alone cannot restore the channel. The separate `Arrivals` store
+continues to use a single encrypted record.
+
+An existing single-file channel is read in its original format. Its first
+successful write moves the group into a separate file using the same commit
+protocol. An existing two-file channel with a JSON group (version 1) keeps
+that image through tracking updates. The next group write publishes version 2.
+**Older clients cannot reopen a channel after conversion.** Never resume an
+old backup to go back to an earlier client version.
+
+The encrypted manifest selects the encoding. An absent encoding on a group
+reference means version 1. The file header must agree, and each version
+has its own authenticated context. There is no fallback. Version 2 stores
+the group metadata as one length-prefixed JSON field, followed by a pair
+count and the provider's opaque keys and values, each length-prefixed.
+Lengths in bytes and the count are unsigned 64-bit big-endian integers.
+This avoids expanding byte strings into arrays of decimal numbers. Duplicate
+keys, truncated fields and trailing data are errors. The relay protocol
+and the provider's own representation do not change.
 
 - **`Io`** means that the operation changed nothing in the store.
 - **`Reopen`** means that the last change may not be durable. Drop the client and open the store again. Opening syncs the directory first.
@@ -32,31 +76,81 @@ Writes use a fresh random nonce, a new owner-only file named `state.next`, file 
 
 ## Sending
 
-`queue` commits the outgoing ratchet and the encrypted request together. `flush_one` sends the oldest request that the relay has not taken. After a lost reply, the next call sends the same request, with the same identifier. Give both the directory as you have last read it: it says who must not read this any more. **After a restart, read it to its end before you send anything.** While a [restored](directory.md) directory does not count yet, nothing leaves.
+`queue` commits the outgoing ratchet and the encrypted request together. `flush_one` sends the oldest request that the relay has not taken. After a lost reply, the request stays queued with the same identifier. Give both the directory as you have last read it: it says who must not read this any more. **After a restart, read it to its end before you send anything.** While a [restored](directory.md) directory does not count yet, nothing leaves.
 
-**A request leaves the outbox when the log shows it, byte for byte.** An acknowledgement is only the word of the relay: if the log shows something else under that number, the request is sent again.
+**Confirm a request only when the log shows it, byte for byte.** An acknowledgement tells you where to look. If the log shows something else under that number, the request can be sent again.
 
-`queue` answers `Pending`:
+Before any [retry](daemon.md#sending-again), check that sending is still allowed.
+After a change of audience or a stop, read the directory, home and channel first.
+Complete an already valid send without posting it again. Keep an ambiguous attempt
+pending. If the old note is invalid, follow the withdrawal rules below and check
+the audience and approval again before queuing it. Retrying an append uses the
+same request identifier and bytes. Encrypting the same [message](message.md) again
+in the same channel keeps its author and message identifier and takes a fresh
+request identifier. An edit takes a fresh message identifier.
 
-- after `open`, `forget` or a request that the relay declined, until you have consumed the log as far as the next page says it goes;
-- while an entry is ready for `consume`, or a change or a revocation waits for its second answer;
-- until `pull` has gone as far as the relay announced, so after an acknowledgement until your own note shows;
-- while a note waits that was written before the last group change.
+`queue` answers `Pending` in any of these cases.
+
+- After `open`, `forget`, `Behind` or a request that the relay declined, you still need to settle through the end announced by the first page that no longer lags.
+- You have yet to settle through the highest number reported by a [wait](#reading) to this client.
+- An entry is ready for `consume`, or a change or a revocation waits for its second answer.
+- `pull` has yet to reach the number the relay announced, for instance after an acknowledgement while your own note has yet to show.
+- A note waits that was written before the last group change.
 
 It can also refuse the text. `Group(Revoked)`: [remove a device](#removing-a-device) first. `Group(Policy)`: this account may not write in this channel. `Group(Removed)`: this device is out of the group. `Group(Identity)`: the directory, as you have read it, does not have this device. `Group(Directory(There))`: this directory was [restored](directory.md) and does not count yet, so read it to its end. `Group(OlderDirectory)` or `Group(Directory(Another))`: this is not the directory [that the channel goes by](#the-directory-that-a-channel-goes-by).
 
 To send several notes, queue them all, then flush them all.
 
-**Keep each text on your side before you call `queue`, with the position of the directory that you give there.** The client does not keep the text. After a crash, call `waiting` before anything else: it lists the notes still in the outbox. There is at most one identifier that you do not know, the one of the interrupted call to `queue`. Give it to that text. Then queue again, in order, each text whose request neither waits nor was `Sent`, nor was given up.
+For a bounded outbox, use `try_queue(id, snapshot, plaintext, capacity)` for
+every note. The limit is a count of unsettled notes for this device and channel.
+It applies to this call only. Lowering it leaves existing notes in place.
+Control entries do not use a place. A relay acknowledgement still occupies
+a place until the note is settled. `queue` itself has no limit.
+
+- `Ok(Some(request))` means the request is stored, just as with `queue`.
+- `Ok(None)` means the outbox is full, including when the limit is zero.
+  The client checks the device and directory compatibility but creates
+  no request. A full outbox leaves the group’s directory position unchanged. The host tracks observed directory progress with its shared `Mark`. Keep the text at the host and stop admitting more work there
+  when its own capacity is reached. Continue reading and settling entries
+  and flushing eligible requests. Before trying the held text again, check
+  that it may still leave. A full outbox says nothing about approval.
+- With a place available, the usual checks for `queue` still apply.
+
+A host serving several devices can share a bounded `Dispatch` between them.
+Use a device key that includes the local profile, and keep the text and its
+order recoverable at the source. Stop admitting when `push` returns the item.
+Let a device finish reading and check its oldest item with `front` before it
+calls `take`. Only `take` claims one of the writers. A ready device can pass
+a busy one, and there is at most one assignment per device. The host must give
+each ready device a turn. An entire queue of busy devices can still hold up
+the source.
+
+Drop the queue lock before doing I/O. If no request was created, `defer` can
+return the item ahead of later work for the same device. If the queue filled
+meanwhile, the caller keeps the item and its assignment. Waiting for space
+can deadlock if all writers are held. Let the client make progress and retry
+that same item under the assignment, checking permission again. Alternatively
+rebuild the queue in durable order before letting any device pass its older
+work. Once a request is stored, track it and finish the assignment when done
+writing. Release the writer before waiting for the echo. Admission grants no
+permission to send. Check the destination and current audience before sending.
+The queue is in memory. Reconcile requests on restart as described below.
+
+**Keep each text on your side before you call `queue` or `try_queue`, together with the directory position you supplied.** The client does not keep the text.
+After a crash, call `waiting` before anything else. It lists the notes still in
+the outbox. There is at most one identifier that you do not know, the one of
+the interrupted call. Give it to that text. After reconciliation and approval,
+queue again, in order, each text whose request neither waits nor was `Sent`,
+nor was given up.
 
 **Once `consume` answers `Sent` for its request, mark the text, and keep it with that position for as long as you show it.** `Sent` says that it is in the log, not that someone read it. If the directory turns out to be false, even weeks later, [that position tells whether anyone did](#the-directory-that-a-channel-goes-by).
 
 | `flush_one` answers | What to do |
 |---|---|
-| `Stale(request)` | A change left this note behind. Nothing was sent this time. `withdraw` it, and queue its text again before any newer one |
+| `Stale(request)` | A change left this note behind. Nothing was sent this time. `withdraw` it. After checking that the text may still leave, queue it again before any newer one |
 | `Refused` with `stale_note` | Read the log: a change is there. The note then answers `Stale` |
 | `Declined(request, code)` | The relay said twice that the log is closed, or that the request is too large. Nothing is sent any more. The log may have the request already, so read on, and try to `withdraw` it after each page. If the cause is mended, queue its text again |
-| `Pending` | Read on: a fetched entry may shut a device out |
+| `Pending` | Read on. A fetched entry may shut a device out, or the client still needs a fresh page or entries announced by a wait |
 | `Group(Revoked)` | A note waits, and a member is revoked. [Announce the revocation, and remove the device](#removing-a-device) first |
 | `Group(OlderDirectory)`, `Group(Directory(Another))` | As for `queue`: nothing leaves |
 | `Unwelcome(request)` | A device that this change or this [welcome](#letting-others-in) lets in was revoked, or removed, since. It was not sent. Read on, and `withdraw` it. If the answer is `NotWaiting`, the log has it, or another change won: `members` tells. After a welcome, an administrator removes those of its devices that are still members, so tell the owner when this device is not one. Then invite again the ones that you still want in |
@@ -67,7 +161,7 @@ To send several notes, queue them all, then flush them all.
 
 When a note never gets through, `abandon` gives it up whatever the relay said. It also lets go of an announcement, and `announce` then signs another one. **Write down that the text is given up before you call it**, and call it again after a crash if the note still waits.
 
-`withdraw` and `abandon` only stop sending a note: it may be in the log already, or still arrive, and `consume` then answers `Sent`. The [message identifier](message.md) lets readers recognise a duplicate.
+`withdraw` and `abandon` only stop sending a note. It may be in the log already or still arrive. Account for each entry, but count only the first valid use of the same author and [message identifier](message.md) in this channel and profile.
 
 **A note can arrive after newer ones**, when the relay did not take it as it had said. Readers open it all the same, within the [limit](#limits) below.
 
@@ -144,6 +238,19 @@ Every member may do so at once. The first change in the log counts. The client l
 
 ## Reading
 
+**Call `client.observe_wait(&ready)` before deciding to send or act on a [wait](transport.md#waiting).** Give it only answers for this profile and device. It uses this channel's entry in `Ready.logs`, if any. The host handles `unavailable` separately. On a storage error hold work and retry the observation after recovery.
+
+This saves the highest number known without advancing `position`. Even a queued
+request waits for that number to be settled. **After `open`, `forget` or `Behind`,
+call `pull` and settle through the end announced by the first page that no longer
+lags before `flush_one`.**
+A lower answer leaves the stored maximum unchanged, so every restart needs this
+check, including one where the maximum already equals `position`. A wait at
+52 followed by a crash and a page ending at 51 gives `Behind`. A lower wait
+keeps the maximum and calls for another page. The host must settle every relevant
+log before [confirming work](daemon.md#claiming-work). Neither a successful
+`observe_wait` nor a `CaughtUp` page alone means that `consume` has done so.
+
 **Call `pull`, then `consume` until it answers nothing. Start again as long as `pull` answers `More`.** Both `pull` and `flush_one` check the relay version and the connected device. `Error::Version` names the versions the relay speaks.
 
 **`pull` fetches the page after the last entry settled, and `consume` takes only what the relay gave twice alike.** Neither the place of an entry nor its time is signed, and one false page would otherwise leave this device alone in its group. So each page is fetched twice, and the first `pull` that shows an entry answers `More`, or `Behind`. What differs from one answer to the next takes the place of what was held. Let no cache answer for the relay. Write between two calls if you need to: in a channel that never rests, there is always more.
@@ -157,7 +264,26 @@ Every member may do so at once. The first change in the log counts. The client l
 | `Control` | A signed entry that counts: see its `kind` |
 | `Worthless(reason)` | It counts for nothing, for anyone, and blocks nobody. For your own note, with `PastEpoch`: nobody read it, so queue its text again. `Frame(Format)`: this client may be out of date. `LaterEpoch`, `PastEpoch` or `Mls(_)`, for the notes of several devices, or of the only other one: this device may be alone in its group, as after a `skip` too soon. It can still read someone that a revoked device let in. Tell the owner, who asks those whose notes it cannot open whether they read its own. If they do not, [it has to come back](#the-directory-that-a-channel-goes-by), and writes again all that it wrote since the entry that was let pass |
 
-**Do your own writing inside the callback.** Once `consume` has returned, the key of that note is gone. The callback can run again for the same entry after a crash, so its writes must be repeatable. Return an error to undo everything.
+**Do your own writing inside the callback.** Once `consume` has returned, the key of that note is gone. The callback can run again for the same entry after a crash, so its writes must be repeatable. Returning an error leaves the client unchanged. The client cannot undo writes that the host has made.
+
+To share one restore and one commit across several notes, use
+`consume_batch(ledger, limit, budget, handle)` in the same loop. It gives the
+callback a nonempty vector of entries and judgements in log order, once per
+call. It stops at the first unconfirmed entry and at the smaller of `limit`
+and a page (256 entries). A zero limit does nothing. With a positive limit
+it tries the first ready entry even on a zero budget. The elapsed time check
+starts after the first group restore and runs between notes. It cannot
+interrupt I/O, processing one entry, the callback or the final commit.
+
+Only consecutive `Note` and `Sent` results share a batch. A control or a
+worthless entry gets its own call. If judging a later note fails, the client
+can rebuild and offer an earlier valid prefix. The failed entry remains for
+a later call. A shorter batch therefore does not mean the log is caught up.
+On success the client saves the group, position and fate of the requests
+together. A crash before this commit can repeat the whole callback, possibly
+with different batch boundaries. Deduplicate each effect by profile, log and
+position. Keep the host's writes durable before accepting the batch and
+respect the usual rules for a store that needs reopening.
 
 An error of `consume` changes nothing. The entry stays the oldest one, and nothing leaves meanwhile:
 
@@ -170,13 +296,39 @@ An error of `consume` changes nothing. The entry stays the oldest one, and nothi
 | `Stopped(Removed)` | This device was removed. Tell the owner. If it should be in, it is not a new device: call [`enter`](#coming-in) again, with an empty directory and a fresh key |
 | `Stopped(_)` otherwise | This device cannot open a change of the group, or was restored from an old state. Tell the owner, who first asks the other members about this entry. **If it stops them too, or counts for nothing, its author is the one that is alone**: the owner can `skip` it, and an administrator removes that author. If it counts for them, come back as a new device |
 
-**`Behind`, from `pull`, means that the relay showed or announced more than it now shows.** Try again, and tell the owner if it lasts. If the owner decides that the rest was false, `forget` drops the number announced and the entries not settled. Then `pull` again: what the log really has comes back.
+**`Behind`, from `pull`, means that the relay showed or announced more than it
+now shows.** Keep the affected work pending. Try again with backoff and tell
+the owner if it lasts. Only the owner can decide that an unconfirmed suffix
+was false. Forgetting it makes acknowledged requests eligible for retry.
+The settled position stays. A log ending before that position needs repair.
+
+- For a standalone client, first reconcile any host projection that still
+  needs a fetched entry. Only then call `client.forget()`.
+- For a local channel managed by a [device worker](daemon.md), stop outstanding
+  calls and obtain the owner's decision for the exact announced head. Call
+  `worker.forget_unsettled(&mut client, &mut inbox, expected_head)`. Supply
+  the channel's authoritative `Inbox` for this profile and admission. Its
+  `read` must succeed at the client's exact settled position. A staged input
+  awaiting client settlement gives `Pending`. Replay it with `consume` before
+  fetching another page or reconsidering the owner's decision. A standalone
+  `client.forget()` could erase the only copy needed for replay and would leave
+  the worker's hold in place.
+
+After checking the projection, the worker resets the client before updating
+its own record. If interrupted, reopen all three stores and reconcile the hold.
+When replay is impossible, follow the [projection recovery procedure](daemon.md#recovering-a-projection).
+Read a fresh page and the current controls, then reconcile outstanding work
+before resuming.
 
 **`skip` goes past an entry without judging it. Leave it to the owner**: it is final, and a change or a revocation that counts for the others cuts this device off. `oldest` gives the entry to show them, with its number, kind and author. The relay must have given it twice: `skip` answers `NotWaiting` otherwise. **When it cites a line of the directory that is not there, [post one of your own first](#a-line-that-is-not-there).** Before you call it, write down the position of the directory by which the owner decided: when the right one does not have it, [this device has to come back](#the-directory-that-a-channel-goes-by). An entry that the log does not have is for `forget`, never for `skip`. A change of this very device that is skipped is let go.
 
 `pull` can also answer `BadPage`: the page contradicts itself, and nothing of it was kept. Ask again, and tell the owner if it lasts. `Emptied` means that an entry that this device needed has passed its retention. Ask once more. If the answer stays the same, come back as a new device.
 
 ## The directory that a channel goes by
+
+The steps below concern a disputed history under the same organisation key.
+For a new directory log follow the [restore procedure](setup.md#after-a-restore).
+For another organisation key follow the [new fingerprint procedure](directory.md#when-the-organisations-key-is-lost-or-stolen).
 
 The relay orders the directory too. It can hide the end of it, as a server that lags does, or show something else to some of the devices. **A channel goes for good by the lines that decided something in it**: those that the changes and the revocations that counted cite, and those that this device cites in what it writes. `directory` names the last of them. By another directory, this device would judge the next entries otherwise than the others, so every call that writes, sends or reads refuses it:
 
@@ -223,3 +375,60 @@ So the owner lets it pass only after a line of your own:
 - **The relay can show an old request to come in again.** An administrator then removes a device that is well, and it comes back by its new invitation.
 - **A member that lies can stop the others.** A change can be made so that some members cannot open it. They get `Stopped(_)`, and the entry names its author. It may count for nobody: when the others go on as if it was not there, the owner can `skip` it.
 - No vault, no durable application history, no resynchronisation after retention loss. The storage format is not a public interchange format.
+
+## Waiting briefly for a burst
+
+The usual `observe_wait` loop can pull immediately. An opt-in host may call
+`observe_for_batch(ready, target, max_delay)` **instead**. It records the
+same head before returning. Only a fresh advance on one previously
+caught-up channel with empty inbox and outbox can return a deadline.
+The gap must be below the target, capped at one page. A zero delay or
+target disables waiting. Multiple announced logs, any unavailable log,
+a regression or the first wait after reopening or forgetting give no delay.
+
+* On `None`, follow the normal wait result immediately. On `Some(deadline)`,
+  schedule the first pull by that monotonic instant. The budget starts at
+  the call and includes the time spent saving. The client never sleeps.
+  Interrupt the wait for local work, another channel or a full batch.
+  Keep the original deadline. A repeated or newer announcement while
+  behind gives no new allowance.
+* A head does not reveal what follows. Even a revocation can incur this
+  delay. Use zero where that matters. Scheduling, fetching, verification
+  and persistence can take longer. The separate `consume_batch` budget
+  starts during processing. It does not bound delivery time.
+* Do both pulls and handle controls as before. No scheduling hint confirms
+  an entry or authorizes a send. Discard the timer on restart. The stored
+  head still counts, and a fresh page is required before sending.
+
+## Skipping an empty batch
+
+`consume_batch_with_status` takes the same arguments as `consume_batch`.
+A successful nonempty commit returns `Some((value, more))`. The client
+checks the next entry in the same working copy. When `more` is true, try
+another batch even if the previous one was short. Its first entry has been
+fetched twice but may need a newer directory or stop the client. When false,
+skip the final empty call and follow the progress from `pull`. A partial
+page may still need another fetch. Discard this hint across a restart or
+any intervening operation. It grants no permission to send.
+
+## Profiling local work
+
+The optional `profiling` feature records elapsed time, calls and byte counts
+by stage. Call `agora_client::profile::take()` on each worker to collect and
+reset its counters. They include failed attempts and contain no message,
+path or identifier. Times overlap. For instance, a commit includes encoding,
+encryption, writing, syncing the file, renaming and syncing the directory.
+The file counters include the envelope. Encoding, decoding, encryption and
+decryption count bytes of the serialized state. A group read or write includes the underlying
+file operations. The commit span covers publishing the manifest and excludes
+staging the group. One logical commit can therefore involve two file writes,
+two file syncs and two directory syncs. An ordinary build has no counters.
+
+To compare settling eight ready notes one by one and in a single batch
+for groups of 2, 16 and 100 devices, run the following local test on an
+otherwise idle filesystem. It prints one line of aggregate JSON per sample.
+It excludes group creation, both fetches and the warm-up round.
+
+```sh
+cargo test --locked --release -p agora-client --features profiling --test profile -- --ignored --nocapture
+```

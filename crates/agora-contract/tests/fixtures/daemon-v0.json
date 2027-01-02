@@ -1,0 +1,179 @@
+{
+  "version": 0,
+  "settings": {"version": "agora.config/0", "preset": "careful"},
+  "profiles": {
+    "label": "release-room",
+    "log": "00000000000000000000000000000003",
+    "session": "one-0001",
+    "history": "claims, race, A first",
+    "steps": [
+      ["stage_first", "blocked"],
+      ["restart", "blocked"],
+      ["stage_first", "blocked"],
+      ["commit", "first"],
+      ["restart", "first"],
+      ["switch_root", "blocked"],
+      ["restore_second", "second"],
+      ["restart", "second"],
+      ["return_first", "first"]
+    ]
+  },
+  "claims": [
+    {
+      "name": "restart after confirming the first claim but before replying",
+      "history": "claims, race, A first",
+      "attempt": {
+        "author": {"agent": "d4f0bc5a29de06b510f9aa428f1eedba"},
+        "message": {
+          "format": "agora.message/0", "id": "00000000000000000000000000000001",
+          "kind": "claim", "session": "one-0001", "text": "I take it.",
+          "body": {
+            "of": {"person": "38a81e87e79631e602bf5fbd307ce2fc", "id": "ab530a13e45914982b79f9b7e3fba994"},
+            "generation": 1, "seconds": 60
+          }
+        }
+      },
+      "steps": [
+        ["dispatch", "pending"],
+        [{"ack": 2}, "pending"],
+        [{"read": 3}, "confirmed"],
+        ["restart", "suspended"],
+        [{"read": 3}, "confirmed"],
+        [{"read": 5}, "lost"]
+      ]
+    },
+    {
+      "name": "the rival wrote first",
+      "history": "claims, race, B first",
+      "attempt": {
+        "author": {"agent": "d4f0bc5a29de06b510f9aa428f1eedba"},
+        "message": {
+          "format": "agora.message/0", "id": "00000000000000000000000000000002",
+          "kind": "claim", "session": "one-0001", "text": "I take it.",
+          "body": {
+            "of": {"person": "38a81e87e79631e602bf5fbd307ce2fc", "id": "ab530a13e45914982b79f9b7e3fba994"},
+            "generation": 1, "seconds": 60
+          }
+        }
+      },
+      "steps": [
+        ["dispatch", "pending"],
+        [{"ack": 3}, "pending"],
+        [{"read": 2}, "suspended"],
+        [{"read": 3}, "lost"]
+      ]
+    },
+    {
+      "name": "the relay acknowledged the rival's entry and our own claim appeared later",
+      "history": "claims, race, B first",
+      "attempt": {
+        "author": {"agent": "d4f0bc5a29de06b510f9aa428f1eedba"},
+        "message": {
+          "format": "agora.message/0", "id": "00000000000000000000000000000002",
+          "kind": "claim", "session": "one-0001", "text": "I take it.",
+          "body": {
+            "of": {"person": "38a81e87e79631e602bf5fbd307ce2fc", "id": "ab530a13e45914982b79f9b7e3fba994"},
+            "generation": 1, "seconds": 60
+          }
+        }
+      },
+      "steps": [
+        ["dispatch", "pending"],
+        [{"ack": 2}, "pending"],
+        [{"read": 2}, "suspended"],
+        ["restart", "suspended"],
+        [{"read": 2}, "suspended"],
+        [{"read": 3}, "lost"],
+        [{"read": 4}, "lost"]
+      ]
+    },
+    {
+      "name": "a wait survived a crash before answering",
+      "history": "claims, race, A first",
+      "attempt": {
+        "author": {"agent": "d4f0bc5a29de06b510f9aa428f1eedba"},
+        "message": {
+          "format": "agora.message/0", "id": "00000000000000000000000000000001",
+          "kind": "claim", "session": "one-0001", "text": "I take it.",
+          "body": {
+            "of": {"person": "38a81e87e79631e602bf5fbd307ce2fc", "id": "ab530a13e45914982b79f9b7e3fba994"},
+            "generation": 1, "seconds": 60
+          }
+        }
+      },
+      "steps": [
+        ["dispatch", "pending"],
+        [{"wait": 5}, "pending"],
+        [{"wait": 3}, "suspended"],
+        ["restart", "suspended"],
+        [{"read": 3}, "suspended"],
+        [{"read": 5}, "lost"]
+      ]
+    },
+    {
+      "name": "a timeout leaves the claim unresolved",
+      "history": "claims, takeover after a clock regression",
+      "attempt": {
+        "author": {"agent": "d4f0bc5a29de06b510f9aa428f1eedba"},
+        "message": {
+          "format": "agora.message/0", "id": "00000000000000000000000000000001",
+          "kind": "claim", "session": "one-0001", "text": "I take it.",
+          "body": {
+            "of": {"person": "38a81e87e79631e602bf5fbd307ce2fc", "id": "ab530a13e45914982b79f9b7e3fba994"},
+            "generation": 1, "seconds": 60
+          }
+        }
+      },
+      "steps": [
+        ["dispatch", "pending"],
+        ["timeout", "suspended"],
+        [{"read": 3}, "confirmed"],
+        [{"read": 4}, "lost"]
+      ]
+    }
+  ],
+  "drafts": [
+    {
+      "name": "unsent when the owner stopped the agent",
+      "steps": [
+        ["offline", "hold"],
+        ["stop", "hold"],
+        ["new_member", "hold"],
+        ["restart", "hold"],
+        ["unsent", "hold"],
+        ["resume", "ask_again"],
+        ["approve_replacement", "send"]
+      ]
+    },
+    {
+      "name": "the first copy already counted",
+      "steps": [
+        ["offline", "hold"],
+        ["stop", "hold"],
+        ["new_member", "hold"],
+        ["restart", "hold"],
+        ["accepted", "complete"],
+        ["resume", "complete"]
+      ]
+    },
+    {
+      "name": "a new member alone changes the approval",
+      "steps": [
+        ["offline", "hold"],
+        ["new_member", "hold"],
+        ["unsent", "ask_again"],
+        ["approve_replacement", "send"]
+      ]
+    },
+    {
+      "name": "no change of audience or reason",
+      "steps": [
+        ["offline", "hold"],
+        ["stop", "hold"],
+        ["restart", "hold"],
+        ["resume", "hold"],
+        ["unsent", "send"]
+      ]
+    }
+  ]
+}

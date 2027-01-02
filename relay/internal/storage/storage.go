@@ -30,6 +30,9 @@ func Turns(ctx context.Context, conflict error, step func() error) error {
 		if !errors.Is(err, conflict) {
 			return err
 		}
+		if o := Observation(ctx); o != nil && o.Conflict != nil {
+			o.Conflict()
+		}
 		select {
 		case <-ctx.Done():
 			return fmt.Errorf("agora: other writes kept coming first: %w", ctx.Err())

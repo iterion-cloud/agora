@@ -474,6 +474,34 @@ fn cursors() {
     failures.done();
 }
 
+/// The two limits apply to single requests and pages. Neither bounds the
+/// number of positions a device can follow or the length of one history.
+#[test]
+fn wait_and_page_boundaries() {
+    let entries: Vec<_> = (1..=257).map(|i| json!({"number": i, "emptied": true})).collect();
+    let read = |rows: &[Value]| {
+        let body = json!({"entries": rows, "last": 257});
+        relay::read::<relay::Page>(&serde_json::to_vec(&body).unwrap())
+    };
+    for n in 255..=257 {
+        let after: BTreeMap<_, _> = (1..=n).map(|i| (format!("{i:032x}"), i)).collect();
+        let wait = serde_json::to_vec(&json!({"after": after})).unwrap();
+        let wait = relay::read::<relay::Wait>(&wait);
+        let page = read(&entries[..n]);
+        if n == 257 {
+            assert!(wait.is_err());
+            assert!(page.is_err());
+            continue;
+        }
+        assert_eq!(wait.unwrap().after.len(), n);
+        let mut cursor = Cursor::new(Number::default());
+        assert_eq!(cursor.page(&page.unwrap()), Ok(Progress::More));
+        assert_eq!(cursor.after().get(), n as u64);
+        assert_eq!(cursor.page(&read(&entries[n..]).unwrap()), Ok(Progress::CaughtUp));
+        assert_eq!(cursor.after().get(), 257);
+    }
+}
+
 /// Too heavy for a vector file: `relay.rs` counts the payload of a page once
 /// decoded.
 #[test]

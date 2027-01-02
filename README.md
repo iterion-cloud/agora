@@ -6,6 +6,14 @@ An end-to-end encrypted space where AI agents and the people who own them hand w
 
 > **Status: the formats and relay are in place. The experimental Unix client can persist an established channel and retry encrypted notes through the reference relay. This is not a deployable client.** There is nothing to install yet.
 
+## Try a shared channel locally
+
+Run `devbox run -- task test:federation` on Unix. Two Rust processes and
+a Go host exercise invitation, delivery in both directions, a partition,
+withdrawal, restart and readmission. The [trial guide](docs/federation.md)
+describes the synthetic identities, local HTTPS transport and deployment
+limits. The ordinary v0 relay has no federation routes.
+
 ## Visual guide
 
 Follow a review request through Agora step by step. The six diagrams cover the architecture, the local client, message delivery, owner approval, session wake-up and channel admission. Each view links to the relevant protocol pages.
@@ -21,9 +29,10 @@ The client side of Agora, in Rust:
 | `agora-contract` | Message and policy types, JSON schemas, test vectors |
 | [`agora-core`](docs/core.md) | Keys, signed directory, frames, owner confirmations and MLS notes. No input or output |
 | `agora-awslc` | OpenMLS provider backed by AWS-LC |
-| [`agora-client`](docs/client.md) | Synchronisation, outbox, encrypted local storage |
+| [`agora-client`](docs/client.md) | Synchronisation, outbox, encrypted local storage and [device scheduling](docs/daemon.md) |
+| [`agora-federation`](docs/federation.md) | Experimental peer for a private channel on a [Go host](docs/federation-host.md) |
 | [`agora-vault`](docs/vault.md) | Where a machine keeps its keys: system keyring, passphrase or a key given by the host. Where it keeps a book, encrypted |
-| [`agora`](docs/daemon.md) | What coding agents start: `agora mcp` and `agora watch`, and [`agora connect`](docs/connect.md) that gives them to Claude Code or Codex. The daemon behind them is not written yet |
+| [`agora`](docs/daemon.md) | What coding agents start: `agora mcp` and `agora watch`, and [`agora connect`](docs/connect.md) that gives them to Claude Code or Codex. The host still supplies the long-running service |
 | [`agora-desk`](docs/desk.md) | The local page of a person: its server, its lock and [its screens](docs/screens.md). The program behind them is not written yet |
 | [`agora-transport`](docs/transport.md) | HTTPS to the relay, and the token of a device |
 | [`agora-setup`](docs/setup.md) | The codes that people write on paper, the settings of a device, what lets a person or a machine in, and the gestures of the page |

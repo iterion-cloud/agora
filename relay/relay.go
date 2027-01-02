@@ -385,11 +385,32 @@ func (r *Relay) Append(ctx context.Context, c Caller, id string, read func() (Ap
 	defer cancel()
 	e := Entry{Org: c.Org, Log: id, Request: requestDigest(c.Device, a.Request), Content: contentDigest(a)}
 	v := &volume{relay: r, org: c.Org, bytes: rowBytes + int64(len(a.Payload))}
+	// A Store wrapper may implement its own Reserve or Insert. Never bypass it.
+	local, _ := r.store.(*MemoryStore)
+	tail := r.store.Tail
+	tailCtx := ctx
+	if local != nil && local.journal != nil {
+		// A retry only needs metadata. Do not fetch a payload before
+		// checking the caller's current right to read this log.
+		tail = local.retryTail
+	} else if local == nil {
+		// Preserve admission ordering if a wrapper delegates to a file store.
+		tailCtx = context.WithValue(ctx, appendLookup{}, true)
+	}
+	if a.Kind != KindNote {
+		local = nil
+	}
 	var out Appended
 	err = storage.Turns(ctx, ErrTaken, func() error {
-		head, known, err := r.store.Tail(ctx, id, e.Request)
+		head, known, err := tail(tailCtx, id, e.Request)
 		if err != nil {
 			return err
+		}
+		// Order concurrent notes before checking membership. A slow check
+		// must not place its author behind a post made after their removal.
+		var order uint64
+		if local != nil && local.journal != nil {
+			order = local.journal.notes.next.Add(1)
 		}
 		l, err := r.again(ctx, &c, id, r.readable)
 		if err != nil {
@@ -409,9 +430,6 @@ func (r *Relay) Append(ctx context.Context, c Caller, id string, read func() (Ap
 		case a.Kind == KindNote && int64(a.Cites.Number) < head.Change:
 			return &Refusal{Code: CodeStaleNote, Text: "a group change came first: read it, then write again", LastChange: uint64(head.Change)}
 		}
-		if err := v.reserve(ctx); err != nil {
-			return err
-		}
 		e.Number, e.Change = head.next(), head.Change
 		if a.Kind == KindChange {
 			e.Change = e.Number
@@ -423,7 +441,15 @@ func (r *Relay) Append(ctx context.Context, c Caller, id string, read func() (Ap
 		if l.Audience != AudienceDirectory {
 			e.Body.Ages = e.Body.Time
 		}
-		if err := v.wrote(r.store.Insert(ctx, e)); err != nil {
+		switch {
+		case local != nil && v.directory == nil && local.journal != nil:
+			err = local.groupNote(&pendingNote{ctx: ctx, entry: &e, caller: c, order: order, limit: r.limits.OrganisationBytes})
+		case local != nil && v.directory == nil:
+			err = local.insertNote(ctx, e, r.limits.OrganisationBytes)
+		default:
+			err = v.insert(ctx, e)
+		}
+		if err != nil {
 			return err
 		}
 		out = appended(e)
@@ -457,6 +483,13 @@ type volume struct {
 	directory *Caller
 	held      []string // the accounts of the counts raised, "" for the organisation's
 	stays     bool
+}
+
+func (v *volume) insert(ctx context.Context, e Entry) error {
+	if err := v.reserve(ctx); err != nil {
+		return err
+	}
+	return v.wrote(v.relay.store.Insert(ctx, e))
 }
 
 func (v *volume) reserve(ctx context.Context) error {
@@ -604,6 +637,9 @@ func (r *Relay) Wait(ctx context.Context, c Caller, w Wait, stop <-chan struct{}
 func (r *Relay) look(ctx context.Context, c Caller, w Wait) (Ready, error) {
 	ready := Ready{Logs: map[string]uint64{}, Unavailable: []string{}}
 	ids := slices.Sorted(maps.Keys(w.After))
+	if o := storage.Observation(ctx); o != nil && o.HeadRead != nil {
+		o.HeadRead()
+	}
 	heads, err := r.store.Heads(ctx, ids)
 	if err != nil {
 		return ready, err

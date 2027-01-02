@@ -57,6 +57,8 @@ the same configuration, whatever came to it first.
 - **A stop comes from any member**: the owner on any device, or a machine of the agent where
   someone typed `agora stop`. That machine stops at once, whatever the relay does, and tells
   the others through the home. To stop every agent, a client writes one `stop` in each home.
+  Remember each outstanding stop through a restart. Report which homes still await a write.
+  Even a stop read back from every log does not prove that an offline machine has seen it.
 - **Only a configuration starts the agent again**, with the same file or another. One that was
   confirmed before the stop does not, since the stop came after what its owner had read. A
   machine that was stopped by hand waits for a configuration that comes after its own stop.
@@ -124,4 +126,7 @@ of the message to send. The body says the rest:
   **The new draft takes the place of the first one**, whose approval counts for nothing from then on.
   An agent that goes on reading the channels that it had already read can so make its owner answer more
   than once for the same text.
-- A stop holds the drafts back, those that were approved too. They go on with the agent.
+- A stop holds the drafts back, those that were approved too. After a later configuration
+  starts the agent again, [check the log first](daemon.md#sending-again). A message already
+  accepted and valid needs no second send. Check each unsent draft again under the rules
+  above, including any change of audience while the machine was away.

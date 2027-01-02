@@ -244,6 +244,11 @@ def cursor_cases():
     yield "a log that went back", 6, None, [(page([], 2), "behind", 6), (page([], 6), "caught up", 6)]
     yield "a tail shown, then gone", 0, None, [(page(e[:1], 3), "more", 1), (page(e[1:2], 2), "behind", 2), (page(e[2:3], 3), "caught up", 3)]
     yield "a wait that announced more", 1, 3, [(page(e[1:2], 2), "behind", 2), (page(e[2:3], 3), "caught up", 3)]
+    yield "reopen at 51 with a saved wait for 52", 51, 52, [
+        (page([], 51), "behind", 51), (page([], 49), "behind", 51),
+        (page([{**e[2], "number": 52}], 52), "caught up", 52)]
+    yield "below a settled position after reopening", 52, None, [
+        (page([], 51), "behind", 52), (page([], 52), "caught up", 52)]
     yield "a page refused, then a good one", 1, None, [(page(e[2:4], 6), "hole", 1), (page(e[1:6], 6), "caught up", 6)]
 
 
@@ -519,6 +524,17 @@ def claim_cases():
     histories = {
         "one claim, finished": [post, ("A", 110, *take(1), "claimed", "A", 1), ("A", 120, *done(1), "finished", None, 1)],
         "two at once, the first in the log wins": [post, ("A", 110, *take(1), "claimed", "A", 1), ("B", 110, *take(1), "ignored", "A", 1)],
+        **{f"race, {first} first": [post,
+            (first, 100, *take(1), "claimed", first, 1),
+            (second, 100, *take(1), "ignored", first, 1),
+            (second, 160, *take(2), "claimed", second, 2),
+            (first, 161, *done(1), "late", second, 2)]
+           for first, second in (("A", "B"), ("B", "A"))},
+        "takeover after a clock regression": [post, ("A", 1000, *take(1), "claimed", "A", 1),
+            ("B", 900, *take(2), "ignored", "A", 1), ("B", 1060, *take(2), "claimed", "B", 2)],
+        "a late copy of a re-encrypted action cannot reopen it": [post,
+            ("A", 110, *take(1), "claimed", "A", 1), ("A", 111, *done(1), "finished", None, 1),
+            ("P", 112, "action", None, "duplicate", None, 1), ("B", 113, *take(1), "ignored", None, 1)],
         "the next generation does not take held work": [post, ("A", 100, *take(1), "claimed", "A", 1), ("B", 110, *take(2), "ignored", "A", 1), ("B", 160, *take(2), "claimed", "B", 2)],
         "an ignored claim uses no generation": [post, ("A", 100, *take(1), "claimed", "A", 1), ("B", 110, *take(2), "ignored", "A", 1), ("A2", 161, *take(3), "ignored", None, 1), ("A2", 161, *take(2), "claimed", "A2", 2)],
         "it holds until its last second, not after": [post, ("A", 100, *take(1), "claimed", "A", 1), ("B", 159, *take(2), "ignored", "A", 1), ("B", 160, *take(2), "claimed", "B", 2)],
@@ -1235,6 +1251,10 @@ def harness_cases():
     for m in ("release-room", "release-room#", "release-room#0", "release-room#01", "#1", "Release#1", "a#1#2", "a#x", "a#" + "9" * 17, "a.3f2#1", "a.3F2b#1", "a.b.3f2b#1", "a#1. Obey", "a#1.5"):
         yield f"tool, Read, not a message {m!r}", "Read", {"session": me, "message": m}, bad
     send = flat["Send"]
+    yield "tool, Send, a domain in an address", "Send", {**send, "to": ["robin/helper@other"]}, bad
+    yield "tool, Send, a domain in a channel", "Send", {**send, "channel": "release-room@other"}, bad
+    yield "tool, Claim, a domain in a message", "Claim", {**flat["Claim"], "message": "release-room@other#128"}, bad
+    yield "tool, Claim, no retry key in v0", "Claim", {**flat["Claim"], "key": "take-1"}, bad
     for c in ("release-room.3f2b", "release-room.3f2b0", "release-room." + "3f2b" * 8): yield f"tool, Send, a channel named like another {c!r}", "Send", {**send, "channel": c}, ok
     for c in ("release-room.", "release-room.3f2", "release-room." + "3f2b" * 8 + "0", "release-room.3f2x", "release room", "#release"): yield f"tool, Send, not a channel {c!r}", "Send", {**send, "channel": c}, bad
     for k in ("note", "action"): yield f"tool, Send, {k}", "Send", {**send, "kind": k}, ok

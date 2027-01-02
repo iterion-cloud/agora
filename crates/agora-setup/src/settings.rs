@@ -110,7 +110,7 @@ pub enum Error {
     /// This field does not hold what it should.
     Wrong(&'static str, String),
     Unknown(String),
-    /// The settings of this other device are there. Nothing else names its vault.
+    /// The folder belongs to a different device or organisation. Nothing else names its vault.
     Taken(DeviceId),
 }
 
@@ -131,7 +131,9 @@ impl fmt::Display for Error {
             Self::Missing(name) => write!(f, "{NAME} lacks `{name}`"),
             Self::Wrong(name, why) => write!(f, "`{name}` of {NAME} is wrong: {why}"),
             Self::Unknown(name) => write!(f, "{NAME} has an unknown field: {name:?}"),
-            Self::Taken(device) => write!(f, "{NAME} is there for another device: {device}"),
+            Self::Taken(device) => {
+                write!(f, "{NAME} belongs to another device or organisation (device {device})")
+            }
         }
     }
 }
@@ -191,12 +193,14 @@ impl Settings {
     /// the old ones or the new ones, whole. One program writes at a time: the one that holds the
     /// vault. After an error of the disk, write again: the new ones may be in place and not last.
     ///
-    /// Those of another device stay, and those that cannot be read.
+    /// Those of another device or organisation stay, and those that cannot be read.
     pub fn write(&self, folder: &Path) -> Result<(), Error> {
         let folder = &plain(folder);
         DirBuilder::new().recursive(true).mode(0o700).create(folder)?;
         match Self::read(folder) {
-            Ok(there) if there.device != self.device => return Err(Error::Taken(there.device)),
+            Ok(there) if there.device != self.device || there.organisation != self.organisation => {
+                return Err(Error::Taken(there.device));
+            }
             Ok(_) | Err(Error::Absent) => (),
             Err(why) => return Err(why),
         }

@@ -68,18 +68,25 @@ impl KeyShareSelector for StrongestAlone {
     }
 }
 
-fn config(settings: &Settings) -> Result<ClientConfig, Invalid> {
+fn config(settings: &Settings, private_only: bool) -> Result<ClientConfig, Invalid> {
     let mut provider = aws_lc_rs::default_provider();
     provider.cipher_suites =
         vec![cipher_suite::TLS13_AES_256_GCM_SHA384, cipher_suite::TLS13_CHACHA20_POLY1305_SHA256];
     provider.kx_groups = vec![kx_group::SECP384R1MLKEM1024, kx_group::X25519MLKEM768];
-    if settings.accept_classical_key_exchange {
+    if private_only {
+        provider.kx_groups = vec![kx_group::SECP384R1MLKEM1024];
+        provider.cipher_suites = vec![cipher_suite::TLS13_AES_256_GCM_SHA384];
+    } else if settings.accept_classical_key_exchange {
         provider.kx_groups.push(kx_group::SECP384R1);
     }
     let signatures = if settings.accept_p256_certificates { &WITH_P256 } else { &STRONG };
     provider.signature_verification_algorithms = signatures.get();
 
-    let mut roots = RootCertStore { roots: webpki_roots::TLS_SERVER_ROOTS.to_vec() };
+    let mut roots = if private_only {
+        RootCertStore::empty()
+    } else {
+        RootCertStore { roots: webpki_roots::TLS_SERVER_ROOTS.to_vec() }
+    };
     for authority in &settings.authorities {
         roots.add(authority.clone()).map_err(|_| Invalid("a private authority is unreadable"))?;
     }
@@ -102,8 +109,8 @@ pub(crate) struct Tls {
     agreed: Arc<Mutex<Option<NamedGroup>>>,
 }
 impl Tls {
-    pub fn new(settings: &Settings) -> Result<Self, Invalid> {
-        Ok(Self { config: config(settings)?.into(), agreed: Arc::default() })
+    pub fn new(settings: &Settings, private_only: bool) -> Result<Self, Invalid> {
+        Ok(Self { config: config(settings, private_only)?.into(), agreed: Arc::default() })
     }
     /// Where each request writes the group of the connection that carries it.
     pub fn agreed(&self) -> Arc<Mutex<Option<NamedGroup>>> {

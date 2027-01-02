@@ -7,9 +7,20 @@ import (
 	"go.mongodb.org/mongo-driver/v2/bson"
 
 	"github.com/iterion-cloud/agora/relay"
+	"github.com/iterion-cloud/agora/relay/internal/loadtest"
 	"github.com/iterion-cloud/agora/relay/internal/mongotest"
 	"github.com/iterion-cloud/agora/relay/mongostore"
 )
+
+// Each front end has its own client. A reader must see writes through either one.
+func TestMongoLoad(t *testing.T) {
+	connect := mongotest.Servers(t)
+	c := loadtest.Config{Devices: 10, Team: 5, Global: 50, Rate: 4, Bytes: 1024, Writers: 2, Seconds: 1, Drain: 10}
+	report, err := loadtest.Run(mongotest.Context(t), c, mongostore.New(connect(t)), mongostore.New(connect(t)))
+	if err != nil || report.Append.Count != 4 || report.Read.Count != 30 || report.Relays != 2 {
+		t.Fatalf("two relay trial failed (%T), %d appends, %d reads", err, report.Append.Count, report.Read.Count)
+	}
+}
 
 func TestMongoStore(t *testing.T) {
 	connect := mongotest.Servers(t)

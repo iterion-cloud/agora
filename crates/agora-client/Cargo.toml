@@ -7,6 +7,9 @@ repository.workspace = true
 publish.workspace = true
 version.workspace = true
 
+[features]
+profiling = []
+
 [dependencies]
 agora-contract = { path = "../agora-contract" }
 agora-core = { path = "../agora-core" }

@@ -53,13 +53,20 @@ too, a measure shows nothing. After five of them the check fails with `not measu
 could tell, which is not to say that the relay is late.
 
 A server that lags behind the one that took an entry is asked again for a second. Pages may be of
-any size, and lists in any order. But a wait with nothing to say lasts `wait_seconds`, and one
-with something to say answers within half of that, or two seconds. The reader that times it may
-be sent to a server that lags: a wait that is late by less than that second can pass.
+any size within the contract, and lists in any order. A quiet wait lasts `wait_seconds`.
+After a visible change, the check allows the greater of two seconds and half of
+`wait_seconds`. A reader sent to a server that lags can miss a delay of up to a second.
+
+The checker exercises a wait naming 256 logs, a changed number in either direction
+and removal during a wait. The body checks reject 257 logs in one request. A device
+can issue successive waits for different sets. These checks measure neither its
+time to revisit every log nor the capacity of a deployment.
 
 ## What it cannot see
 
 - An entry emptied after its retention, and what a retry gets then.
+- What a retry gets on another server after a lost reply.
+- A list or wait failing as a whole when one backing store cannot answer.
 - The ceilings on rate, on volume and on the waits of a device.
 - What happens to a wait when the server stops.
 - An accepted entry lost when the server is killed.
@@ -67,7 +74,11 @@ be sent to a server that lags: a wait that is late by less than that second can 
 - What becomes of the places of an account that leaves the organisation and comes back.
 - A body that never comes whole.
 
-The relay proves these with tests of its own.
+The relay proves these with tests of its own. The Go suite in `relay/suite_test.go`
+forces lost replies across two relay instances, then closes the log, empties the entry
+and removes access. It also checks a shared volume limit and a device with one open
+wait and a log outside that wait. It injects a failure while reading the ends of
+several logs.
 
 ## The relay in memory
 
