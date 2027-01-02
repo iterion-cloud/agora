@@ -122,7 +122,8 @@ impl Client {
                 let request = ids::request(&agora_awslc::AwsLc).map_err(|_| Error::Random)?;
                 taken.push(Taking { device: to.clone(), request, package: None });
                 let last = taken.len() - 1;
-                self.store.commit(&state)?;
+                self.store.save(&mut state)?;
+                self.store.check()?;
                 last
             }
         };
@@ -134,7 +135,7 @@ impl Client {
         if let Err(why) = check(&given.package) {
             // The next call asks for another one.
             state.invitations.taken.remove(i);
-            self.store.commit(&state)?;
+            self.store.save(&mut state)?;
             return Err(why.into());
         }
         if group.policy().policy.class != Class::Public {
@@ -142,7 +143,7 @@ impl Client {
         }
         state.invitations.taken[i].package = Some(given.package);
         state.invitations.entry_bytes = relay.limits.entry_bytes.get();
-        self.store.commit(&state)
+        self.store.save(&mut state)
     }
     /// Put an account on the access list of the log. The list protects no content.
     fn let_read(&self, t: &impl Transport, account: &AccountId) -> Result<(), Error> {
@@ -221,6 +222,6 @@ impl Client {
     }
     /// Who reads what is written here: the devices of the group.
     pub fn members(&self) -> Result<Vec<DeviceId>, Error> {
-        Ok(self.store.read()?.load(&self.log)?.1.members().collect())
+        Ok(self.store.read()?.load(&self.store, &self.log)?.1.members().collect())
     }
 }

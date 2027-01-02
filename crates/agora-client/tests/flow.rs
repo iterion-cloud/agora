@@ -7,10 +7,12 @@ use agora_awslc::AwsLc;
 use agora_client::{Error, Transport};
 use agora_contract::{
     Fields,
+    claims::{Claims, Effect},
     frame::{Detail, Frame},
     ids::{Number, Payload},
+    message::{Content, Identity, Message},
     policy::Writers,
-    relay::{Chain, Code, Entry, Kind, Page, Progress, Slot},
+    relay::{Chain, Code, Entry, Kind, Page, Progress, Ready, Slot},
 };
 use agora_core::{
     directory::Sight,
@@ -149,6 +151,26 @@ fn a_note_that_the_log_has_is_not_withdrawn() {
     assert_eq!(alice.heard, ["pay the invoice"]);
 }
 
+#[test]
+fn a_lost_answer_before_an_invitation_needs_no_resend() {
+    let g = Grown::new();
+    let (mut alice, mut bob) = both(&g);
+    let link = Link::new(&g, &g.member.id);
+    bob.queue(b"before").unwrap();
+    link.lose.set(true);
+    assert!(matches!(bob.flush_one(&link), Err(Error::Transport)));
+    let change = alice.invite_agent();
+    bob.reopen();
+    let ready =
+        Ready { logs: [(bob.log.clone(), change.number.into())].into(), ..Ready::default() };
+    bob.client().observe_wait(&ready).unwrap();
+    assert!(matches!(bob.flush_one(&link), Err(Error::Pending)));
+    assert_eq!(bob.read(&link).1, ["sent", "change"]);
+    assert!(bob.flush_one(&link).unwrap().is_none());
+    assert_eq!(link.posts.get(), 1);
+    assert_eq!(alice.heard, ["before"]);
+}
+
 /// The host may call `flush_one` after each page, in a channel that never rests.
 #[test]
 fn a_request_refused_for_good_is_not_sent_again() {
@@ -192,10 +214,10 @@ fn a_note_given_up_is_not_sent_again_and_is_known_when_it_comes_back() {
     }
     bob.reopen();
     assert_eq!(bob.client().waiting().unwrap(), [next]);
-    bob.flush(&link);
     bob.fetch(&link);
     let given_up = bob.consume();
     assert!(matches!(given_up.as_ref().map(Option::as_deref), Ok(Some("sent"))));
+    bob.flush(&link);
     assert_eq!(bob.read(&link).1, ["sent"]);
     assert!(bob.client().waiting().unwrap().is_empty());
     alice.catch_up();
@@ -323,7 +345,18 @@ fn a_note_let_go_is_known_when_the_relay_took_it_too_late() {
     let (mut alice, mut bob) = both(&g);
     let link = Link::new(&g, &g.member.id);
     g.world.faults().takes_stale_notes.store(true, Relaxed);
-    let one = bob.queue(b"one").unwrap();
+    let author = Identity::Person(g.member_person.clone());
+    let message = Message {
+        id: agora_core::ids::message(&agora_awslc::AwsLc).unwrap(),
+        text: "one".into(),
+        session: None,
+        to: vec![],
+        reply_to: None,
+        hops: 0,
+        content: Content::Note,
+    };
+    let text = message.write(&author).unwrap();
+    let one = bob.queue(&text).unwrap();
     for _ in 0..2 {
         alice.post(Detail::Change, b"\0\x01\0\x02 not a commit".to_vec());
     }
@@ -339,10 +372,24 @@ fn a_note_let_go_is_known_when_the_relay_took_it_too_late() {
     assert_eq!(bob.consume().unwrap().unwrap(), "Encoding");
     assert!(matches!(bob.flush_one(&link), Err(Error::Stale(r)) if r == one));
     bob.client().withdraw(&one).unwrap();
-    bob.queue(b"two").unwrap();
-    assert_eq!(bob.read(&link).1, ["Encoding", "sent"]);
+    let two = bob.queue(&text).unwrap();
+    assert_ne!(one, two);
+    bob.flush(&link);
+    assert_eq!(bob.read(&link).1, ["Encoding", "sent", "sent"]);
     alice.catch_up();
-    assert_eq!(alice.heard, ["one"]);
+    // Both physical entries can be opened. Only the first message counts.
+    let entries = g.world.page(&g.admin.id, &alice.log, 0).unwrap();
+    let notes: Vec<_> = entries.iter().filter(|e| e.kind == Kind::Note).collect();
+    assert_eq!(notes.len(), 2);
+    assert_eq!(notes[0].request, one);
+    assert_eq!(notes[1].request, two);
+    assert_eq!(alice.heard.len(), 2);
+    let mut claims = Claims::default();
+    for (i, expected) in [Effect::None, Effect::Duplicate].into_iter().enumerate() {
+        let opened = Message::read(alice.heard[i].as_bytes(), &author).unwrap();
+        assert_eq!(opened, message);
+        assert_eq!(claims.read(&author, notes[i].time, &opened), expected);
+    }
 }
 
 /// The host died before it kept what `queue` answered.
@@ -355,6 +402,7 @@ fn a_request_that_the_host_lost_is_found_again() {
     let two = bob.queue(b"two").unwrap();
     bob.reopen();
     assert_eq!(bob.client().waiting().unwrap(), [one, two.clone()]);
+    assert_eq!(bob.client().pull(&link).unwrap(), Progress::CaughtUp);
     bob.flush_one(&link).unwrap().unwrap();
     // The relay took the first one. It waits until the log shows it.
     assert_eq!(bob.client().waiting().unwrap().len(), 2);
@@ -423,6 +471,7 @@ fn a_false_number_does_not_close_the_channel_for_good() {
         // The log may still hold what this device has not read.
         assert!(matches!(bob.queue(b"second"), Err(Error::Pending)));
         bob.reopen();
+        assert_eq!(bob.client().pull(&link).unwrap(), Progress::CaughtUp);
         bob.flush(&link);
         assert_eq!(bob.read(&link), (Progress::CaughtUp, vec!["sent".to_owned()]), "{lie}");
         bob.queue(b"second").unwrap();
@@ -510,9 +559,9 @@ fn an_entry_that_the_log_does_not_have_is_forgotten() {
     assert_eq!(alice.heard, ["answer"]);
 }
 
-/// When it is a note, what this device writes takes its place.
+/// Even an ordinary note shown once cannot be overwritten while the relay lags.
 #[test]
-fn a_note_that_the_log_does_not_have_holds_nobody_back() {
+fn only_the_owner_can_discard_a_note_that_the_log_does_not_have() {
     let g = Grown::new();
     let (mut alice, mut bob) = both(&g);
     let link = Link::new(&g, &g.member.id);
@@ -523,6 +572,9 @@ fn a_note_that_the_log_does_not_have_holds_nobody_back() {
         page.entries.push(Slot::Entry(more));
     });
     assert_eq!(bob.read(&link), (Progress::Behind, vec!["hello".to_owned()]));
+    assert!(matches!(bob.queue(b"answer"), Err(Error::Pending)));
+    bob.client().forget().unwrap();
+    assert_eq!(bob.client().pull(&link).unwrap(), Progress::CaughtUp);
     bob.queue(b"answer").unwrap();
     bob.flush(&link);
     assert_eq!(bob.read(&link), (Progress::CaughtUp, vec!["sent".to_owned()]));
@@ -589,6 +641,11 @@ fn a_change_put_before_what_it_cites_is_let_go() {
     }
     assert_eq!(alice.client().pull(&link).unwrap(), Progress::Behind);
     let policy = changed(&g.admin, &bob.group, |policy| policy.writers = Writers::Admins);
+    assert!(matches!(alice.change_policy(&policy), Err(Error::Pending)));
+    // The relay confirms the false end once more before taking the change.
+    let settled = alice.client().position().unwrap().number;
+    link.twist(move |page| page.last = settled);
+    assert_eq!(alice.client().pull(&link).unwrap(), Progress::CaughtUp);
     let request = alice.change_policy(&policy).unwrap();
     assert!(matches!(alice.flush_one(&link), Err(Error::Protocol)));
     assert!(matches!(alice.client().withdraw(&request), Err(Error::NotRefused)));
@@ -1177,6 +1234,98 @@ fn a_relay_that_lags_or_emptied_an_entry_is_noticed() {
     assert_eq!(bob.read(&link), (Progress::CaughtUp, vec!["sent".to_owned()]));
 }
 
+#[test]
+fn a_wait_only_raises_the_head_of_its_own_channel() {
+    let g = Grown::new();
+    let (mut alice, mut bob) = both(&g);
+    let link = Link::new(&g, &g.member.id);
+    let at = bob.client().position().unwrap();
+    let mut ready = Ready { logs: [(g.log.clone(), number(FAR))].into(), ..Ready::default() };
+    bob.client().observe_wait(&ready).unwrap();
+    let held = bob.queue(b"held").unwrap();
+    let (one, two) = (alice.say(b"one"), alice.say(b"two"));
+    ready.logs.insert(bob.log.clone(), two.number.into());
+    bob.client().observe_wait(&ready).unwrap();
+    assert_eq!(bob.client().position().unwrap(), at);
+    assert!(matches!(bob.queue(b"early"), Err(Error::Pending)));
+    assert!(matches!(bob.flush_one(&link), Err(Error::Pending)));
+    // Both are ordinary notes. Even so, seeing each once does not settle them.
+    assert_eq!(bob.client().pull(&link).unwrap(), Progress::More);
+    assert!(matches!(bob.queue(b"early"), Err(Error::Pending)));
+    assert!(matches!(bob.flush_one(&link), Err(Error::Pending)));
+    ready.logs.insert(bob.log.clone(), one.number.into());
+    bob.client().observe_wait(&ready).unwrap();
+    bob.reopen();
+    link.twist(move |page| {
+        page.entries.truncate(1);
+        page.last = one.number.into();
+    });
+    assert_eq!(bob.read(&link), (Progress::Behind, vec!["one".into()]));
+    assert!(matches!(bob.flush_one(&link), Err(Error::Pending)));
+    assert_eq!(link.posts.get(), 0);
+    assert_eq!(bob.client().waiting().unwrap(), [held]);
+    assert_eq!(bob.read(&link), (Progress::CaughtUp, vec!["two".into()]));
+    bob.flush(&link);
+    assert_eq!(bob.read(&link).1, ["sent"]);
+}
+
+#[test]
+fn a_wait_below_the_settled_position_holds_the_outbox_across_open_and_forget() {
+    let g = Grown::new();
+    let (_, mut bob) = both(&g);
+    let link = Link::new(&g, &g.member.id);
+    let at = bob.client().position().unwrap();
+    let lower = number(at.number.get() - 1);
+    let held = bob.queue(b"held").unwrap();
+    let ready = Ready { logs: [(bob.log.clone(), lower)].into(), ..Ready::default() };
+    bob.client().observe_wait(&ready).unwrap();
+    let blocked = |bob: &mut Host| {
+        assert!(matches!(bob.flush_one(&link), Err(Error::Pending)));
+        assert_eq!(link.posts.get(), 0);
+        assert_eq!(bob.client().position().unwrap(), at);
+        assert_eq!(bob.client().waiting().unwrap(), std::slice::from_ref(&held));
+    };
+    blocked(&mut bob);
+    bob.reopen();
+    blocked(&mut bob);
+    link.twist(move |page| page.last = lower);
+    assert_eq!(bob.client().pull(&link).unwrap(), Progress::Behind);
+    blocked(&mut bob);
+    bob.client().forget().unwrap();
+    blocked(&mut bob);
+    link.twist(move |page| page.last = lower);
+    assert_eq!(bob.client().pull(&link).unwrap(), Progress::Behind);
+    blocked(&mut bob);
+    assert_eq!(bob.client().pull(&link).unwrap(), Progress::CaughtUp);
+    bob.flush(&link);
+    assert_eq!(link.posts.get(), 1);
+}
+
+#[test]
+fn forgetting_a_wait_never_rewinds_a_settled_position() {
+    let g = Grown::new();
+    let (mut alice, mut bob) = both(&g);
+    let link = Link::new(&g, &g.member.id);
+    alice.say(b"one");
+    bob.read(&link);
+    let at = bob.client().position().unwrap();
+    let mark = bob.client().directory().unwrap();
+    let mut ready = Ready { logs: [(bob.log.clone(), number(FAR))].into(), ..Ready::default() };
+    bob.client().observe_wait(&ready).unwrap();
+    ready.logs.insert(bob.log.clone(), number(0));
+    bob.client().observe_wait(&ready).unwrap();
+    assert_eq!(bob.client().pull(&link).unwrap(), Progress::Behind);
+    bob.client().forget().unwrap();
+    bob.reopen();
+    link.twist(|page| page.last = number(0));
+    assert_eq!(bob.client().pull(&link).unwrap(), Progress::Behind);
+    assert!(matches!(bob.queue(b"early"), Err(Error::Pending)));
+    assert_eq!(bob.client().position().unwrap(), at);
+    assert_eq!(bob.client().directory().unwrap(), mark);
+    assert_eq!(bob.client().pull(&link).unwrap(), Progress::CaughtUp);
+    bob.queue(b"after").unwrap();
+}
+
 /// The relay gives the same bytes under two numbers.
 #[test]
 fn a_delivered_note_cannot_be_opened_again() {
@@ -1200,7 +1349,14 @@ fn a_delivered_note_cannot_be_opened_again() {
 fn the_relay_version_and_the_device_are_checked() {
     struct Later;
     impl Transport for Later {
-        fn request(&self, _: &str, _: &str, _: Option<&[u8]>) -> Result<(u16, Vec<u8>), Error> {
+        fn request(
+            &self,
+            method: &str,
+            path: &str,
+            body: Option<&[u8]>,
+        ) -> Result<(u16, Vec<u8>), Error> {
+            assert_eq!((method, path), ("GET", "/versions"));
+            assert!(body.is_none());
             Ok((200, br#"{"relay":["agora.relay/9"]}"#.to_vec()))
         }
     }
@@ -1212,10 +1368,122 @@ fn the_relay_version_and_the_device_are_checked() {
     // Nothing is written as someone else, nor sent over the connection of someone else.
     let written = bob.client().queue(&people(&g).0, now(&g.ledger), b"no");
     assert!(matches!(written, Err(Error::WrongDevice)));
-    bob.queue(b"mine").unwrap();
+    let queued = bob.queue(b"mine").unwrap();
+    let sent = bob.client().flush_one(now(&g.ledger), &Later);
+    assert!(matches!(sent, Err(Error::Version(_))));
+    assert_eq!(bob.client().waiting().unwrap(), [queued]);
     let sent = bob.flush_one(&Link::new(&g, &g.admin.id));
     assert!(matches!(sent, Err(Error::WrongDevice)));
     bob.flush_one(&Link::new(&g, &g.member.id)).unwrap().unwrap();
     alice.catch_up();
     assert_eq!(alice.heard, ["mine"]);
+}
+
+#[test]
+fn scheduler_owner_forget_survives_reopen() {
+    use agora_client::daemon::{Inbox, Origin, Scheduler, Scope};
+    use agora_contract::ids::LogId;
+    let g = Grown::new();
+    let (mut alice, mut bob) = both(&g);
+    let link = Link::new(&g, &g.member.id);
+    let channel = bob.log.clone();
+    let scope = Scope {
+        device: g.member.id.clone(),
+        profile: [1; 48].into(),
+        admission: [2; 48].into(),
+        organisation: "trial".into(),
+        directory: LogId::try_from("1".repeat(32)).unwrap(),
+        home: LogId::try_from("2".repeat(32)).unwrap(),
+    };
+    let path = pair::root();
+    let mut s = Scheduler::create(&path, [7; 32], scope.clone()).unwrap();
+    s.watch([(channel.clone(), Origin::Local)]).unwrap();
+    let mut outdated = Inbox::create(&pair::root(), [8; 32], &scope, bob.client(), 0u32).unwrap();
+    alice.say(b"retain");
+    bob.read(&link);
+    let at = bob.client().position().unwrap();
+    let mut inbox = Inbox::create(&pair::root(), [9; 32], &scope, bob.client(), at.number).unwrap();
+    let progress = bob.client().pull(&link).unwrap();
+    s.observe_client(bob.client(), progress).unwrap();
+    let ticket = s.next_wait().unwrap().unwrap();
+    let ready = Ready { logs: [(channel.clone(), number(FAR))].into(), ..Ready::default() };
+    s.observe_wait(ticket, &ready).unwrap();
+    s.inform(bob.client()).unwrap();
+    let progress = bob.client().pull(&link).unwrap();
+    assert_eq!(s.observe_client(bob.client(), progress).unwrap(), Progress::Behind);
+    // A crash after only the client committed keeps the old hold.
+    assert_eq!(inbox.read(bob.client()).unwrap(), at.number);
+    bob.client().forget().unwrap();
+    drop(s);
+    bob.reopen();
+    let mut s = Scheduler::open(&path, [7; 32], scope.clone()).unwrap();
+    s.inform(bob.client()).unwrap();
+    assert_eq!(bob.client().pull(&link).unwrap(), Progress::Behind);
+    let stale = s.next_wait().unwrap().unwrap();
+    let other = Scope { admission: [3; 48].into(), ..scope.clone() };
+    let mut foreign =
+        Inbox::create(&pair::root(), [10; 32], &other, bob.client(), at.number).unwrap();
+    assert!(matches!(
+        s.forget_unsettled(bob.client(), &mut foreign, number(FAR)),
+        Err(Error::WrongDevice)
+    ));
+    assert!(matches!(
+        s.forget_unsettled(bob.client(), &mut outdated, number(FAR)),
+        Err(Error::Protocol)
+    ));
+    assert!(matches!(
+        s.forget_unsettled(bob.client(), &mut inbox, number(FAR - 1)),
+        Err(Error::Pending)
+    ));
+    assert_eq!(s.required(&channel).unwrap(), number(FAR));
+    s.forget_unsettled(bob.client(), &mut inbox, number(FAR)).unwrap();
+    assert_eq!(inbox.read(bob.client()).unwrap(), at.number);
+    assert!(matches!(s.observe_wait(stale, &Ready::default()), Err(Error::Protocol)));
+    drop(s);
+    bob.reopen();
+    let mut s = Scheduler::open(&path, [7; 32], scope).unwrap();
+    assert!(s.is_behind(&channel).unwrap());
+    assert!(!s.can_work(&channel).unwrap());
+    assert_eq!(s.required(&channel).unwrap(), at.number);
+    s.inform(bob.client()).unwrap();
+    let progress = bob.client().pull(&link).unwrap();
+    assert_eq!(progress, Progress::CaughtUp);
+    assert_eq!(s.observe_client(bob.client(), progress).unwrap(), Progress::CaughtUp);
+    assert!(!s.is_behind(&channel).unwrap());
+    assert_eq!(bob.client().position().unwrap(), at);
+    drop(s);
+    fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn scheduler_shared_route_never_uses_local_wait() {
+    use agora_client::daemon::{Origin, Scheduler, Scope};
+    use agora_contract::ids::LogId;
+    let g = Grown::new();
+    let scope = Scope {
+        device: g.member.id.clone(),
+        profile: [1; 48].into(),
+        admission: [2; 48].into(),
+        organisation: "trial".into(),
+        directory: LogId::try_from("1".repeat(32)).unwrap(),
+        home: LogId::try_from("2".repeat(32)).unwrap(),
+    };
+    let id = LogId::try_from("3".repeat(32)).unwrap();
+    let path = pair::root();
+    let mut s = Scheduler::create(&path, [7; 32], scope.clone()).unwrap();
+    s.watch([(id.clone(), Origin::Local)]).unwrap();
+    let pending = s.next_wait().unwrap().unwrap();
+    s.watch_shared(&id).unwrap();
+    let reply = Ready { unavailable: vec![id.clone()], ..Ready::default() };
+    assert!(matches!(s.observe_wait(pending, &reply), Err(Error::Protocol)));
+    drop(s);
+    let mut s = Scheduler::open(&path, [7; 32], scope).unwrap();
+    assert!(!s.next_wait().unwrap().unwrap().request().after.contains_key(&id));
+    assert!(s.pages(1).unwrap().contains(&id));
+    assert!(s.is_shared(&id).unwrap());
+    s.observe_shared_head(&id, 5.into()).unwrap();
+    assert_eq!(s.observe_page(&id, 4.into(), 4.into()).unwrap(), Progress::Behind);
+    assert_eq!(s.observe_page(&id, 5.into(), 5.into()).unwrap(), Progress::CaughtUp);
+    drop(s);
+    fs::remove_dir_all(path).unwrap();
 }

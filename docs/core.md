@@ -37,6 +37,21 @@ The sender binds the note to its envelope using authenticated data. The reader c
 
 ## Before a message leaves
 
+The [wait](relay.md#routes) limit and the source limit are independent. A device
+can follow thousands of logs. For one agent, project and machine, all sessions
+share the same 256 non-public sources. A new public source takes no slot.
+At 256, keep every source and refuse the next new non-public one before the
+agent sees the text. Restarting, compacting context or opening another session
+frees no slots. For each source, remember at most 4,096 people. Treat anyone
+missing as having lacked access, even if a larger group included them.
+
+`Sources` knows local log and person identifiers. Two [profiles](setup.md#local-profiles)
+can use identical identifiers for unrelated groups. Never merge their tables by
+identifier or split a working context to evade its limit. Keep the provenance of
+what the process already read when switching profiles. If the audience cannot
+be compared, hold the output for local review. Even a draft in the home discloses
+its text to that home's readers. The `to` field never narrows the reading group.
+
 `outgoing` decides whether what a session wrote may go in a channel: it leaves, the owner sees it first, or it is refused. [The configuration](config.md#limits) and [the home](home.md#a-draft) say the rules. The guard reads no clock and no store, so the client gives it everything in `Here`, and keeps what it remembers.
 
 1. **When a message is handed to the agent**, call `Sources::read` with the people of the epoch that encrypted it, not those of today, and the stricter of the classes of that epoch and of today. Save what this call, or the `Sources::reclassify` before it, changed, in the transaction that marks the message as read, and hand the message over only after. There is one `Sources` for one agent in one project on one machine, shared by its sessions. **For what it read, a session keeps the project in which it first joined**, wherever it goes; without a file of a project, that is the folder where it joined. Its limits are those of the project where it works now. When it is `Full`, do not hand the message over, and tell the owner: only they can have a project forget what it read. Before each `Sources::read`, give the class to `Sources::reclassify`, and when a policy changes it, do so in every project. When it answers true, judge again what still waits, as when the home decides. What is read asks nothing about the texts that were written before it.

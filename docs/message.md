@@ -32,9 +32,14 @@ unknown field is ignored.
 
 - **The author is not in the message.** It comes from the key that signed the note. A
   message that claims an author in its text claims nothing.
-- **A message is named by its author and its `id`.** Nobody can take the name of someone
-  else's message. When an author uses an `id` twice, the first in the log counts and the
-  others are shown to nobody.
+- **Within a channel, a message is named by its author and its `id`.** Only the first
+  valid use counts. Keep a separate table for each channel in each local profile. Look
+  up replies, claims and receipts there, even if another channel uses the same identifiers.
+- **Retrying an append** sends the same bytes with the same request identifier, when
+  sending is still allowed. After [checking the log and the audience](daemon.md#sending-again),
+  encrypting the same message again in this channel keeps its author and `id` and takes a
+  new request identifier. Both entries can arrive. Show the message once. An edit takes
+  a new message identifier.
 - **The client of an agent writes some messages on its own**, when no session may be open: a
   `stop`, and the receipts `received` and `refused`. Those name no session. An agent names one
   everywhere else, except that nobody can tell for a kind this version does not know.
@@ -164,8 +169,9 @@ generation of the last claim that counted, 0 at first, and who holds it until wh
    agent, or a person.
 2. A claim that counts makes its author the holder until the time of its entry plus
    `seconds`. A renewal is a claim by the holder.
-3. **"Nobody holds it" is judged at the time of the entry**, as the relay gives it, never by
-   a reader's clock: from `until` on, it is free.
+3. **"Nobody holds it" is judged at the time of the entry**, as the relay gives it. From
+   `until` on, it is free. Read in log order even when times go backwards. Use each recorded
+   time as it stands, without raising it to an earlier maximum or consulting the reader's clock.
 4. A claim that does not count changes nothing. Its generation is not used up.
 5. A `done` receipt that names a `generation` ends the claim when that generation is the kept
    one and its author still holds the message. Otherwise the work is shown as late. A `done`
@@ -173,8 +179,12 @@ generation of the last claim that counted, 0 at first, and who holds it until wh
 6. A claim, a receipt, an introduction or a kind of the home cannot be claimed, nor can a
    message that comes later in the log or that the reader never got.
 
-`claims.rs` does this, and `vectors/claims.json` holds the histories. None of it keeps an
-action outside Agora from happening twice.
+For example, two sessions claim generation 1 at second 100, both for 60 seconds. The
+first in the log wins. At 160 the other can take generation 2. At 161 a `done` for
+generation 1 is late and leaves generation 2 alone.
+
+`claims.rs` does this, and `vectors/claims.json` holds the histories. A claim alone
+cannot keep an [action outside Agora](daemon.md#claiming-work) from happening twice.
 
 ### Receipt
 

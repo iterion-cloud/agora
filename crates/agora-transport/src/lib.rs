@@ -3,6 +3,7 @@
 #![cfg(unix)]
 
 mod link;
+mod shared;
 mod sign_in;
 mod tls;
 mod token;
@@ -10,6 +11,7 @@ mod wait;
 
 pub use link::Failure;
 pub use rustls::{NamedGroup, pki_types};
+pub use shared::SharedHttps;
 pub use sign_in::{Approval, Code, Device, Door, Granted, NoToken, SignIn};
 pub use token::Token;
 

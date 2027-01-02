@@ -38,10 +38,16 @@ struct.
 
 ## Routes
 
-The client is given one address, which every path below follows. The address is a
-setting: no document of Agora carries it. Every request carries a device token,
-`Authorization: Bearer iag_…`. The relay reads the account and the device in the
-token, never in the body.
+Each [transport](transport.md) has one configured address for all the paths below.
+No Agora document carries that address. Every request carries a device token,
+`Authorization: Bearer iag_…`. The host establishes the organisation, account and
+device from that token before looking up a log.
+
+Several servers may answer at that address. A log has one order across all of them.
+Its identifier is opaque and stays the same when its storage moves. A host whose
+store looks up logs or devices by identifier alone keeps each of those identifiers
+unique across the organisations it serves. An identifier from another relay gives
+no rights here.
 
 | Route | Request | Answer |
 |---|---|---|
@@ -66,13 +72,17 @@ An answer with a body is a 200; without one, a 204.
 says which one the relay speaks.
 
 **Creating a log.** The relay draws its identifier. The creator becomes its first
-administrator. The same request from the same device gives the same log, however late it
-comes. An account that can no longer read that log gets `unknown_log`. The relay is not told
+administrator. Within the organisation, the same request from the same device gives
+the same log with its current last number and closed status, however late it comes.
+Changing the audience under that request gives `request_reused`. An account that can
+no longer read the log gets `unknown_log` in either case. The relay is never told
 what the log is called.
 
 **Listing logs.** `GET /v0/logs` gives the logs the account can read. With `?all=true`, an
-administrator of the organisation gets every log, without being able to read them. Anyone
-else is refused: `not_allowed`. The directory is in neither list.
+administrator gets every log of the organisation without gaining any right to read
+one. Anyone else asking for that list gets `not_allowed`. The directory is in neither
+list. Each list comes in one answer. Allow for the largest complete list, including
+the administrator's, in the [transport's answer limit](transport.md#what-the-host-sets).
 
 **Closing a log.** An administrator of the log, or of the organisation, closes it for
 good. Nothing more can be written to it: `log_closed`. What it holds stays readable until
@@ -81,11 +91,12 @@ closed: `not_allowed`.
 
 **Appending.**
 
-- The relay gives the next number. Numbers start at 1 and have no gap.
-- The same request from the same device, with the same content, gets the number it
-  got first, however late it comes. It gets the same `time` too, until the entry is
-  emptied; then `time` is absent. With another kind, position or payload, it is
-  refused: `request_reused`.
+- Each log has its own sequence. Numbers start at 1 and have no gap. Numbers in
+  different logs tell nothing about which entry came first.
+- Within one log, the same request from the same device, with the same content,
+  gets the number it got first, however late it comes. It gets the same `time` too,
+  until the entry is emptied. Then `time` is absent. Another kind, position or
+  payload gives `request_reused`, even after the entry is emptied.
 - A `note` that cites a number lower than the last `change` of the log is refused:
   `stale_note`, with the number of that change. A retry is recognised before this
   check, and before the one on a closed log.
@@ -94,6 +105,11 @@ closed: `not_allowed`.
 - The relay judges nothing else, the bytes of a payload no more than the rest. An entry
   that cites its own number or a later one is accepted, and clients ignore it.
 - `time` comes from the relay's clock, and may go back between two entries.
+
+**A lost answer.** A create or append may have succeeded. When still allowed to send,
+retry the original request unchanged, even if another server will answer. A new
+request identifier can make a second log or entry. The [client](client.md#sending)
+confirms a send only when it finds the exact entry in the log.
 
 **Reading.** `?after=N` gives the entries that follow number N, in order and without
 a gap; it is 0 by default. A page holds at most 256 entries and 8 MiB of payload, counted
@@ -110,15 +126,32 @@ the last number of the log: when it is higher than the last entry shown, more is
   read that far. A lower `last` can come from a server that lags: the reader asks again,
   and tells its owner if it lasts.
 
-**Waiting.** The client gives its last number for 1 to 256 logs.
+**Waiting.** The client gives its last number for **1 to 256 logs per request**.
+A device can follow more logs than fit in one wait.
 
-- The relay answers as soon as one of them has another last number, or cannot be
-  read. Its answer names every log that is in one of these two cases, not only the first.
-  Otherwise it answers after `wait_seconds`, with both fields empty.
+- The relay answers as soon as any of those logs has a different last number or
+  cannot be read. In `logs` it gives every changed number, even a lower one. In
+  `unavailable` it names every requested log that is missing or that the account
+  cannot read. Otherwise it answers after `wait_seconds`, with both fields empty.
 - A server about to stop answers at once in the same way, and refuses new waits:
   `draining`. The client asks again.
-- One wait is enough for a device, since it names every log. A relay may refuse one that has
-  several open: `rate_exceeded`, whose `setting` is `waits_per_device`.
+- A relay may refuse another open wait for the same device with `rate_exceeded`
+  and `setting` set to `waits_per_device`. The Go relay counts these per server.
+  Honour `Retry-After` for waits. Page reads can continue under this limit.
+
+**Following more logs.** Plan for a single open wait. Keep room for the directory
+and the agent's home, and rotate the remaining logs fairly. Check the others by
+reading pages in bounded rounds even while that wait is quiet. Do the same for
+an owner following many homes. Remember the highest number seen for each log
+across restarts. Take an `unavailable` log out of the next wait to avoid an
+immediate reply each time. Keep any [restrictions](core.md) from earlier reads.
+
+**An incomplete answer.** When a server cannot check a required store or membership,
+the whole list or wait fails. A storage outage gives no evidence that a log is
+empty, missing or forbidden. The Go HTTP adapter returns a server error in that
+case. Retry with [backoff](transport.md#waiting), keeping the known positions.
+Smaller waits can check independent logs while one store is down. A failed
+request never establishes that the reader has caught up.
 
 **Access.** Anyone on the list can add a `member`. Only an administrator of the log,
 or of the organisation, can name an `administrator` or remove someone else. An
@@ -144,6 +177,11 @@ or changing it, is `not_allowed`. Its entries are never emptied. So one account 
 ceiling of its own there, counted over the whole life of the log: `volume_exceeded`.
 Administrators of the organisation are not held to it: after a restore, one of them posts
 every line again.
+
+In the Go relay, `organisation_bytes` covers logs, entries, packages and handouts
+across the whole organisation. Emptying an entry frees its payload and keeps the
+row that records its number and retry. The per-account `directory_bytes` limit
+applies in addition to the organisation limit.
 
 **Key packages.**
 

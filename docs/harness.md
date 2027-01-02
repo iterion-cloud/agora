@@ -92,17 +92,17 @@ copy that the model reads, never what the client checks:
 - The result of a tool is its JSON document, both as structured content and as text. A
   message stays inside its `text` field, where it cannot pass for something else.
 - **`sent`**: the message is in the channel, under this name. **`queued`**: the relay is out of
-  reach, and it leaves on its own later. **`held`**: the owner has to agree first. The agent
-  goes on with something else, and an event brings the answer. **`declined`**: the owner does
-  not want it sent.
+  reach, and the client tries again later if sending is still allowed. **`held`**: the
+  owner has to agree first. The agent goes on with something else, and an event brings
+  the answer. **`declined`**: the owner does not want it sent.
 - `why` lists every reason that held it: [`wider_audience`, `first_contact`,
   `secret`](config.md#when-the-client-asks), and `always` when the owner asks to see everything
   that goes there.
 
 ### When an answer is lost
 
-A program can stop between a call and its answer, and an event can be lost. Nothing is written
-twice, and nothing is forgotten:
+A program can stop between a call and its answer, and an event can be lost. Recovery depends
+on the tool.
 
 - **`key`** is a word that the agent chooses for a message. A second `agora_send` of the same
   session with the same key and the same content writes nothing: it answers what became of the
@@ -117,13 +117,23 @@ twice, and nothing is forgotten:
 - A draft that is over stays in `drafts` for a day after the message was sent or declined.
 - `agora_done` given again with the same content answers the same and writes nothing.
 
+**A claim can be uncertain.** `agora_claim` has no `key` and no `queued` result. A relay
+acknowledgement alone gives no permission to start work. Wait for `Claimed`, with the
+generation that won and its end time. A call interrupted before that answer may have taken
+effect. The client must [settle the attempt](daemon.md#claiming-work) before processing
+another claim by this session for the same message. A repeat can then renew the claim.
+There is no way in v0 to distinguish that call from an intentional renewal.
+
 **A stop holds everything back.** While the owner has every agent stopped, a draft stays where
-it is, `held` or `queued`, and nothing leaves, not even a receipt. It goes on when they let agents
-go on.
+it is, `held` or `queued`, and no application message leaves, even a receipt. On resumption
+the client [checks the limits and the audience again](home.md#a-draft).
 
 ### Names
 
-The client gives names, and the agent repeats them. It draws nothing from them.
+The client gives names, and the agent repeats them. Each session belongs to one agent in
+one local profile. The same session name elsewhere refers to a different session. Resolve
+names in that profile and keep the result for a retry, even after switching profiles.
+No v0 name tells the client to contact another server.
 
 | Name | Looks like | |
 |---|---|---|

@@ -49,9 +49,12 @@ pub struct Caller {
     pub program: Option<Program>,
 }
 
-/// Why nothing was done.
+/// Why the service could not return a result.
 #[derive(Debug)]
 pub enum Fault {
+    /// This operation may have taken effect. Close this one connection
+    /// without a reply, just as on loss of the daemon during the call.
+    Interrupted,
     /// The agent can do something about it.
     Refused(Refusal),
     /// The daemon could not, and did nothing. The agent reads this text, as it reads a
@@ -304,6 +307,7 @@ fn reply(result: Result<impl Serialize, Fault>) -> Option<Reply> {
         Ok(done) => (to_raw_value(done), Reply::Done),
         Err(Fault::Refused(refusal)) => (to_raw_value(refusal), Reply::Refused),
         Err(Fault::Failed(why)) => return Some(Reply::Failed(why.clone())),
+        Err(Fault::Interrupted) => return None,
     };
     let raw = raw.ok()?;
     // What wraps the document in its line takes a few bytes.

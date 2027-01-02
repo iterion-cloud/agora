@@ -53,7 +53,7 @@ go test -p 1 -race -count=1 -timeout 10m -json -run '^Test(Mongo|ReplicaFailover
 import json, sys
 required = {"TestMongoStore", "TestMongoIndexes", "TestMongoLastResortAfterACrash",
             "TestMongoRestoreKeepsNothing", "TestMongoCompatibility", "TestMongoHostTransaction",
-            "TestReplicaFailover"}
+            "TestMongoLoad", "TestReplicaFailover"}
 suite = set()
 skipped = False
 for line in sys.stdin:

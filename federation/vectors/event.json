@@ -1,0 +1,24 @@
+{
+  "event": {
+    "profile": "agora.federation/1-experimental",
+    "host": "a",
+    "peer": "b",
+    "log": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "seq": 2,
+    "previous": "901c2a486c9df5e2aa7c29c14b835eb3861c1b77af18cc88867b3bacb0bf86315addd130e61fbc7b2622502cb70be97f",
+    "op": "accept",
+    "invite": "i1",
+    "principal": "u",
+    "device": "d",
+    "membership": "m1",
+    "expires": 200,
+    "right": "write",
+    "epoch": 1,
+    "local": "11111111111111111111111111111111",
+    "cutoff": 0,
+    "time": 101
+  },
+  "digest": "60cb6ca35a4350eabddee3e386581ac05ec35294ab301fc23d297837d54d978fb0b824bee8c543e21227ac7da6cfc6d1",
+  "host_input_digest": "0264b9d77ebd46e5e10e2e199c7342e8b7b9592356a22a68e4e2edb497a0be885f58e4a35a4deb10ceb6e9de2d23cfe0",
+  "peer_input_digest": "941841125b91c5154b11cfeca76cb23738d7e069363e387b67c31a57b868a0d7926dcf2ce0490343691677f6c1986144"
+}

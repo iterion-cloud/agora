@@ -131,6 +131,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "agora-federation"
+version = "0.0.0"
+dependencies = [
+ "agora-awslc",
+ "agora-client",
+ "agora-contract",
+ "agora-core",
+ "base64 0.22.1",
+ "openmls",
+ "openmls_traits",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "zeroize",
+]
+
+[[package]]
 name = "agora-kem"
 version = "0.0.0"
 dependencies = [

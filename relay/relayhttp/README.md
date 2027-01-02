@@ -44,6 +44,25 @@ descriptions and maximum body size in bytes. Use it for OpenAPI and any
 outer request limiter. Append and publish allow extra space for base64.
 The handler also bounds chunked uploads.
 
+## Static placement by organisation
+
+Use `relayhttp.NewPartitioned(cfg, map[string]relay.Store{"a": east, "b": west})`
+with `cfg.Store` unset to keep each organisation on one partition. The
+constructor copies the map. All front ends must install the same assignments.
+Only the caller verified after upload selects a partition. Unknown assignments
+return 503. Recheck the assignment before retrying. Never switch to a new
+empty store to keep serving. The ordinary `New` constructor stays unchanged.
+
+Keep directory, logs, quotas, deduplication records, packages and access changes
+together. Run retention and compaction once per backing store. This layout
+does not coordinate live moves. Before changing an assignment, drain and stop
+every old writer and outstanding wait, transfer the complete consistent store,
+verify membership, heads, reservations and retry receipts, then enable only
+the new generation. Keep the route closed on an uncertain handoff. A failed
+partition must not move an organisation to another store automatically.
+This map does not provide cross-operator access. See the
+[separate experimental profile](../../docs/federation.md).
+
 ## Host hooks
 
 Supply concurrency-safe hooks that honour the request context.

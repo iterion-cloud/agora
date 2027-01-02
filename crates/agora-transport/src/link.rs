@@ -124,6 +124,20 @@ impl Link {
         settings: &Settings,
         most: u64,
     ) -> Result<Self, Invalid> {
+        Self::connect(address, token, settings, most, false)
+    }
+
+    pub(crate) fn private(address: &str, settings: &Settings) -> Result<Self, Invalid> {
+        Self::connect(address, None, settings, settings.answer_bytes, true)
+    }
+
+    fn connect(
+        address: &str,
+        token: Option<&Token>,
+        settings: &Settings,
+        most: u64,
+        private_only: bool,
+    ) -> Result<Self, Invalid> {
         let address = address.trim_end_matches('/');
         let uri: Uri = address.parse().map_err(|_| Invalid("the address is not one"))?;
         if uri.scheme_str() != Some("https") {
@@ -144,7 +158,7 @@ impl Link {
         if !uri.authority().is_some_and(whole) {
             return Err(Invalid("the port is not one"));
         }
-        let tls = Tls::new(settings)?;
+        let tls = Tls::new(settings, private_only)?;
         let agreed = tls.agreed();
         let config = Agent::config_builder()
             .https_only(true)

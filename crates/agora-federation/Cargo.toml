@@ -1,0 +1,29 @@
+[package]
+name = "agora-federation"
+description = "Experimental admission history for a shared Agora channel."
+edition.workspace = true
+rust-version = "1.89"
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+version.workspace = true
+
+[dependencies]
+agora-awslc = { path = "../agora-awslc" }
+agora-client = { path = "../agora-client" }
+agora-contract = { path = "../agora-contract" }
+agora-core = { path = "../agora-core" }
+openmls.workspace = true
+openmls_traits.workspace = true
+base64 = { version = "0.22", default-features = false, features = ["alloc"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = { version = "0.11", default-features = false }
+
+zeroize.workspace = true
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true

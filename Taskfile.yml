@@ -35,6 +35,21 @@ tasks:
     desc: Run the tests, every vector included
     cmds: ['cargo test --locked --workspace']
 
+  test:federation:
+    desc: Check the isolated shared channel across the Rust and Go implementations
+    cmds:
+      - cargo test --locked -p agora-federation
+      - |
+        set -eu
+        out="${CARGO_TARGET_DIR:-target}"
+        cargo build --locked --target-dir "$out" -p agora-federation --example federation-witness
+        cargo build --locked --target-dir "$out" -p agora-transport --example federation-link
+        export AGORA_TEST_FEDERATION="$(cd "$out/debug/examples" && pwd)/federation-witness"
+        test -x "$AGORA_TEST_FEDERATION"
+        test -x "$out/debug/examples/federation-link"
+        cd relay
+        GOWORK=off go test -count=1 -race ./federation ./sharedhttp
+
   test:page:
     desc: Run the scripts of the local page against a false browser and a false program
     cmds: ['node --test crates/agora-desk/tests/page.mjs crates/agora-desk/tests/screens.mjs']
@@ -77,6 +92,11 @@ tasks:
   conformance:
     desc: 'Check a running relay from outside: task conformance -- relay.json (docs/conformance.md)'
     cmds: ['cargo run --locked -q -p agora-conformance -- {{.CLI_ARGS}}']
+
+  load:
+    desc: 'Run a disposable Go relay trial (relay/cmd/agora-load/README.md)'
+    dir: relay
+    cmds: ['go run ./cmd/agora-load {{.CLI_ARGS}}']
 
   mutants:
     desc: 'Remove each rule once and check that a vector notices (SHARD=1/8 for an eighth of them)'

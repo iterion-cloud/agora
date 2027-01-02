@@ -1,0 +1,146 @@
+{
+  "profile": "agora.federation/1-experimental",
+  "host": "a",
+  "peer": "b",
+  "log": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "cases": [
+    {
+      "name": "consent-and-incarnation",
+      "steps": [
+        {"op": "accept", "invite": "i1", "principal": "u", "device": "d", "membership": "m1", "now": 100, "live": true, "consent": true, "expect": "denied"},
+        {"op": "invite", "invite": "i1", "principal": "u", "device": "d", "membership": "m1", "expires": 200, "right": "write", "now": 100, "expect": "invited"},
+        {"op": "accept", "invite": "i1", "principal": "other", "device": "d", "membership": "m1", "now": 101, "live": true, "consent": true, "expect": "denied"},
+        {"op": "accept", "invite": "i1", "principal": "u", "device": "other", "membership": "m1", "now": 101, "live": true, "consent": true, "expect": "denied"},
+        {"op": "accept", "invite": "i1", "principal": "u", "device": "d", "membership": "m2", "now": 101, "live": true, "consent": true, "expect": "denied"},
+        {"op": "accept", "invite": "i1", "principal": "u", "device": "d", "membership": "m1", "now": 101, "live": true, "consent": false, "expect": "denied"},
+        {"op": "accept", "invite": "i1", "principal": "u", "device": "d", "membership": "m1", "now": 101, "live": false, "consent": true, "expect": "suspended"},
+        {"op": "accept", "invite": "i1", "principal": "u", "device": "d", "membership": "m1", "now": 101, "live": true, "consent": true, "expect": "admitted"},
+        {"op": "accept", "invite": "i1", "principal": "u", "device": "d", "membership": "m1", "now": 101, "live": true, "consent": true, "expect": "admitted"},
+        {"op": "accept", "invite": "i1", "principal": "u", "device": "d", "membership": "m2", "now": 101, "live": true, "consent": true, "expect": "denied"},
+        {"op": "append", "invite": "i1", "now": 102, "live": true, "epoch": 1, "expect": "allowed"},
+        {"op": "read", "invite": "i1", "now": 102, "live": true, "epoch": 1, "expect": "allowed"}
+      ]
+    },
+    {
+      "name": "read-only",
+      "steps": [
+        {"op": "invite", "invite": "i1", "principal": "u", "device": "d", "membership": "m1", "expires": 200, "right": "read", "now": 100, "expect": "invited"},
+        {"op": "accept", "invite": "i1", "principal": "u", "device": "d", "membership": "m1", "now": 101, "live": true, "consent": true, "expect": "admitted"},
+        {"op": "append", "invite": "i1", "now": 102, "live": true, "epoch": 1, "expect": "denied"},
+        {"op": "read", "invite": "i1", "now": 102, "live": true, "epoch": 1, "expect": "allowed"},
+        {"op": "read", "invite": "i1", "now": 102, "live": true, "epoch": 0, "expect": "denied"},
+        {"op": "read", "invite": "other", "now": 102, "live": true, "epoch": 1, "expect": "denied"}
+      ]
+    },
+    {
+      "name": "partition-and-resume",
+      "steps": [
+        {"op": "invite", "invite": "i1", "principal": "u", "device": "d", "membership": "m1", "expires": 200, "right": "write", "now": 100, "expect": "invited"},
+        {"op": "accept", "invite": "i1", "principal": "u", "device": "d", "membership": "m1", "now": 101, "live": true, "consent": true, "expect": "admitted"},
+        {"op": "append", "invite": "i1", "now": 102, "live": true, "epoch": 1, "expect": "allowed"},
+        {"op": "append", "invite": "i1", "now": 102, "live": false, "epoch": 1, "expect": "suspended"},
+        {"op": "read", "invite": "i1", "now": 102, "live": false, "epoch": 1, "expect": "suspended"},
+        {"op": "append", "invite": "i1", "now": 102, "live": true, "epoch": 1, "expect": "allowed"},
+        {"op": "withdraw", "invite": "i1", "now": 103, "expect": "frozen"},
+        {"op": "withdraw", "invite": "i1", "now": 103, "expect": "frozen"},
+        {"op": "append", "invite": "i1", "now": 103, "live": true, "epoch": 1, "expect": "denied"},
+        {"op": "read", "invite": "i1", "now": 103, "live": true, "epoch": 1, "expect": "denied"},
+        {"op": "accept", "invite": "i1", "principal": "u", "device": "d", "membership": "m1", "now": 103, "live": true, "consent": true, "expect": "denied"},
+        {"op": "resume", "epoch": 1, "now": 104, "live": true, "expect": "denied"},
+        {"op": "resume", "epoch": 2, "now": 104, "live": false, "expect": "suspended"},
+        {"op": "resume", "epoch": 2, "now": 104, "live": true, "expect": "resumed"},
+        {"op": "resume", "epoch": 2, "now": 104, "live": true, "expect": "denied"},
+        {"op": "withdraw", "invite": "i1", "now": 105, "expect": "denied"},
+        {"op": "read", "invite": "i1", "now": 105, "live": true, "epoch": 2, "expect": "denied"}
+      ]
+    },
+    {
+      "name": "expired-invitation",
+      "steps": [
+        {"op": "invite", "invite": "i1", "principal": "u", "device": "d", "membership": "m1", "expires": 100, "right": "write", "now": 100, "expect": "denied"},
+        {"op": "invite", "invite": "i1", "principal": "u", "device": "d", "membership": "m1", "expires": 200, "right": "write", "now": 100, "expect": "invited"},
+        {"op": "accept", "invite": "i1", "principal": "u", "device": "d", "membership": "m1", "now": 200, "live": true, "consent": true, "expect": "denied"},
+        {"op": "invite", "invite": "i1", "principal": "u", "device": "d", "membership": "m1", "expires": 300, "right": "write", "now": 201, "expect": "denied"},
+        {"op": "invite", "invite": "i2", "principal": "u", "device": "d", "membership": "m1", "expires": 300, "right": "write", "now": 201, "expect": "invited"},
+        {"op": "accept", "invite": "i2", "principal": "u", "device": "d", "membership": "m1", "now": 202, "live": true, "consent": true, "expect": "admitted"},
+        {"op": "read", "invite": "i2", "now": 203, "live": true, "epoch": 1, "expect": "allowed"}
+      ]
+    },
+    {
+      "name": "expired-admission",
+      "steps": [
+        {"op": "invite", "invite": "i1", "principal": "u", "device": "d", "membership": "m1", "expires": 200, "right": "write", "now": 100, "expect": "invited"},
+        {"op": "accept", "invite": "i1", "principal": "u", "device": "d", "membership": "m1", "now": 101, "live": true, "consent": true, "expect": "admitted"},
+        {"op": "append", "invite": "i1", "now": 199, "live": true, "epoch": 1, "expect": "allowed"},
+        {"op": "read", "invite": "i1", "now": 200, "live": true, "epoch": 1, "expect": "denied"},
+        {"op": "withdraw", "invite": "i1", "now": 201, "expect": "frozen"},
+        {"op": "resume", "epoch": 2, "now": 202, "live": true, "expect": "resumed"},
+        {"op": "accept", "invite": "i1", "principal": "u", "device": "d", "membership": "m1", "now": 203, "live": true, "consent": true, "expect": "denied"}
+      ]
+    },
+    {
+      "name": "withdraw-before-acceptance",
+      "steps": [
+        {"op": "invite", "invite": "i1", "principal": "u", "device": "d", "membership": "m1", "expires": 200, "right": "write", "now": 100, "expect": "invited"},
+        {"op": "withdraw", "invite": "i1", "now": 101, "expect": "cancelled"},
+        {"op": "withdraw", "invite": "i1", "now": 102, "expect": "cancelled"},
+        {"op": "accept", "invite": "i1", "principal": "u", "device": "d", "membership": "m1", "now": 103, "live": true, "consent": true, "expect": "denied"},
+        {"op": "invite", "invite": "i1", "principal": "u", "device": "d", "membership": "m1", "expires": 200, "right": "write", "now": 104, "expect": "denied"},
+        {"op": "invite", "invite": "i2", "principal": "u", "device": "d", "membership": "m2", "expires": 200, "right": "write", "now": 104, "expect": "invited"},
+        {"op": "accept", "invite": "i2", "principal": "u", "device": "d", "membership": "m2", "now": 105, "live": true, "consent": true, "expect": "admitted"},
+        {"op": "read", "invite": "i2", "now": 106, "live": true, "epoch": 1, "expect": "allowed"}
+      ]
+    },
+    {
+      "name": "replacement",
+      "steps": [
+        {"op": "invite", "invite": "i1", "principal": "u", "device": "d", "membership": "m1", "expires": 200, "right": "write", "now": 100, "expect": "invited"},
+        {"op": "invite", "invite": "i2", "principal": "u", "device": "d", "membership": "m1", "expires": 200, "right": "write", "now": 100, "expect": "denied"},
+        {"op": "withdraw", "invite": "other", "now": 100, "expect": "denied"},
+        {"op": "accept", "invite": "i1", "principal": "u", "device": "d", "membership": "m1", "now": 101, "live": true, "consent": true, "expect": "admitted"},
+        {"op": "invite", "invite": "i3", "principal": "u", "device": "d", "membership": "m1", "expires": 200, "right": "write", "now": 101, "expect": "denied"},
+        {"op": "withdraw", "invite": "other", "now": 103, "expect": "denied"},
+        {"op": "withdraw", "invite": "i1", "now": 103, "expect": "frozen"},
+        {"op": "invite", "invite": "i4", "principal": "u", "device": "d", "membership": "m1", "expires": 200, "right": "write", "now": 103, "expect": "denied"},
+        {"op": "resume", "epoch": 2, "now": 104, "live": true, "expect": "resumed"},
+        {"op": "invite", "invite": "i1", "principal": "u", "device": "d", "membership": "m1", "expires": 200, "right": "write", "now": 105, "expect": "denied"},
+        {"op": "invite", "invite": "fresh", "principal": "u", "device": "d", "membership": "m2", "expires": 200, "right": "write", "now": 105, "expect": "invited"},
+        {"op": "accept", "invite": "fresh", "principal": "u", "device": "d", "membership": "m2", "now": 106, "live": true, "consent": true, "expect": "admitted"},
+        {"op": "read", "invite": "fresh", "now": 107, "live": true, "epoch": 1, "expect": "denied"},
+        {"op": "read", "invite": "i1", "now": 107, "live": true, "epoch": 3, "expect": "denied"},
+        {"op": "append", "invite": "fresh", "now": 107, "live": true, "epoch": 3, "expect": "allowed"},
+        {"op": "withdraw", "invite": "i1", "now": 108, "expect": "denied"},
+        {"op": "read", "invite": "fresh", "now": 109, "live": true, "epoch": 3, "expect": "allowed"}
+      ]
+    },
+    {
+      "name": "clock-regression",
+      "steps": [
+        {"op": "invite", "invite": "i1", "principal": "u", "device": "d", "membership": "m1", "expires": 200, "right": "write", "now": 100, "expect": "invited"},
+        {"op": "accept", "invite": "i1", "principal": "u", "device": "d", "membership": "m1", "now": 101, "live": true, "consent": true, "expect": "admitted"},
+        {"op": "append", "invite": "i1", "now": 99, "live": true, "epoch": 1, "expect": "suspended"},
+        {"op": "withdraw", "invite": "i1", "now": 98, "expect": "frozen"},
+        {"op": "resume", "epoch": 2, "now": 100, "live": true, "expect": "suspended"},
+        {"op": "resume", "epoch": 2, "now": 104, "live": true, "expect": "resumed"}
+      ]
+    },
+    {
+      "name": "frozen-899",
+      "steps": [
+        {"op": "invite", "invite": "i1", "principal": "u", "device": "d", "membership": "m1", "expires": 2000, "right": "write", "now": 100, "expect": "invited"},
+        {"op": "accept", "invite": "i1", "principal": "u", "device": "d", "membership": "m1", "now": 101, "live": true, "consent": true, "expect": "admitted"},
+        {"op": "withdraw", "invite": "i1", "now": 103, "expect": "frozen"},
+        {"op": "resume", "epoch": 2, "now": 1002, "live": true, "expect": "resumed"}
+      ]
+    },
+    {
+      "name": "frozen-900",
+      "steps": [
+        {"op": "invite", "invite": "i1", "principal": "u", "device": "d", "membership": "m1", "expires": 2000, "right": "write", "now": 100, "expect": "invited"},
+        {"op": "accept", "invite": "i1", "principal": "u", "device": "d", "membership": "m1", "now": 101, "live": true, "consent": true, "expect": "admitted"},
+        {"op": "withdraw", "invite": "i1", "now": 103, "expect": "frozen"},
+        {"op": "resume", "epoch": 2, "now": 1003, "live": true, "expect": "denied"}
+      ]
+    }
+  ]
+}

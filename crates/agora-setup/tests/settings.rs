@@ -75,6 +75,28 @@ fn the_file_is_the_one_of_the_page() {
 }
 
 #[test]
+fn a_profile_cannot_change_roots_even_if_all_local_identifiers_collide() {
+    let first = settings();
+    let mut second = Settings { organisation: "6b".repeat(48).try_into().unwrap(), ..settings() };
+    let (a, b) = (empty(), empty());
+    first.write(a.path()).unwrap();
+    let original = fs::read(a.path().join("setup.json")).unwrap();
+    // An interrupted replacement must not become the trusted setup.
+    let mut next = document();
+    next["organisation"] = json!(second.organisation);
+    fs::write(a.path().join("setup.next"), next.to_string()).unwrap();
+    assert_eq!(Settings::read(a.path()).unwrap(), first);
+    assert!(matches!(second.write(a.path()), Err(Error::Taken(_))));
+    second.write(b.path()).unwrap();
+    // A verified directory move within the second profile is still possible.
+    second.directory = "ab".repeat(16).try_into().unwrap();
+    second.write(b.path()).unwrap();
+    assert_eq!(Settings::read(b.path()).unwrap(), second);
+    assert_eq!(Settings::read(a.path()).unwrap(), first);
+    assert_eq!(fs::read(a.path().join("setup.json")).unwrap(), original);
+}
+
+#[test]
 fn a_new_file_takes_the_place_of_the_old_one_whole() {
     let folder = folder(&document().to_string());
     let path = folder.path().join("setup.json");

@@ -8,7 +8,7 @@ use agora_conformance::{
 };
 use agora_contract::{
     ids::{LogId, Number},
-    relay::{Audience, Code, CreateLog, Kind, Limits, Log, Ready, Wait},
+    relay::{Audience, Code, CreateLog, Kind, Limits, Log, Ready, WAIT_LOGS, Wait},
 };
 use agora_transport::{Failure, Settings};
 use server::{Reply, Seen, Server, TOKEN, reply};
@@ -92,6 +92,34 @@ fn a_wait_outlasts_the_limit_of_an_answer_and_ends_with_the_news() {
     let nowhere = LogId::try_from("ff".repeat(16)).unwrap();
     let wait = Wait { after: [(log, number(1)), (nowhere.clone(), number(0))].into() };
     assert_eq!(https.wait(&wait, soon(20.0)).unwrap().unavailable, [nowhere]);
+}
+
+/// A device can rotate the ordinary logs without dropping the two control
+/// positions or asking for a second simultaneous wait.
+#[test]
+fn ten_thousand_watched_logs_fit_in_successive_waits() {
+    let id = |i: usize| LogId::try_from(format!("{i:032x}")).unwrap();
+    let server = Server::start(move |seen| {
+        assert_eq!(seen.path, "/api/agora/v0/wait");
+        let wait: Wait = agora_contract::relay::read(&seen.body).unwrap();
+        assert_eq!(wait.after[&id(0)], number(2));
+        assert_eq!(wait.after[&id(1)], number(3));
+        let logs = wait.after.into_iter().skip(2).map(|(log, _)| (log, number(4))).collect();
+        let answer = Ready { logs, unavailable: vec![] };
+        reply(200, "", &serde_json::to_vec(&answer).unwrap())
+    });
+    let https = server.https(&server.settings());
+    let ordinary: Vec<_> = (2..10_000).map(id).collect();
+    let mut advanced = BTreeSet::new();
+    for batch in ordinary.chunks(WAIT_LOGS - 2) {
+        let mut after = BTreeMap::from([(id(0), number(2)), (id(1), number(3))]);
+        after.extend(batch.iter().cloned().map(|log| (log, number(0))));
+        let answer = https.wait(&Wait { after }, soon(20.0)).unwrap();
+        assert_eq!(answer.logs.len(), batch.len());
+        advanced.extend(answer.logs.into_keys());
+    }
+    assert_eq!(server.count(), 40);
+    assert!(advanced.into_iter().eq(ordinary));
 }
 
 /// Gives these answers in turn, then the last one for ever.

@@ -339,16 +339,22 @@ fn a_channel_keeps_the_strictest_class_that_it_had() {
 #[test]
 fn what_was_read_has_a_bound_and_never_forgets_a_source() {
     let mut place = Place::new(&[agent(0), someone(1)]);
+    assert_eq!((CHANNELS, PEOPLE), (256, 4096));
     for n in 0..CHANNELS {
         assert_eq!(place.sources.read(&log(100 + n), Internal, &[agent(0)]), Ok(true));
     }
     let full = place.sources.clone();
+    place.sources = saved(&place.sources);
     assert_eq!(place.sources.read(&log(9), Restricted, &[agent(0)]), Err(Full));
     assert_eq!(place.sources, full);
     assert_eq!(place.sources.read(&log(9), Public, &[agent(0)]), Ok(false));
     assert_eq!(place.sources.read(&log(100), Restricted, &[agent(0)]), Ok(true));
 
     let crowd: Vec<_> = (0..=PEOPLE).map(someone).collect();
+    let mut exact = Place::new(&[someone(PEOPLE)]);
+    exact.sources.read(&log(9), Restricted, &crowd[1..]).unwrap();
+    exact.sources = saved(&exact.sources);
+    assert_eq!(exact.judge(&note("hello")), Verdict::Go);
     let mut place = Place::new(&[someone(PEOPLE - 1)]);
     place.sources.read(&log(9), Restricted, &crowd).unwrap();
     assert_eq!(place.judge(&note("hello")), Verdict::Go);
@@ -356,6 +362,23 @@ fn what_was_read_has_a_bound_and_never_forgets_a_source() {
     assert_eq!(place.why(&note("hello")), [Held::WiderAudience], "too many to remember");
     place.sources = saved(&place.sources);
     assert_eq!(place.why(&note("hello")), [Held::WiderAudience]);
+}
+
+#[test]
+fn a_full_project_keeps_the_restrictions_of_its_first_source_after_restart() {
+    let mut place = Place::new(&[agent(0), someone(1)]);
+    place.class = Public;
+    for n in 0..CHANNELS {
+        place.sources.read(&log(100 + n), Internal, &[agent(0)]).unwrap();
+    }
+    let once = place.approved(&note("hello"), Scope::Once);
+    assert_eq!(place.release(&once), Verdict::Go);
+    place.sources = saved(&place.sources);
+    assert_eq!(place.sources.read(&log(9), Internal, &[agent(0)]), Err(Full));
+    assert!(place.sources.reclassify(&log(100), Restricted));
+    place.sources = saved(&place.sources);
+    assert!(matches!(place.release(&once), Verdict::Hold { .. }));
+    assert_eq!(place.held(&note("hello")).0.sources.len(), CHANNELS);
 }
 
 /// The longest text, and every channel that the guard remembers.
@@ -467,6 +490,19 @@ fn a_stopped_agent_sends_nothing_and_keeps_what_was_approved() {
     assert_eq!(place.release(&approved), Verdict::Refused(Refused::Stopped));
     confirm(&mut place.home, 7);
     assert_eq!(place.release(&approved), Verdict::Go);
+
+    // The same stop, but this time a new reader arrived during the absence.
+    let mut place = wider();
+    let mut approved = place.approved(&note("hello"), Scope::Once);
+    approved.there = saved(&approved.there);
+    place.sources = saved(&place.sources);
+    place.home.stop(number(5));
+    place.present.push(someone(3));
+    assert_eq!(place.release(&approved), Verdict::Refused(Refused::Stopped));
+    confirm(&mut place.home, 7);
+    assert!(matches!(place.release(&approved), Verdict::Hold { .. }));
+    let replacement = place.approved(&note("hello"), Scope::Once);
+    assert_eq!(place.release(&replacement), Verdict::Go);
 }
 
 #[test]
