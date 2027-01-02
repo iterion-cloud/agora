@@ -142,7 +142,7 @@ re-encryption, package distribution, external action or credential exchange.
 
 ## Cross-language admission cases
 
-The [admission traces](../federation/vectors/admission.json) have top-level
+The admission traces in `federation/vectors/admission.json` have top-level
 `profile, host, peer, log, cases`. Each case starts on a fresh log with a name
 and a sequence of steps. Every step has `op, now, expect`. Additional fields
 depend on the operation. These traces inject the results of proof verification,
@@ -158,7 +158,7 @@ not credentials. All other fields are rejected.
 
 `live` and `consent` are booleans. Read and append steps act for the guest.
 A refusal is `denied`. An otherwise valid action with no live status is
-`suspended`. The [encoding vector](../federation/vectors/event.json) independently
+`suspended`. The encoding vector in `federation/vectors/event.json` independently
 checks the event digest and the two role-specific signature inputs.
 
 ## Status latency experiment
@@ -180,7 +180,7 @@ use the nearest rank among 100 individual wall-clock observations. The p99
 increase is relative to the zero-delay control.
 
 | Injected delay | p50 read | p99 read | Added p99 | Caller checks / read | Live checks / read | Suspended |
-|---|---:|---:|---:|---:|---:|---:|
+|---|---|---|---|---|---|---|
 | 0 ms | 0.006 ms | 0.162 ms | — | 1 | 1 | 0/100 |
 | 20 ms | 20.22 ms | 20.42 ms | 20.26 ms | 1 | 1 | 0/100 |
 | 100 ms | 100.4 ms | 100.5 ms | 100.3 ms | 1 | 1 | 0/100 |

@@ -151,15 +151,15 @@ devbox run -- cargo test --locked --offline -p agora-federation --all-targets
 devbox run -- cargo build --locked --offline -p agora-federation --example federation-witness
 ```
 
-The [shared cases](../federation/vectors/admission.json) reopen the encrypted
-store after each step. The [encoding vector](../federation/vectors/event.json)
+The shared cases in `federation/vectors/admission.json` reopen the encrypted
+store after each step. The encoding vector in `federation/vectors/event.json`
 covers both signing roles. Further tests use independent stores, interrupted
 handshakes, forged or stale proofs, clock changes, collisions and readmission.
 A subprocess test kills a synthetic client after sending, a failed receiver
 commit, a successful receiver commit and withdrawal.
 
 The `federation-witness` example is a local test fixture for
-[Go interoperability](../relay/sharedhttp/interop_test.go). The driver starts two
+`relay/sharedhttp/interop_test.go`. The driver starts two
 processes with separate temporary directories. Each process holds its own
 operator and device keys. The driver relays the public package and Welcome
 between them and forwards each status challenge to the opposite process.

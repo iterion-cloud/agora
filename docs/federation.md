@@ -1,7 +1,7 @@
 # A private channel between two Agora operators
 
 **Experimental, synthetic data only.** This is an opt-in implementation of the
-[first native trial](proposals/citadel-federation.md#4-federation-by-invitation).
+first native trial, planned in section 4 of `docs/proposals/citadel-federation.md`.
 Use `agora.federation/1-experimental` for one new channel, one hosting member
 device at A and one invited member device at B. A sequences the entries. B
 keeps control of its identities. No new route or admission type is added to
@@ -16,7 +16,7 @@ the Go race detector, run this from the repository root.
 devbox run -- task test:federation
 ```
 
-The [integration test](../relay/sharedhttp/interop_test.go) uses a disposable
+The integration test `relay/sharedhttp/interop_test.go` uses a disposable
 journal and two independent Rust processes. Each process owns one synthetic
 operator, one device and a separate encrypted store.
 An ephemeral HTTPS server binds only to loopback. The Rust client obtains a
@@ -51,7 +51,7 @@ an authenticated management path.
 | [Device](federation-peer.md) | Verify the signed history, persist group state, check both authorities, encrypt and decrypt |
 | [Shared HTTPS](transport.md#private-shared-channel) | Reach only the preconfigured destination under one private root, with no home token |
 | [Local scheduler](daemon.md) | Keep control traffic first, persist inbox and claim outcomes, enforce local wake and effect policies |
-| [Organisation placement](../relay/relayhttp/README.md#static-placement-by-organisation) | Keep independent v0 tenants on assigned stores, with no route to this channel |
+| Organisation placement, in `relay/relayhttp/README.md` | Keep independent v0 tenants on assigned stores, with no route to this channel |
 
 A shared identity is the tuple of issuer, principal, device and membership
 incarnation, within one invitation, log and epoch. Never infer it from a
@@ -110,8 +110,8 @@ Only two paths exist. Both require POST, with no query or alternate path spellin
   one zero byte, then the compact UTF-8 JSON operation. The signature is
   ML-DSA-87 in standard padded base64. No whitespace, duplicate fields,
   unknown fields or alternate encodings are accepted. Use the
-  [Rust encoder](../crates/agora-federation/src/request.rs) or
-  [Go types](../relay/sharedhttp/handler.go).
+  Rust encoder `crates/agora-federation/src/request.rs` or
+  the Go types in `relay/sharedhttp/handler.go`.
 
 `append` has `after=0` and a note with `request, kind, cites, payload` in
 that order. Only `kind="note"` is accepted. The citation has `number, digest`.
@@ -142,7 +142,7 @@ fan-out and recovery on the target machines. Keep synthetic data until the
 project's experimental restriction is lifted. The storage load results cover
 the Go journal only.
 
-The [roadmap](proposals/citadel-federation.md#6-implementation-order-and-rollback)
+The roadmap, section 6 of `docs/proposals/citadel-federation.md`,
 makes moving individual logs conditional on a measured tenant storage limit.
 Public discovery, transitive forwarding, migration of existing channels and
 regional replicas have no activation path here. To stop the trial, block new
