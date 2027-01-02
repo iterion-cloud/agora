@@ -239,16 +239,20 @@ impl Witness {
     fn observe(&mut self, proof: SignedEvent) -> Result<Option<String>, Error> {
         let peer = self.peer.as_mut().ok_or(Error::Denied)?;
         let old = peer.head();
-        peer.observe(&proof)?;
+        let seen = peer.observe(&proof);
+        // Recorded evidence retires the persisted group. A refusal that
+        // changed nothing keeps it, so the store decides, not the outcome.
+        if self.group.as_ref().is_some_and(|g| g.check(peer).is_err()) {
+            self.group = None;
+        }
+        let moved = peer.head() != old;
+        seen?;
         if self.pending.as_ref().is_some_and(|p| p.event == proof.event) {
             self.pending = None;
         }
-        if peer.head() != old {
-            self.group = None;
-            if self.local.role == Role::Peer && proof.event.op == Op::Accept {
-                let package = self.local.attest(peer)?.package(peer)?;
-                return Ok(Some(STANDARD.encode(package)));
-            }
+        if self.local.role == Role::Peer && moved && proof.event.op == Op::Accept {
+            let package = self.local.attest(peer)?.package(peer)?;
+            return Ok(Some(STANDARD.encode(package)));
         }
         Ok(None)
     }
@@ -259,12 +263,13 @@ impl Witness {
         // Both fixtures use a fixed clock independent of the challenge.
         const NOW: u64 = 100;
         peer.check_time(NOW)?;
+        // Sign for the durable admission and group, never for a retired handle.
+        let retired = self.group.as_ref().is_none_or(|g| g.check(peer).is_err());
         let event = &peer.latest().ok_or(Error::Denied)?.event;
-        if challenge.now != NOW
+        if retired
+            || challenge.now != NOW
             || challenge.head != peer.head()
             || self.pending.is_some()
-            || self.group.is_none()
-            || event.op != Op::Accept
             || event.expires <= NOW
             || self.pairing.expires <= NOW
             || (challenge.action == Action::Append
@@ -377,14 +382,18 @@ impl Witness {
                 if old != peer.head() {
                     return Err(Error::Conflict);
                 }
+                // The evidence stays readable whatever happens to the group.
+                self.peer = Some(peer);
+                let peer = self.peer.as_mut().ok_or(Error::Denied)?;
                 if peer.latest().is_some_and(|p| p.event.op == Op::Accept) {
-                    match Channel::open(&peer, self.local.role, self.local.device.clone()) {
+                    // A gap or a conflict survives the restart and suspends the
+                    // group without making the evidence unreadable.
+                    match Channel::open(peer, self.local.role, self.local.device.clone()) {
                         Ok(group) => self.group = Some(group),
-                        Err(Error::Denied) => {}
+                        Err(Error::Denied | Error::Behind | Error::Conflict) => {}
                         Err(e) => return Err(e),
                     }
                 }
-                self.peer = Some(peer);
             }
             Command::Prove { sender, data } => {
                 self.local.require(sender)?;
@@ -507,4 +516,134 @@ fn main() -> io::Result<()> {
         write_reply(&reply)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Two witnesses that observed the same admission. The guest's package
+    // is ready and no group is built yet.
+    fn accepted() -> (Witness, Witness, Event, Event, Pair, String) {
+        let local =
+            Local { role: Role::Peer, operator: generate().unwrap(), device: generate().unwrap() };
+        let host =
+            Local { role: Role::Host, operator: generate().unwrap(), device: generate().unwrap() };
+        let vector: Value =
+            serde_json::from_slice(include_bytes!("../../../federation/vectors/event.json"))
+                .unwrap();
+        let mut accept: Event = serde_json::from_value(vector["event"].clone()).unwrap();
+        accept.time = 100;
+        let invite =
+            Event { seq: 1, previous: [0; 48].into(), op: Op::Invite, epoch: 0, ..accept.clone() };
+        assert_eq!(invite.digest(), accept.previous);
+        let pairing = Pairing {
+            host: accept.host.clone(),
+            peer: accept.peer.clone(),
+            log: accept.log.clone(),
+            host_key: host.operator.key.clone(),
+            peer_key: local.operator.key.clone(),
+            expires: 9999,
+        };
+        let mut b = Witness::init(local, pairing.clone(), host.device.key.clone()).unwrap();
+        let mut a = Witness::init(host, pairing, b.local.device.key.clone()).unwrap();
+        let operator = a.local.operator.clone();
+        let mut package = None;
+        for event in [&invite, &accept] {
+            let proof = SignedEvent::sign(
+                event,
+                &operator.seed,
+                (event.op == Op::Accept).then_some(&b.local.operator.seed),
+            )
+            .unwrap();
+            a.observe(proof.clone()).unwrap();
+            package = b.observe(proof).unwrap();
+        }
+        (a, b, invite, accept, operator, package.unwrap())
+    }
+
+    fn join(a: &mut Witness, b: &mut Witness, package: String) {
+        let welcome = a.run(Command::Invite { package }).unwrap();
+        b.run(Command::Join { welcome: welcome["payload"].as_str().unwrap().into() }).unwrap();
+    }
+
+    fn challenge_for(accept: &Event) -> Challenge {
+        Challenge {
+            head: accept.digest(),
+            caller: Role::Host,
+            action: Action::Read,
+            request: agora_core::ids::request(&AwsLc).unwrap(),
+            now: 100,
+            nonce: agora_core::ids::request(&AwsLc).unwrap(),
+        }
+    }
+
+    fn withdrawal(accept: &Event) -> Event {
+        Event { seq: 3, previous: accept.digest(), op: Op::Withdraw, ..accept.clone() }
+    }
+
+    // Deliver evidence to a witness with a real, previously usable group.
+    // The historical prefix may stay unchanged even when that group retires.
+    fn admission() -> (Witness, Event, Event, Pair, Challenge) {
+        let (mut a, mut b, invite, accept, operator, package) = accepted();
+        join(&mut a, &mut b, package);
+        let challenge = challenge_for(&accept);
+        assert!(b.remote_status(&challenge).is_ok());
+        (b, invite, accept, operator, challenge)
+    }
+
+    #[test]
+    fn a_refused_proof_keeps_the_usable_group() {
+        let (mut b, _, accept, operator, challenge) = admission();
+        // A wrong signature is refused before anything is recorded.
+        let mut forged = SignedEvent::sign(&withdrawal(&accept), &operator.seed, None).unwrap();
+        let first = if forged.host_signature.starts_with('A') { "B" } else { "A" };
+        forged.host_signature.replace_range(..1, first);
+        assert!(matches!(b.observe(forged), Err(Error::Proof)));
+        assert!(b.remote_status(&challenge).is_ok());
+    }
+
+    #[test]
+    fn reopen_waits_for_a_group_that_is_not_built_yet() {
+        let (mut a, mut b, _, accept, _, package) = accepted();
+        let challenge = challenge_for(&accept);
+        // Either side may stop between the acceptance and the group.
+        a.run(Command::Reopen).unwrap();
+        b.run(Command::Reopen).unwrap();
+        assert!(b.remote_status(&challenge).is_err());
+        join(&mut a, &mut b, package);
+        assert!(b.remote_status(&challenge).is_ok());
+    }
+
+    #[test]
+    fn status_waits_for_missing_evidence() {
+        let (mut b, _, accept, operator, challenge) = admission();
+        let withdraw = Event { seq: 3, previous: accept.digest(), op: Op::Withdraw, ..accept };
+        let resume = Event {
+            seq: 4,
+            previous: withdraw.digest(),
+            op: Op::Resume,
+            epoch: 2,
+            ..withdraw.clone()
+        };
+        let proof = SignedEvent::sign(&resume, &operator.seed, None).unwrap();
+        assert!(matches!(b.observe(proof), Err(Error::Behind)));
+        assert!(b.remote_status(&challenge).is_err());
+        b.run(Command::Reopen).unwrap();
+        assert!(b.remote_status(&challenge).is_err());
+        b.observe(SignedEvent::sign(&withdraw, &operator.seed, None).unwrap()).unwrap();
+        assert_eq!(b.peer.as_ref().unwrap().head(), resume.digest());
+        assert!(b.remote_status(&challenge).is_err());
+    }
+
+    #[test]
+    fn status_stays_suspended_on_conflict() {
+        let (mut b, mut invite, _, operator, challenge) = admission();
+        invite.invite = "different".into();
+        let proof = SignedEvent::sign(&invite, &operator.seed, None).unwrap();
+        assert!(matches!(b.observe(proof), Err(Error::Conflict)));
+        assert!(b.remote_status(&challenge).is_err());
+        b.run(Command::Reopen).unwrap();
+        assert!(b.remote_status(&challenge).is_err());
+    }
 }

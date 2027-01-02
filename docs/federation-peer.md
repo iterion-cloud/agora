@@ -67,7 +67,10 @@ exact role, admission and device key after checking device ownership. Hand out
 packages and welcomes through an authenticated, consented exchange under the
 same current admission. The controller must revalidate both origins before
 each handout. This library supplies the bytes and storage. It starts no package
-service.
+service. `Channel::open` answers `Denied` while the admission built no group for
+this device yet, and `Group` when a recorded one cannot be loaded. A stop
+between an acceptance and its group is a normal state, and reopening keeps the
+evidence readable.
 
 | Boundary | Durable result and recovery |
 |---|---|
@@ -87,6 +90,10 @@ Keep the original `Scope` and `Envelope` (request ID and cited position) on queu
 compares the scope with the active admission, checks the guest's right and
 requests both operator signatures for a fresh challenge. Operators must compare
 the proposed head against their own latest evidence and check current status.
+An operator answering a challenge refuses an incomplete or contested history
+and has the device confirm its handle with `Channel::check`. Only then does
+the operator sign with its own key, so a handle left from a retired group never
+signs.
 The callback must bound its own I/O. A missing, late, replayed or mismatched
 proof suspends the operation. Responses taking two seconds or more, or reaching
 the remaining grant lifetime, are rejected. There is no reusable permit.
@@ -157,6 +164,10 @@ processes with separate temporary directories. Each process holds its own
 operator and device keys. The driver relays the public package and Welcome
 between them and forwards each status challenge to the opposite process.
 Its test controls set consent, time and availability.
+Its own tests check that a status reply waits for missing evidence and stays
+suspended after a signed disagreement, before and after a reopen, that a refused
+proof keeps a usable group, and that a reopen between an acceptance and its
+group keeps the fixture usable.
 Only synthetic ciphertext, public evidence and test controls cross that pipe.
 `reopen` drops the store and device handles before reading from disk. Exiting
 the example discards its temporary identities. Never expose the fixture as an

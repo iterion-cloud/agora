@@ -400,6 +400,15 @@ pub(crate) struct Stored {
     pending: Vec<Pending>,
 }
 
+#[cfg(test)]
+// Leave recorded groups that cannot be loaded, to tell them from none.
+pub(crate) fn damage(peer: &mut Peer) -> Result<(), Error> {
+    for saved in &mut peer.history.groups {
+        saved.values.clear();
+    }
+    peer.commit()
+}
+
 const MAX_PENDING: usize = 64;
 
 /// The caller verifies the cited position against its local log view. MLS
@@ -461,12 +470,23 @@ pub struct Channel {
 }
 
 impl Channel {
+    /// Open a handle for the group this device recorded under the active
+    /// admission. `Denied` when it built none yet, `Group` when the recorded
+    /// one cannot be loaded.
     pub fn open(peer: &Peer, role: Role, pair: Pair) -> Result<Self, Error> {
         let group = binding(peer)?;
         let pair = Pair::restore(&AwsLc, pair.seed, pair.key).map_err(|_| Error::Proof)?;
         let channel = Self { role, pair, group };
         channel.load(peer)?;
         Ok(channel)
+    }
+
+    /// Check that the handle still names the persisted group of the active
+    /// admission, as every note operation does first. A retired group, an
+    /// incomplete or contested history and a withdrawn grant all fail.
+    /// Nothing is written and no note is read.
+    pub fn check(&self, peer: &Peer) -> Result<(), Error> {
+        self.load(peer).map(|_| ())
     }
 
     fn check_group(&self, peer: &Peer, inner: &MlsGroup) -> Result<(), Error> {
@@ -496,7 +516,10 @@ impl Channel {
         if self.group != binding(peer)? {
             return Err(Error::Scope);
         }
-        let saved = peer.history.groups.iter().find(|g| g.role == self.role).ok_or(Error::Group)?;
+        // No recorded group is an admission that built none yet. A recorded
+        // group that cannot be loaded is a damaged one.
+        let saved =
+            peer.history.groups.iter().find(|g| g.role == self.role).ok_or(Error::Denied)?;
         let provider = saved.restore()?;
         let inner = MlsGroup::load(provider.storage(), &GroupId::from_slice(self.group.as_bytes()))
             .map_err(|_| Error::Group)?

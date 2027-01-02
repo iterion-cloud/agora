@@ -499,6 +499,87 @@ fn two_stores_authenticate_and_retire_the_old_group() {
     assert_eq!(guest.decrypt(&mut b, &fresh, &id, 110, &new, live).unwrap(), b"new");
 }
 
+#[test]
+fn a_handle_reports_its_retired_group() {
+    fn files(dir: &Path) -> Vec<(std::ffi::OsString, Vec<u8>)> {
+        fn walk(dir: &Path, out: &mut Vec<(std::ffi::OsString, Vec<u8>)>) {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let entry = entry.unwrap();
+                if entry.file_type().unwrap().is_dir() {
+                    walk(&entry.path(), out);
+                } else {
+                    out.push((entry.file_name(), std::fs::read(entry.path()).unwrap()));
+                }
+            }
+        }
+        let mut out = Vec::new();
+        walk(dir, &mut out);
+        out.sort();
+        out
+    }
+    let lab = Lab::new();
+    let mut a = lab.admitted();
+    let (dir, mut b) = second_view(&lab);
+    let (host, guest) = lab.groups(&mut a, &mut b);
+    let scope = Scope::from(a.active().unwrap());
+    let live = |c: &Challenge| lab.status(c);
+    let id = envelope();
+    let note = host.encrypt(&mut a, &scope, &id, 102, b"before", live).unwrap();
+    host.check(&a).unwrap();
+    guest.check(&b).unwrap();
+    // A signed future position keeps the prefix and retires the persisted group.
+    let withdraw = Event { cutoff: 2, ..next(&vector().event, Op::Withdraw) };
+    let resume = next(&withdraw, Op::Resume);
+    assert!(matches!(b.observe(&lab.proof(&resume)), Err(Error::Behind)));
+    assert_eq!(b.head(), vector().event.digest());
+    assert!(b.history.groups.is_empty());
+    assert!(matches!(guest.check(&b), Err(Error::Behind)));
+    assert!(guest.decrypt(&mut b, &scope, &id, 102, &note, live).is_err());
+    drop(b);
+    let mut b = Peer::open(dir.path(), [42; 32], lab.pairing.clone()).unwrap();
+    let before = files(dir.path());
+    assert!(matches!(guest.check(&b), Err(Error::Behind)));
+    assert_eq!(files(dir.path()), before);
+    assert!(matches!(Channel::open(&b, Role::Peer, keys()), Err(Error::Behind)));
+    // The missing position arrives. The retired group never returns.
+    b.observe(&lab.proof(&withdraw)).unwrap();
+    assert_eq!(b.head(), resume.digest());
+    assert!(matches!(guest.check(&b), Err(Error::Denied)));
+    assert!(matches!(Channel::open(&b, Role::Peer, keys()), Err(Error::Denied)));
+
+    let lab = Lab::new();
+    let mut a = lab.admitted();
+    let (_dir, mut b) = second_view(&lab);
+    let (_host, guest) = lab.groups(&mut a, &mut b);
+    guest.check(&b).unwrap();
+    // A signed disagreement retires the group while the prefix stays in place.
+    let other = Event { invite: "other".into(), ..invite() };
+    assert!(matches!(b.observe(&lab.proof(&other)), Err(Error::Conflict)));
+    assert_eq!(b.head(), vector().event.digest());
+    assert!(b.history.groups.is_empty());
+    assert!(matches!(guest.check(&b), Err(Error::Conflict)));
+    drop(b);
+    let b = Peer::open(_dir.path(), [42; 32], lab.pairing.clone()).unwrap();
+    assert!(matches!(guest.check(&b), Err(Error::Conflict)));
+}
+
+#[test]
+fn a_group_that_is_not_built_yet_is_not_a_damaged_one() {
+    let lab = Lab::new();
+    let mut a = lab.admitted();
+    let (_dir, mut b) = second_view(&lab);
+    // Both sides observed the acceptance and built no group yet.
+    assert!(matches!(Channel::open(&a, Role::Host, keys()), Err(Error::Denied)));
+    assert!(matches!(Channel::open(&b, Role::Peer, keys()), Err(Error::Denied)));
+    let (host, guest) = lab.groups(&mut a, &mut b);
+    host.check(&a).unwrap();
+    guest.check(&b).unwrap();
+    // A recorded group that cannot be loaded is a damaged one.
+    notes::damage(&mut b).unwrap();
+    assert!(matches!(guest.check(&b), Err(Error::Group)));
+    assert!(matches!(Channel::open(&b, Role::Peer, keys()), Err(Error::Group)));
+}
+
 // The parent and child derive the same synthetic identities independently.
 // No key crosses process arguments, environment, stdout or a fixture file.
 fn fixture_key(tag: u8) -> Pair {
